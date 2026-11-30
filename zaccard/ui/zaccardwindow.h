@@ -14,6 +14,8 @@
 #include <QMainWindow>
 #include <QPointer>
 #include <memory>
+#include <utility>
+#include <vector>
 
 class QAction;
 class CardView;
@@ -22,8 +24,17 @@ class ZacCardWindow : public QMainWindow, public zaccard::hypertalk::Host {
 public:
 	/* Open a stack in a new window; on failure tells the user and returns null. */
 	static ZacCardWindow *open(const QString &path);
+	/* A blank stack in a new window; asks for its size. */
+	static ZacCardWindow *createBlank(int width = 512, int height = 342);
+	static void newStackDialog(QWidget *parent);
 	/* The Open Stack dialog. */
 	static void openDialog(QWidget *parent);
+	bool save();
+	bool saveAs();
+	/* Write to `path` without asking (Save As uses this); tests use it too. */
+	bool saveTo(const QString &path);
+	bool modified() const { return m_modified; }
+	void touch();
 	/* The stack window in front, for the Message Box and the tools. */
 	static ZacCardWindow *active();
 	static zaccard::Tool tool();
@@ -54,6 +65,20 @@ public:
 	void showCardInfo();
 	void showBackgroundInfo();
 	void showStackInfo();
+	void newCard();
+	void deleteCard();
+	void newBackground();
+	void newPart(bool button);
+	void movePart(bool closer);
+	void copyPart(bool cut);
+	void pastePart();
+	void clearPart();
+	/* One snapshot of the stack before an authoring change. Painting and
+	 * part edits keep the last twenty. */
+	void beginUndo(const QString &label);
+	void undo();
+	void redo();
+	void updateUndoActions();
 
 	/* hypertalk::Host */
 	zaccard::hypertalk::ObjectRef parent(const zaccard::hypertalk::ObjectRef &object) override;
@@ -83,10 +108,12 @@ protected:
 private:
 	void buildMenus();
 	void updateMenus();
+	void updateTitle();
 	zaccard::Part *findPart(const zaccard::hypertalk::ObjectRef &ref, zaccard::Layer **layer = nullptr);
 	void reportError(const zaccard::hypertalk::Result &result);
 
 	QString m_path;
+	bool m_modified = false;
 	std::unique_ptr<zaccard::Stack> m_stack;
 	zaccard::MacFile m_info;
 	zaccard::CardRenderer m_renderer;
@@ -97,5 +124,10 @@ private:
 	CardView *m_view = nullptr;
 	QAction *m_prev = nullptr, *m_next = nullptr, *m_first = nullptr, *m_last = nullptr;
 	QAction *m_back = nullptr;
+	QAction *m_undoAction = nullptr, *m_redoAction = nullptr;
+	std::vector<std::pair<QString, zaccard::Stack>> m_undo, m_redo;
+	bool m_restoring = false;
+	std::unique_ptr<zaccard::Part> m_clipboard;
+	std::string m_clipboardText;
 	int m_errorsShown = 0;
 };

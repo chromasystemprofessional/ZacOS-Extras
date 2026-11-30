@@ -22,10 +22,17 @@
 
 namespace zaccard {
 
-enum class Tool { Browse, Button, Field };
+/* HyperCard's tools, in the order the palette draws them. Those beyond
+ * the object and drawing tools are shown disabled. */
+enum class Tool {
+	Browse, Button, Field, Select, Lasso, Pencil, Brush, Eraser, Line, Spray,
+	Rectangle, RoundRect, Bucket, Oval, Curve, Text, RegularPolygon, Polygon,
+};
 
 struct RenderState {
 	Tool tool = Tool::Browse;
+	/* Painting and new parts go on the background instead of the card. */
+	bool editBackground = false;
 	/* A button being clicked (autoHilite): drawn hilited while inside. */
 	int pressedPart = 0;
 	bool pressedOnBackground = false;
@@ -43,6 +50,8 @@ public:
 	QImage render(int cardIndex, const RenderState &state);
 	/* Forget decoded pictures (not needed after text changes). */
 	void clearCache();
+	/* Forget one picture after its pixels were painted. */
+	void invalidatePicture(int bitmapId);
 
 	/* What the scroll bar of a scrolling field covers. */
 	static QRect scrollBarRect(const Part &part);

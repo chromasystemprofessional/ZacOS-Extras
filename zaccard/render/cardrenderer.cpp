@@ -103,6 +103,10 @@ void CardRenderer::clearCache() {
 	m_icons.clear();
 }
 
+void CardRenderer::invalidatePicture(int bitmapId) {
+	m_pictures.erase(bitmapId);
+}
+
 QString CardRenderer::fontFamily(const std::string &macName) {
 	static const std::map<std::string, QString> families = {
 		{ "chicago", "ZacOS 9 System" }, { "charcoal", "ZacOS 9 System" },
@@ -188,7 +192,7 @@ QImage CardRenderer::render(int cardIndex, const RenderState &state) {
 	drawLayer(p, card, card, false, state);
 
 	/* The Button and Field tools outline what they can select. */
-	if (state.tool != Tool::Browse) {
+	if (state.tool == Tool::Button || state.tool == Tool::Field) {
 		const bool buttons = state.tool == Tool::Button;
 		for (const Part &part : card.parts) {
 			if (part.isButton != buttons || !part.visible) continue;

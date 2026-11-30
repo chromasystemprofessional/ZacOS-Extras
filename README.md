@@ -13,7 +13,7 @@ its public interfaces (D-Bus, settings files, XDG autostart).
 | `steam/` | **Steam games in The Collar**: lists the games installed by a native or Flatpak Steam and launches them through that Steam | — |
 | `frontdesk/` | **Front Desk**: a shared-computer session shell with a tabbed app/document panel, a Front Desk login and an At Ease-style setup; uses the real accounts and the existing program allowlist | [frontdesk/README.md](frontdesk/README.md) |
 | `netzac/` | **Netzac Navigator**: a Navigator 4.0-style browser with ZacOS 9's Platinum look, tabs, Calm Mode and an adblocker; opens from Applications and the **Browse the Web** Desktop alias | [netzac/README.md](netzac/README.md) |
-| `zaccard/` | **ZacCard**: opens Macintosh HyperCard 1.x/2.x stacks read-only, with HyperCard's menus, buttons, fields and HyperTalk | [zaccard/README.md](zaccard/README.md) |
+| `zaccard/` | **ZacCard**: opens, edits and saves Macintosh HyperCard 1.x/2.x stacks, with HyperCard's menus, buttons, fields, painting tools, scripts and HyperTalk | [zaccard/README.md](zaccard/README.md) |
 | `common/` | `CollarExtensionService`, for any extra that adds Collar modules | [common/collarextension.h](common/collarextension.h) |
 
 ## Installing

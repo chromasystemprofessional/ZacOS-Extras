@@ -10,6 +10,7 @@
 #include <QWidget>
 
 class ZacCardWindow;
+class QPlainTextEdit;
 
 class CardView : public QWidget {
 public:
@@ -27,12 +28,37 @@ protected:
 	void mouseDoubleClickEvent(QMouseEvent *) override;
 	void wheelEvent(QWheelEvent *) override;
 	void keyPressEvent(QKeyEvent *) override;
+	bool eventFilter(QObject *, QEvent *) override;
 
 private:
 	enum class Track { None, Button, Card, Field, ScrollUp, ScrollDown, PageUp, PageDown };
 	void scrollField(bool background, int partId, int delta);
 	void scrollStep();
 	void popup(const zaccard::Part &part, bool background);
+
+	/* Authoring, while a Button or Field tool is chosen. */
+	bool partPress(QPoint pos, zaccard::Tool tool);
+	void partMove(QPoint pos);
+	void partRelease(QPoint pos);
+	void deleteSelectedPart();
+	/* Authoring, while a paint tool is chosen. */
+	bool paintPress(QPoint pos, zaccard::Tool tool);
+	void paintMove(QPoint pos);
+	void paintRelease();
+	zaccard::Layer &editLayer();
+	zaccard::MaskedBitmap *paintBitmap();
+	void plot(int x, int y, bool erase);
+	void line(int x0, int y0, int x1, int y1, bool erase);
+	void shape(int x0, int y0, int x1, int y1, zaccard::Tool tool, bool erase);
+	void bucket(int x, int y, bool erase);
+
+	/* Field text, edited in place while the Browse tool is chosen. */
+	void beginFieldEdit(const zaccard::Part &part, bool background);
+	void finishFieldEdit(bool commit);
+	QPlainTextEdit *m_editor = nullptr;
+	bool m_editBackground = false;
+	bool m_editMultiple = false;
+	int m_editPart = 0;
 
 	ZacCardWindow *m_window;
 	QImage m_image;
@@ -42,4 +68,19 @@ private:
 	int m_trackCard = -1; /* a mouseDown handler may change cards */
 	bool m_inside = false;
 	QTimer m_repeat;
+
+	bool m_painting = false;
+	bool m_paintBackground = false;
+	bool m_paintErase = false;
+	zaccard::MaskedBitmap m_snapshot;
+	QPoint m_paintStart, m_paintLast;
+	zaccard::Tool m_paintTool = zaccard::Tool::Pencil;
+
+	bool m_creatingPart = false;
+	bool m_movingPart = false;
+	QPoint m_partStart;
+	QPoint m_moveOffset;
+	int m_movePart = 0;
+	QRect m_preview; /* a new part's outline, before it exists */
+	bool m_showPreview = false;
 };

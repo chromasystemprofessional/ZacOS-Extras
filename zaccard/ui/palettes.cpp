@@ -2,9 +2,16 @@
 
 #include "zaccardwindow.h"
 
+#include "stack.h"
+
 #include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
+#include <QGridLayout>
+#include <QGroupBox>
+#include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -14,6 +21,7 @@
 #include <QPainterPath>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QVBoxLayout>
 
 using namespace zaccard;
@@ -186,6 +194,17 @@ void drawTool(QPainter &p, int index, const QRect &c) {
 	}
 }
 
+bool toolAvailable(int index) {
+	switch (index) {
+	case 0: case 1: case 2: /* Browse, Button, Field */
+	case 5: case 6: case 7: case 8: /* Pencil, Brush, Eraser, Line */
+	case 10: case 12: case 13: /* Rectangle, Bucket, Oval */
+		return true;
+	default:
+		return false;
+	}
+}
+
 } // namespace
 
 ToolsPalette *ToolsPalette::instance() {
@@ -211,8 +230,8 @@ void ToolsPalette::paintEvent(QPaintEvent *) {
 		p.setPen(Qt::black);
 		p.drawRect(cell);
 		drawTool(p, i, cell);
-		if (i >= 3) {
-			/* paint tools: not available yet, and shown that way */
+		if (!toolAvailable(i)) {
+			/* not implemented yet, and shown that way */
 			p.fillRect(cell.adjusted(1, 1, 0, 0), QBrush(Qt::white, Qt::Dense4Pattern));
 		} else if (int(tool) == i) {
 			p.setCompositionMode(QPainter::RasterOp_SourceXorDestination);
@@ -225,7 +244,7 @@ void ToolsPalette::paintEvent(QPaintEvent *) {
 void ToolsPalette::mousePressEvent(QMouseEvent *e) {
 	const QPoint pos = e->position().toPoint();
 	const int i = (pos.y() / kCellH) * 3 + pos.x() / kCellW;
-	if (i < 0 || i >= 3) {
+	if (i < 0 || i >= 18 || !toolAvailable(i)) {
 		QApplication::beep();
 		return;
 	}
@@ -235,6 +254,182 @@ void ToolsPalette::mousePressEvent(QMouseEvent *e) {
 }
 
 /* ---- Info dialogs ---- */
+
+bool editPartDialog(QWidget *parent, const QString &title, zaccard::Part &part, QString &text) {
+	using namespace zaccard;
+	QDialog dialog(parent);
+	dialog.setWindowTitle(title);
+	auto *layout = new QVBoxLayout(&dialog);
+	auto *form = new QFormLayout();
+	auto *name = new QLineEdit(toQString(part.name), &dialog);
+	form->addRow("Name:", name);
+	auto *style = new QComboBox(&dialog);
+	for (int i = 0; i <= 11; i++) {
+		style->addItem(partStyleName(PartStyle(i), part.isButton));
+	}
+	style->setCurrentIndex(int(part.style));
+	form->addRow("Style:", style);
+	auto *rectRow = new QWidget(&dialog);
+	auto *rectLayout = new QHBoxLayout(rectRow);
+	rectLayout->setContentsMargins(0, 0, 0, 0);
+	auto spin = [&](const char *label, int value) {
+		auto *box = new QSpinBox(rectRow);
+		box->setRange(0, 8192);
+		box->setValue(value);
+		rectLayout->addWidget(new QLabel(label, rectRow));
+		rectLayout->addWidget(box);
+		return box;
+	};
+	QSpinBox *top = spin("Top", part.rect.top);
+	QSpinBox *left = spin("Left", part.rect.left);
+	QSpinBox *bottom = spin("Bottom", part.rect.bottom);
+	QSpinBox *right = spin("Right", part.rect.right);
+	form->addRow("Rectangle:", rectRow);
+	auto *textSize = new QSpinBox(&dialog);
+	textSize->setRange(4, 127);
+	textSize->setValue(part.textSize);
+	form->addRow("Text size:", textSize);
+	auto *align = new QComboBox(&dialog);
+	align->addItems({ "Left", "Center", "Right" });
+	align->setCurrentIndex(int(part.textAlign));
+	form->addRow("Align:", align);
+
+	auto *settings = new QGroupBox("Settings", &dialog);
+	auto *grid = new QGridLayout(settings);
+	int cell = 0;
+	auto check = [&](const QString &label, bool on) {
+		auto *box = new QCheckBox(label, settings);
+		box->setChecked(on);
+		grid->addWidget(box, cell / 2, cell % 2);
+		cell++;
+		return box;
+	};
+	QCheckBox *visible = check("Visible", part.visible);
+	QCheckBox *enabled = nullptr, *showName = nullptr, *autoHilite = nullptr, *sharedHilite = nullptr;
+	QCheckBox *lockText = nullptr, *multipleLines = nullptr, *dontWrap = nullptr;
+	QCheckBox *showLines = nullptr, *sharedText = nullptr, *fixedLineHeight = nullptr;
+	QCheckBox *autoSelect = nullptr, *wideMargins = nullptr;
+	if (part.isButton) {
+		enabled = check("Enabled", part.enabled);
+		showName = check("Show name", part.showName);
+		autoHilite = check("Auto hilite", part.autoHilite);
+		sharedHilite = check("Shared hilite", part.sharedHilite);
+	} else {
+		lockText = check("Lock text", part.lockText);
+		multipleLines = check("Multiple lines", part.multipleLines);
+		dontWrap = check("Don't wrap", part.dontWrap);
+		showLines = check("Show lines", part.showLines);
+		sharedText = check("Shared text", part.sharedText);
+		fixedLineHeight = check("Fixed line height", part.fixedLineHeight);
+		autoSelect = check("Auto select", part.autoSelect);
+		wideMargins = check("Wide margins", part.wideMargins);
+	}
+	layout->addWidget(settings);
+
+	layout->addWidget(new QLabel("Script:", &dialog));
+	auto *script = new QPlainTextEdit(&dialog);
+	QString scriptText = toQString(part.script);
+	scriptText.replace('\r', '\n');
+	script->setPlainText(scriptText);
+	QFont mono("Nimbus Mono PS");
+	mono.setPixelSize(11);
+	script->setFont(mono);
+	script->setMinimumHeight(130);
+	layout->addWidget(script);
+
+	QPlainTextEdit *contents = nullptr;
+	if (!part.isButton) {
+		layout->addWidget(new QLabel("Text:", &dialog));
+		contents = new QPlainTextEdit(&dialog);
+		QString fieldText = text;
+		fieldText.replace('\r', '\n');
+		contents->setPlainText(fieldText);
+		contents->setMinimumHeight(90);
+		layout->addWidget(contents);
+	}
+
+	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+	QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+	QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+	layout->addWidget(buttons);
+	if (dialog.exec() != QDialog::Accepted) {
+		return false;
+	}
+	part.name = fromQString(name->text());
+	part.style = PartStyle(style->currentIndex());
+	part.rect = Rect{ top->value(), left->value(), bottom->value(), right->value() };
+	part.textSize = textSize->value();
+	part.textAlign = Align(align->currentIndex());
+	part.visible = visible->isChecked();
+	if (part.isButton) {
+		part.enabled = enabled->isChecked();
+		part.showName = showName->isChecked();
+		part.autoHilite = autoHilite->isChecked();
+		part.sharedHilite = sharedHilite->isChecked();
+	} else {
+		part.lockText = lockText->isChecked();
+		part.multipleLines = multipleLines->isChecked();
+		part.dontWrap = dontWrap->isChecked();
+		part.showLines = showLines->isChecked();
+		part.sharedText = sharedText->isChecked();
+		part.fixedLineHeight = fixedLineHeight->isChecked();
+		part.autoSelect = autoSelect->isChecked();
+		part.wideMargins = wideMargins->isChecked();
+	}
+	QString editedScript = script->toPlainText();
+	editedScript.replace('\n', '\r');
+	part.script = fromQString(editedScript);
+	if (contents) {
+		QString fieldText = contents->toPlainText();
+		fieldText.replace('\n', '\r');
+		text = fieldText;
+	}
+	return true;
+}
+
+bool editInfoDialog(QWidget *parent, const QString &title, const QString &facts,
+		QString &name, QString &script, bool showName) {
+	QDialog dialog(parent);
+	dialog.setWindowTitle(title);
+	auto *layout = new QVBoxLayout(&dialog);
+	if (!facts.isEmpty()) {
+		auto *summary = new QLabel(facts, &dialog);
+		summary->setWordWrap(true);
+		summary->setTextInteractionFlags(Qt::TextSelectableByMouse);
+		layout->addWidget(summary);
+	}
+	auto *form = new QFormLayout();
+	QLineEdit *nameEdit = nullptr;
+	if (showName) {
+		nameEdit = new QLineEdit(name, &dialog);
+		form->addRow("Name:", nameEdit);
+	}
+	layout->addLayout(form);
+	layout->addWidget(new QLabel("Script:", &dialog));
+	auto *scriptEdit = new QPlainTextEdit(&dialog);
+	QString text = script;
+	text.replace('\r', '\n');
+	scriptEdit->setPlainText(text);
+	QFont mono("Nimbus Mono PS");
+	mono.setPixelSize(11);
+	scriptEdit->setFont(mono);
+	scriptEdit->setMinimumSize(460, 260);
+	layout->addWidget(scriptEdit);
+	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+	QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+	QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+	layout->addWidget(buttons);
+	if (dialog.exec() != QDialog::Accepted) {
+		return false;
+	}
+	if (nameEdit) {
+		name = nameEdit->text();
+	}
+	QString editedScript = scriptEdit->toPlainText();
+	editedScript.replace('\n', '\r');
+	script = editedScript;
+	return true;
+}
 
 InfoDialog::InfoDialog(QWidget *parent, const QString &title,
 		const std::vector<std::pair<QString, QString>> &rows, const QString &script,

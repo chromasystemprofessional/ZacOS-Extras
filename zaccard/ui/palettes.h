@@ -12,6 +12,10 @@
 
 class QLineEdit;
 
+namespace zaccard {
+struct Part;
+}
+
 class MessageBox : public QWidget {
 public:
 	static MessageBox *instance();
@@ -47,3 +51,13 @@ public:
 		const std::vector<std::pair<QString, QString>> &rows, const QString &script,
 		const QStringList &notes = {});
 };
+
+/* Edit a button or field: name, style, rectangle, flags, script and (for a
+ * field) its text. Changes are written to `part` and `text` only when the
+ * dialog is accepted. */
+bool editPartDialog(QWidget *parent, const QString &title, zaccard::Part &part, QString &text);
+
+/* Edit a card's, background's or stack's name and script; `facts` is a
+ * read-only summary shown above them. */
+bool editInfoDialog(QWidget *parent, const QString &title, const QString &facts,
+	QString &name, QString &script, bool showName = true);

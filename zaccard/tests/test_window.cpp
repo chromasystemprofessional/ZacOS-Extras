@@ -9,6 +9,7 @@
 #include <QApplication>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QPlainTextEdit>
 #include <QTemporaryDir>
 #include <cstdio>
 
@@ -34,6 +35,18 @@ static void click(QWidget *w, QPoint p) {
 static void key(QWidget *w, int k) {
 	QKeyEvent press(QEvent::KeyPress, k, Qt::NoModifier);
 	QApplication::sendEvent(w, &press);
+}
+
+static void drag(QWidget *w, QPoint from, QPoint to) {
+	QMouseEvent press(QEvent::MouseButtonPress, from, w->mapToGlobal(from), Qt::LeftButton,
+		Qt::LeftButton, Qt::NoModifier);
+	QApplication::sendEvent(w, &press);
+	QMouseEvent move(QEvent::MouseMove, to, w->mapToGlobal(to), Qt::NoButton, Qt::LeftButton,
+		Qt::NoModifier);
+	QApplication::sendEvent(w, &move);
+	QMouseEvent release(QEvent::MouseButtonRelease, to, w->mapToGlobal(to), Qt::LeftButton,
+		Qt::NoButton, Qt::NoModifier);
+	QApplication::sendEvent(w, &release);
 }
 
 int main(int argc, char **argv) {
@@ -91,6 +104,108 @@ int main(int argc, char **argv) {
 	const QByteArray now = again.readAll();
 	CHECK(now == QByteArray(reinterpret_cast<const char *>(bytes.data()), qsizetype(bytes.size())));
 
+	/* A new blank stack: one white card, and it can be saved and opened. */
+	ZacCardWindow *blank = ZacCardWindow::createBlank(320, 200);
+	CHECK(blank != nullptr);
+	if (blank) {
+		CHECK(blank->windowTitle() == "Untitled");
+		CHECK(blank->stack().cards.size() == 1 && blank->stack().backgrounds.size() == 1);
+		CHECK(blank->stack().width == 320 && blank->stack().height == 200);
+		const QImage card = blank->renderer().render(0, blank->renderState());
+		CHECK(card.pixel(10, 10) == qRgb(255, 255, 255));
+		const QString savedPath = dir.path() + "/Blank";
+		CHECK(blank->saveTo(savedPath));
+		CHECK(QFile::exists(savedPath));
+		MacFile info;
+		std::string error;
+		auto saved = openStackFile(QFile::encodeName(savedPath).toStdString(), info, error);
+		CHECK(saved != nullptr);
+		if (saved) {
+			CHECK(saved->width == 320 && saved->height == 200);
+			CHECK(saved->cards.size() == 1 && saved->backgrounds.size() == 1);
+			MaskedBitmap white;
+			CHECK(saved->bitmap(saved->backgrounds[0].bitmapId, white, error));
+			CHECK(white.width == 320 && white.height == 200);
+			CHECK(white.image[10 * 320 + 10] == 0 && white.mask[10 * 320 + 10] == 1);
+		}
+
+		/* Paint on the card picture with the pencil. */
+		CardView *view2 = static_cast<CardView *>(blank->centralWidget());
+		ZacCardWindow::setTool(Tool::Pencil);
+		drag(view2, QPoint(20, 20), QPoint(30, 20));
+		const int cardBitmap = blank->stack().cards[0].bitmapId;
+		CHECK(cardBitmap != 0);
+		auto painted = blank->stack().bitmaps.find(cardBitmap);
+		CHECK(painted != blank->stack().bitmaps.end());
+		if (painted != blank->stack().bitmaps.end()) {
+			CHECK(painted->second.image[20 * 320 + 20] == 1);
+			CHECK(painted->second.image[20 * 320 + 21] == 1);
+			CHECK(painted->second.image[20 * 320 + 40] == 0);
+		}
+
+		blank->undo();
+		CHECK(blank->stack().cards[0].bitmapId == 0);
+		blank->redo();
+		CHECK(blank->stack().cards[0].bitmapId == cardBitmap);
+
+		/* Drag out a button, undo and redo it, move it, and delete it. */
+		ZacCardWindow::setTool(Tool::Button);
+		drag(view2, QPoint(50, 50), QPoint(150, 70));
+		CHECK(blank->stack().cards[0].parts.size() == 1);
+		blank->undo();
+		CHECK(blank->stack().cards[0].parts.empty());
+		blank->redo();
+		CHECK(blank->stack().cards[0].parts.size() == 1);
+		if (blank->stack().cards[0].parts.size() == 1) {
+			const Part &part = blank->stack().cards[0].parts[0];
+			const int top = part.rect.top, left = part.rect.left;
+			CHECK(part.isButton && part.rect.width() >= 90 && part.rect.height() >= 15);
+			drag(view2, QPoint(60, 60), QPoint(80, 80));
+			CHECK(part.rect.top == top + 20 && part.rect.left == left + 20);
+			key(view2, Qt::Key_Delete);
+			CHECK(blank->stack().cards[0].parts.empty());
+		}
+
+		/* A field on the background, made with the Field tool in Background mode. */
+		blank->renderState().editBackground = true;
+		ZacCardWindow::setTool(Tool::Field);
+		drag(view2, QPoint(20, 120), QPoint(120, 160));
+		CHECK(blank->stack().backgrounds[0].parts.size() == 1);
+		if (blank->stack().backgrounds[0].parts.size() == 1) {
+			CHECK(!blank->stack().backgrounds[0].parts[0].isButton);
+		}
+		blank->renderState().editBackground = false;
+		ZacCardWindow::setTool(Tool::Browse);
+
+		/* Clicking the field edits it in place; Return commits. */
+		click(view2, QPoint(30, 130));
+		auto *editor = view2->findChild<QPlainTextEdit *>();
+		CHECK(editor != nullptr);
+		if (editor) {
+			editor->setPlainText("Hello");
+			QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::ControlModifier);
+			QApplication::sendEvent(editor, &enter);
+			const Part &field = blank->stack().backgrounds[0].parts[0];
+			const PartContent *content = partText(blank->stack(), blank->stack().cards[0], field, true);
+			CHECK(content && content->text == "Hello");
+		}
+		CHECK(blank->saveTo(dir.path() + "/Edited"));
+		delete blank;
+		QApplication::processEvents();
+	}
+
+	CHECK(w->modified());
+	const QString navigationSaved = dir.path() + "/Navigation-saved";
+	CHECK(w->saveTo(navigationSaved));
+	MacFile savedInfo;
+	std::string savedError;
+	auto reopened = openStackFile(QFile::encodeName(navigationSaved).toStdString(), savedInfo, savedError);
+	CHECK(reopened != nullptr);
+	if (reopened) {
+		const Part &field = reopened->backgrounds[0].parts[0];
+		const PartContent *content = partText(*reopened, reopened->cards[0], field, true);
+		CHECK(content && content->text == "Hi");
+	}
 	w->close();
 	QApplication::processEvents();
 	if (failures) {

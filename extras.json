@@ -32,7 +32,7 @@
         "alias": { "name": "Browse the Web", "app": "netzac.desktop" } } },
 
     { "id": "extra-zaccard", "name": "ZacCard", "category": "Extras",
-      "blurb": "Open Macintosh HyperCard stacks read-only: every card and background, buttons and fields, and HyperTalk. Double-click a stack in the Sniffer, or choose File > Open Stack.",
+      "blurb": "Open, edit and save Macintosh HyperCard stacks: every card and background, buttons, fields, painting tools, HyperTalk and scripts. Double-click a stack in the Sniffer, or make a new one with File > New Stack.",
       "packages": ["zacos9-extra-zaccard"], "extra": { "id": "zaccard" } }
   ]
 }

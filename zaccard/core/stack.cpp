@@ -566,6 +566,11 @@ int Stack::cardIndexById(int id) const {
 }
 
 bool Stack::bitmap(int bitmapId, MaskedBitmap &out, std::string &error) const {
+	const auto edited = bitmaps.find(bitmapId);
+	if (edited != bitmaps.end()) {
+		out = edited->second;
+		return true;
+	}
 	auto it = blocks.find({ fourCC("BMAP"), bitmapId });
 	if (it == blocks.end() || !data) {
 		error = "Picture ID " + std::to_string(bitmapId) + " is missing.";
@@ -573,6 +578,45 @@ bool Stack::bitmap(int bitmapId, MaskedBitmap &out, std::string &error) const {
 	}
 	const Reader block = Reader(*data).sub(it->second.offset, it->second.size);
 	return decodeBitmapBlock(block, isV2(), out, error);
+}
+
+int Stack::nextBitmapId() const {
+	int id = 1;
+	for (const auto &[key, ref] : blocks) {
+		(void)ref;
+		if (key.first == fourCC("BMAP")) {
+			id = std::max(id, key.second + 1);
+		}
+	}
+	for (const auto &[bitmapId, bitmap] : bitmaps) {
+		(void)bitmap;
+		id = std::max(id, bitmapId + 1);
+	}
+	for (const Card &card : cards) {
+		id = std::max(id, card.bitmapId + 1);
+	}
+	for (const Background &background : backgrounds) {
+		id = std::max(id, background.bitmapId + 1);
+	}
+	return id;
+}
+
+MaskedBitmap *Stack::editableBitmap(int bitmapId, std::string &error) {
+	auto edited = bitmaps.find(bitmapId);
+	if (edited != bitmaps.end()) {
+		return &edited->second;
+	}
+	MaskedBitmap decoded;
+	if (bitmapId != 0 && !bitmap(bitmapId, decoded, error)) {
+		return nullptr;
+	}
+	if (bitmapId == 0) {
+		decoded.width = width;
+		decoded.height = height;
+		decoded.image.assign(size_t(width) * size_t(height), 0);
+		decoded.mask.assign(size_t(width) * size_t(height), 1);
+	}
+	return &bitmaps.emplace(bitmapId, std::move(decoded)).first->second;
 }
 
 const PartContent *partText(const Stack &stack, const Card &card, const Part &part, bool backgroundPart) {

@@ -1,6 +1,6 @@
 # ZacCard
 
-ZacCard (`zacos9-zaccard`) opens Macintosh HyperCard stacks read-only. The
+ZacCard (`zacos9-zaccard`) opens and edits Macintosh HyperCard stacks. The
 target is HyperCard 2.4.1 behaviour. It is a ZacOS extra: Software installs
 it from the `zaccard-vVERSION` release, and removing it stops the program and
 removes the application, its desktop entry and its file type.
@@ -9,7 +9,8 @@ removes the application, its desktop entry and its file type.
 
 | Part | Path | Notes |
 |---|---|---|
-| Stack reader | `core/stack.*` | STAK/MAST/LIST/PAGE/CARD/BKGD/BMAP/STBL/FTBL, 1.x and 2.x; WOBA bitmap decoder |
+| Stack reader | `core/stack.*` | STAK/MAST/LIST/PAGE/CARD/BKGD/BMAP/STBL/FTBL, 1.x and 2.x; WOBA bitmap decoder; edited pictures |
+| Stack writer | `core/stackwriter.*` | New stacks and saves: the same blocks, parts, text, scripts, pictures, style and font tables |
 | Containers, resource forks | `core/macfile.*`, `core/resources.*` | MacBinary I–III, AppleSingle/Double, `..namedfork/rsrc`, `rsrc`, `._name`, `.AppleDouble/`, `name.rsrc`; `ICON` |
 | HyperTalk | `hypertalk/hypertalk.*` | Lexer, handlers and block structure, evaluator, message path |
 | Renderer | `render/cardrenderer.*` | Qt, 1-bit output |
@@ -33,8 +34,12 @@ at a local copy (test `zaccard-render`).
 
 ## Safety
 
-- Files are only read; nothing is ever written back. Scripts change text and
-  properties in memory only.
+- Files are read when opened; **Save** writes the stack back, and **Save As**
+  writes a new one. Nothing is written without one of those commands, and
+  closing a changed stack asks first.
+- Saves write a HyperCard 2.x data fork and keep the original resource fork
+  in a `.rsrc` file beside it. MacBinary or AppleSingle containers come back
+  as a raw data fork plus that resource file.
 - Every read is bounds-checked (`Reader`), and sizes and counts are capped.
   Corruption is fuzzed in `zaccard-core`.
 - Private Access stacks are refused rather than decrypted.
@@ -64,8 +69,21 @@ at a local copy (test `zaccard-render`).
   families, pop-ups), `arrowKey`, and open/close for stack, background and
   card.
 - Go menu, Back, arrow keys and the Message Box.
-- Button and Field tools: select a part and read its Info (script shown
-  read-only), plus Card, Bkgnd and Stack Info.
+- Authoring:
+  - **File > New Stack…** and a blank untitled stack when ZacCard starts with
+    no document; **Save** and **Save As…** write it back.
+  - Painting with Pencil, Brush, Eraser, Line, Rectangle, Oval and Bucket,
+    on the card or (Edit > Background) the background.
+  - Button and Field tools: drag out a new part, move it, double-click for
+    an editable Info box (name, style, rectangle, text size, flags, script,
+    field text), Delete to remove it, and Cut/Copy/Paste/Clear.
+  - Clicking an unlocked field with the Browse tool edits its text in place;
+    Return commits a single-line field, Control-Return a multi-line one,
+    Escape cancels.
+  - Edit > New Card, Delete Card and Objects > New Background.
+  - Undo and Redo keep the last twenty changes.
+- Card, Background and Stack Info show their facts with an editable name
+  (card/background) and script.
 - HyperTalk:
   - Expressions, chunks, `the` properties and functions.
   - `if`/`repeat`, globals, `pass`, `send`, `do`, user handlers and functions.
@@ -75,7 +93,16 @@ at a local copy (test `zaccard-render`).
 
 ## Known gaps
 
-- No editing, painting, saving, or new stacks. Paint tools are shown disabled.
+- Not full HyperCard 2.4.1 parity yet: the Select, Lasso, Spray, Round
+  Rectangle, Curve, Text and Polygon paint tools are shown disabled; painting
+  has one-pixel lines and no patterns or custom brushes.
+- Text style runs can be read and saved, but there is no Text Style editor;
+  fields are edited as plain text with the part's own font and size.
+- No Cut/Copy/Paste of cards, no Compact/Protect/Delete Stack, no printing,
+  no Home stack and no script editor or debugger.
+- Saved pictures are written uncompressed, so an edited stack can be larger
+  than HyperCard's own. Round-trip through ZacCard is tested; opening a
+  saved stack in HyperCard 2.4.1 itself has not been checked here.
 - HyperCard's own icons, from the application's resources (Home's buttons),
   aren't available. Buttons that need them lay out without the icon.
 - Font stand-ins:
@@ -95,7 +122,7 @@ at a local copy (test `zaccard-render`).
 
 ```sh
 scripts/build.sh                 # from the repository root
-meson test -C build zaccard zaccard-core zaccard-hypertalk zaccard-render
+meson test -C build zaccard zaccard-core zaccard-hypertalk zaccard-render zaccard-writer
 scripts/install-user.sh zaccard  # try it for this user, no sudo
 scripts/release.sh zaccard 0.1.0 "What's new."
 ```

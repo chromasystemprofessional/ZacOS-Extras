@@ -2,7 +2,7 @@
 # core use no Qt, so other front ends can use them too.
 zaccard_core = static_library('zaccard-core',
   'core/bytes.cpp', 'core/macfile.cpp', 'core/resources.cpp',
-  'core/stack.cpp', 'hypertalk/hypertalk.cpp',
+  'core/stack.cpp', 'core/stackwriter.cpp', 'hypertalk/hypertalk.cpp',
   cpp_args: ['-std=c++17'],
 )
 zaccard_inc = include_directories('core', 'hypertalk', 'render', 'ui')
@@ -42,6 +42,11 @@ test('zaccard-core',
 )
 test('zaccard-hypertalk',
   executable('test-zaccard-hypertalk', 'tests/test_hypertalk.cpp',
+    link_with: zaccard_core, include_directories: zaccard_inc,
+    cpp_args: ['-std=c++17']),
+)
+test('zaccard-writer',
+  executable('test-zaccard-writer', 'tests/test_writer.cpp',
     link_with: zaccard_core, include_directories: zaccard_inc,
     cpp_args: ['-std=c++17']),
 )

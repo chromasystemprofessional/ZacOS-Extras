@@ -6,13 +6,22 @@
 
 #include <QApplication>
 #include <QCloseEvent>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFormLayout>
 #include <QInputDialog>
 #include <QLayout>
 #include <QMenuBar>
+#include <QSaveFile>
+#include <QSpinBox>
+#include <algorithm>
 #include <random>
+
+#include "stackwriter.h"
 
 using namespace zaccard;
 using namespace zaccard::hypertalk;
@@ -69,6 +78,23 @@ std::string styleString(uint8_t bits) {
 	return s.empty() ? "plain" : s;
 }
 
+void erasePart(Stack &stack, Layer &layer, int id, bool background) {
+	layer.parts.erase(std::remove_if(layer.parts.begin(), layer.parts.end(),
+		[id](const Part &part) { return part.id == id; }), layer.parts.end());
+	layer.contents.erase(std::remove_if(layer.contents.begin(), layer.contents.end(),
+		[id, background](const PartContent &content) {
+			return content.partId == id && content.cardPart != background;
+		}), layer.contents.end());
+	if (background) {
+		for (Card &card : stack.cards) {
+			if (card.backgroundId != layer.id) continue;
+			card.contents.erase(std::remove_if(card.contents.begin(), card.contents.end(),
+				[id](const PartContent &content) { return !content.cardPart && content.partId == id; }),
+				card.contents.end());
+		}
+	}
+}
+
 } // namespace
 
 bool ZacCardWindow::scriptsEnabled = true;
@@ -85,6 +111,7 @@ Tool ZacCardWindow::tool() {
 void ZacCardWindow::setTool(Tool tool) {
 	s_tool = tool;
 	for (ZacCardWindow *w : s_windows) {
+		w->m_state.tool = tool;
 		w->m_state.selectedPart = 0;
 		w->refresh();
 	}
@@ -129,9 +156,8 @@ void ZacCardWindow::openDialog(QWidget *parent) {
 
 ZacCardWindow::ZacCardWindow(const QString &path, std::unique_ptr<Stack> stack, const MacFile &info)
 	: m_path(path), m_stack(std::move(stack)), m_info(info), m_renderer(*m_stack), m_engine(*this) {
-	m_info.resourceFork.clear();
 	setAttribute(Qt::WA_DeleteOnClose);
-	setWindowTitle(stackName());
+	updateTitle();
 	m_view = new CardView(this);
 	setCentralWidget(m_view);
 	buildMenus();
@@ -148,7 +174,99 @@ ZacCardWindow::~ZacCardWindow() {
 }
 
 QString ZacCardWindow::stackName() const {
-	return QFileInfo(m_path).fileName();
+	return m_path.isEmpty() ? QString("Untitled") : QFileInfo(m_path).fileName();
+}
+
+void ZacCardWindow::updateTitle() {
+	setWindowTitle(stackName() + (m_modified ? " *" : ""));
+}
+
+void ZacCardWindow::touch() {
+	if (!m_modified) {
+		m_modified = true;
+		updateTitle();
+	}
+}
+
+ZacCardWindow *ZacCardWindow::createBlank(int width, int height) {
+	auto stack = newStack(width, height);
+	MacFile info;
+	info.type = fourCC("STAK");
+	info.creator = fourCC("WILD");
+	auto *w = new ZacCardWindow(QString(), std::move(stack), info);
+	w->show();
+	return w;
+}
+
+void ZacCardWindow::newStackDialog(QWidget *parent) {
+	QDialog dialog(parent);
+	dialog.setWindowTitle("New Stack");
+	auto *form = new QFormLayout(&dialog);
+	auto *width = new QSpinBox(&dialog);
+	width->setRange(64, 4096);
+	width->setValue(512);
+	auto *height = new QSpinBox(&dialog);
+	height->setRange(64, 4096);
+	height->setValue(342);
+	form->addRow("Card width:", width);
+	form->addRow("Card height:", height);
+	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+	QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+	QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+	form->addRow(buttons);
+	if (dialog.exec() == QDialog::Accepted) {
+		createBlank(width->value(), height->value());
+	}
+}
+
+bool ZacCardWindow::save() {
+	if (m_path.isEmpty()) {
+		return saveAs();
+	}
+	return saveTo(m_path);
+}
+
+bool ZacCardWindow::saveTo(const QString &path) {
+	std::string error;
+	const Bytes data = writeStack(*m_stack, error);
+	if (data.empty()) {
+		Alert::ask(QString("The stack couldn’t be written. %1").arg(toQString(error)), "OK", QString());
+		return false;
+	}
+	QSaveFile file(path);
+	if (!file.open(QIODevice::WriteOnly) ||
+			file.write(reinterpret_cast<const char *>(data.data()), qint64(data.size())) != qint64(data.size()) ||
+			!file.commit()) {
+		Alert::ask(QString("“%1” couldn’t be saved.").arg(QFileInfo(path).fileName()), "OK", QString());
+		return false;
+	}
+	if (!m_info.resourceFork.empty()) {
+		const QFileInfo info(path);
+		const QString stem = info.completeBaseName();
+		const QString sidecar = info.absolutePath() + "/" + stem + ".rsrc";
+		QSaveFile rsrc(sidecar);
+		if (rsrc.open(QIODevice::WriteOnly) &&
+				rsrc.write(reinterpret_cast<const char *>(m_info.resourceFork.data()),
+					qint64(m_info.resourceFork.size())) == qint64(m_info.resourceFork.size()) &&
+				rsrc.commit()) {
+			m_info.resourceForkSource = sidecar.toStdString();
+		} else {
+			qWarning() << "The resource fork couldn't be saved:" << sidecar;
+		}
+	}
+	m_path = path;
+	m_modified = false;
+	updateTitle();
+	return true;
+}
+
+bool ZacCardWindow::saveAs() {
+	const QString path = QFileDialog::getSaveFileName(this, "Save Stack As", m_path,
+		"HyperCard stacks (*.stack);;All files (*)");
+	if (path.isEmpty()) {
+		return false;
+	}
+	return saveTo(path);
 }
 
 void ZacCardWindow::buildMenus() {
@@ -159,10 +277,11 @@ void ZacCardWindow::buildMenus() {
 		a->setEnabled(false);
 		return a;
 	};
-	disabled(file, "New Stack…");
+	file->addAction("New Stack…", QKeySequence("Ctrl+Shift+N"), this, [this] { newStackDialog(this); });
 	file->addAction("Open Stack…", QKeySequence("Ctrl+O"), this, [this] { openDialog(this); });
 	file->addAction("Close Stack", QKeySequence("Ctrl+W"), this, [this] { close(); });
-	disabled(file, "Save a Copy…");
+	file->addAction("Save", QKeySequence("Ctrl+S"), this, [this] { save(); });
+	file->addAction("Save As…", QKeySequence("Ctrl+Shift+S"), this, [this] { saveAs(); });
 	file->addSeparator();
 	disabled(file, "Compact Stack");
 	disabled(file, "Protect Stack…");
@@ -184,20 +303,29 @@ void ZacCardWindow::buildMenus() {
 	});
 
 	QMenu *edit = menuBar()->addMenu("Edit");
-	disabled(edit, "Undo", QKeySequence("Ctrl+Z"));
+	m_undoAction = edit->addAction("Undo", QKeySequence("Ctrl+Z"), this, [this] { undo(); });
+	m_undoAction->setEnabled(false);
+	m_redoAction = edit->addAction("Redo", QKeySequence("Ctrl+Shift+Z"), this, [this] { redo(); });
+	m_redoAction->setEnabled(false);
 	edit->addSeparator();
-	disabled(edit, "Cut", QKeySequence("Ctrl+X"));
-	disabled(edit, "Copy", QKeySequence("Ctrl+C"));
-	disabled(edit, "Paste", QKeySequence("Ctrl+V"));
-	disabled(edit, "Clear");
+	edit->addAction("Cut", QKeySequence("Ctrl+X"), this, [this] { copyPart(true); });
+	edit->addAction("Copy", QKeySequence("Ctrl+C"), this, [this] { copyPart(false); });
+	edit->addAction("Paste", QKeySequence("Ctrl+V"), this, [this] { pastePart(); });
+	edit->addAction("Clear", QKeySequence("Delete"), this, [this] { clearPart(); });
 	edit->addSeparator();
-	disabled(edit, "New Card", QKeySequence("Ctrl+N"));
-	disabled(edit, "Delete Card");
+	edit->addAction("New Card", QKeySequence("Ctrl+N"), this, [this] { newCard(); });
+	edit->addAction("Delete Card", this, [this] { deleteCard(); });
 	disabled(edit, "Cut Card");
 	disabled(edit, "Copy Card");
 	edit->addSeparator();
 	disabled(edit, "Text Style…", QKeySequence("Ctrl+T"));
-	disabled(edit, "Background", QKeySequence("Ctrl+B"));
+	QAction *background = edit->addAction("Background", QKeySequence("Ctrl+B"));
+	background->setCheckable(true);
+	background->setChecked(m_state.editBackground);
+	connect(background, &QAction::toggled, this, [this](bool on) {
+		m_state.editBackground = on;
+		refresh();
+	});
 	disabled(edit, "Icon…");
 
 	QMenu *go = menuBar()->addMenu("Go");
@@ -230,8 +358,15 @@ void ZacCardWindow::buildMenus() {
 		a->setShortcut(QKeySequence(i == 0 ? "Ctrl+Tab" : QString()));
 	}
 	tools->addSeparator();
-	for (const char *paint : { "Select", "Lasso", "Pencil", "Brush", "Eraser", "Line", "Spray",
-			"Rectangle", "Round Rectangle", "Bucket", "Oval", "Curve", "Text", "Regular Polygon", "Polygon" }) {
+	tools->addAction("Pencil", this, [] { setTool(Tool::Pencil); });
+	tools->addAction("Brush", this, [] { setTool(Tool::Brush); });
+	tools->addAction("Eraser", this, [] { setTool(Tool::Eraser); });
+	tools->addAction("Line", this, [] { setTool(Tool::Line); });
+	tools->addAction("Rectangle", this, [] { setTool(Tool::Rectangle); });
+	tools->addAction("Bucket", this, [] { setTool(Tool::Bucket); });
+	tools->addAction("Oval", this, [] { setTool(Tool::Oval); });
+	for (const char *paint : { "Select", "Lasso", "Spray", "Round Rectangle", "Curve", "Text",
+			"Regular Polygon", "Polygon" }) {
 		disabled(tools, paint);
 	}
 
@@ -248,11 +383,11 @@ void ZacCardWindow::buildMenus() {
 	objects->addAction("Bkgnd Info…", this, [this] { showBackgroundInfo(); });
 	objects->addAction("Stack Info…", this, [this] { showStackInfo(); });
 	objects->addSeparator();
-	disabled(objects, "Bring Closer");
-	disabled(objects, "Send Farther");
-	disabled(objects, "New Button");
-	disabled(objects, "New Field");
-	disabled(objects, "New Background");
+	objects->addAction("Bring Closer", this, [this] { movePart(true); });
+	objects->addAction("Send Farther", this, [this] { movePart(false); });
+	objects->addAction("New Button", this, [this] { newPart(true); });
+	objects->addAction("New Field", this, [this] { newPart(false); });
+	objects->addAction("New Background", this, [this] { newBackground(); });
 }
 
 void ZacCardWindow::updateMenus() {
@@ -262,6 +397,266 @@ void ZacCardWindow::updateMenus() {
 	m_next->setEnabled(many);
 	m_last->setEnabled(many);
 	m_back->setEnabled(!m_history.empty());
+	updateUndoActions();
+}
+
+void ZacCardWindow::beginUndo(const QString &label) {
+	if (m_restoring) return;
+	m_undo.emplace_back(label, *m_stack);
+	if (m_undo.size() > 20) {
+		m_undo.erase(m_undo.begin());
+	}
+	m_redo.clear();
+	updateUndoActions();
+}
+
+void ZacCardWindow::undo() {
+	if (m_undo.empty()) return;
+	std::pair<QString, Stack> entry = std::move(m_undo.back());
+	m_undo.pop_back();
+	m_redo.emplace_back(entry.first, *m_stack);
+	if (m_redo.size() > 20) {
+		m_redo.erase(m_redo.begin());
+	}
+	m_restoring = true;
+	*m_stack = std::move(entry.second);
+	m_restoring = false;
+	if (m_current >= int(m_stack->cards.size())) {
+		m_current = std::max(0, int(m_stack->cards.size()) - 1);
+	}
+	m_renderer.clearCache();
+	m_state.selectedPart = 0;
+	m_state.fieldScroll.clear();
+	touch();
+	updateMenus();
+	refresh();
+}
+
+void ZacCardWindow::redo() {
+	if (m_redo.empty()) return;
+	std::pair<QString, Stack> entry = std::move(m_redo.back());
+	m_redo.pop_back();
+	m_undo.emplace_back(entry.first, *m_stack);
+	if (m_undo.size() > 20) {
+		m_undo.erase(m_undo.begin());
+	}
+	m_restoring = true;
+	*m_stack = std::move(entry.second);
+	m_restoring = false;
+	if (m_current >= int(m_stack->cards.size())) {
+		m_current = std::max(0, int(m_stack->cards.size()) - 1);
+	}
+	m_renderer.clearCache();
+	m_state.selectedPart = 0;
+	m_state.fieldScroll.clear();
+	touch();
+	updateMenus();
+	refresh();
+}
+
+void ZacCardWindow::updateUndoActions() {
+	if (m_undoAction) {
+		m_undoAction->setEnabled(!m_undo.empty());
+		m_undoAction->setText(m_undo.empty() ? "Undo" : QString("Undo ") + m_undo.back().first);
+	}
+	if (m_redoAction) {
+		m_redoAction->setEnabled(!m_redo.empty());
+		m_redoAction->setText(m_redo.empty() ? "Redo" : QString("Redo ") + m_redo.back().first);
+	}
+}
+
+void ZacCardWindow::newCard() {
+	beginUndo("New Card");
+	Card fresh;
+	int maxId = 0;
+	for (const Card &card : m_stack->cards) {
+		maxId = std::max(maxId, card.id);
+	}
+	fresh.id = maxId + 1;
+	fresh.backgroundId = card().backgroundId;
+	fresh.nextPartId = 1;
+	m_stack->cards.insert(m_stack->cards.begin() + m_current + 1, std::move(fresh));
+	m_current++;
+	touch();
+	updateMenus();
+	refresh();
+}
+
+void ZacCardWindow::deleteCard() {
+	if (m_stack->cards.size() <= 1) {
+		Alert::ask("A stack needs at least one card.", "OK", QString());
+		return;
+	}
+	beginUndo("Delete Card");
+	m_stack->cards.erase(m_stack->cards.begin() + m_current);
+	if (m_current >= int(m_stack->cards.size())) {
+		m_current = int(m_stack->cards.size()) - 1;
+	}
+	touch();
+	updateMenus();
+	refresh();
+}
+
+void ZacCardWindow::newBackground() {
+	beginUndo("New Background");
+	Background fresh;
+	int maxBg = 0;
+	for (const Background &background : m_stack->backgrounds) {
+		maxBg = std::max(maxBg, background.id);
+	}
+	fresh.id = maxBg + 1;
+	fresh.bitmapId = m_stack->nextBitmapId();
+	fresh.name = "Background";
+	fresh.nextPartId = 1;
+	fresh.cardCount = 1;
+	MaskedBitmap white;
+	white.width = m_stack->width;
+	white.height = m_stack->height;
+	white.image.assign(size_t(white.width) * size_t(white.height), 0);
+	white.mask.assign(white.image.size(), 1);
+	m_stack->bitmaps[fresh.bitmapId] = std::move(white);
+	Card freshCard;
+	int maxCard = 0;
+	for (const Card &card : m_stack->cards) {
+		maxCard = std::max(maxCard, card.id);
+	}
+	freshCard.id = maxCard + 1;
+	freshCard.backgroundId = fresh.id;
+	freshCard.nextPartId = 1;
+	m_stack->backgrounds.push_back(std::move(fresh));
+	m_stack->cards.push_back(std::move(freshCard));
+	m_current = int(m_stack->cards.size()) - 1;
+	touch();
+	updateMenus();
+	refresh();
+}
+
+void ZacCardWindow::newPart(bool button) {
+	beginUndo(button ? "New Button" : "New Field");
+	Layer &layer = m_state.editBackground
+		? static_cast<Layer &>(*m_stack->background(card().backgroundId))
+		: static_cast<Layer &>(card());
+	Part fresh;
+	int maxId = 0;
+	for (const Part &part : layer.parts) {
+		maxId = std::max(maxId, part.id);
+	}
+	fresh.id = std::max(layer.nextPartId, maxId + 1);
+	layer.nextPartId = fresh.id + 1;
+	fresh.isButton = button;
+	fresh.rect = button ? Rect{ 30, 30, 50, 130 } : Rect{ 70, 30, 170, 230 };
+	fresh.style = button ? PartStyle::Standard : PartStyle::Rectangle;
+	fresh.fontId = 3;
+	fresh.textSize = 12;
+	fresh.lineHeight = 16;
+	fresh.name = button ? "Button" : "Field";
+	fresh.showName = button;
+	fresh.multipleLines = !button;
+	layer.parts.push_back(fresh);
+	setTool(button ? Tool::Button : Tool::Field);
+	m_state.selectedPart = fresh.id;
+	m_state.selectedOnBackground = m_state.editBackground;
+	touch();
+	refresh();
+}
+
+void ZacCardWindow::movePart(bool closer) {
+	if (!m_state.selectedPart) return;
+	Layer &layer = m_state.selectedOnBackground
+		? static_cast<Layer &>(*m_stack->background(card().backgroundId))
+		: static_cast<Layer &>(card());
+	for (size_t i = 0; i < layer.parts.size(); i++) {
+		if (layer.parts[i].id != m_state.selectedPart) continue;
+		beginUndo("Move Part");
+		if (closer && i + 1 < layer.parts.size()) {
+			std::iter_swap(layer.parts.begin() + ptrdiff_t(i), layer.parts.begin() + ptrdiff_t(i + 1));
+		} else if (!closer && i > 0) {
+			std::iter_swap(layer.parts.begin() + ptrdiff_t(i), layer.parts.begin() + ptrdiff_t(i - 1));
+		}
+		touch();
+		refresh();
+		return;
+	}
+}
+
+void ZacCardWindow::copyPart(bool cut) {
+	const bool background = m_state.selectedOnBackground;
+	if (!m_state.selectedPart) {
+		QApplication::beep();
+		return;
+	}
+	Layer &layer = background
+		? static_cast<Layer &>(*m_stack->background(card().backgroundId))
+		: static_cast<Layer &>(card());
+	const Part *part = layer.part(m_state.selectedPart);
+	if (!part) {
+		QApplication::beep();
+		return;
+	}
+	m_clipboard = std::make_unique<Part>(*part);
+	m_clipboardText.clear();
+	if (const PartContent *content = partText(*m_stack, card(), *part, background)) {
+		m_clipboardText = content->text;
+	}
+	if (cut) {
+		beginUndo("Cut Part");
+		erasePart(*m_stack, layer, part->id, background);
+		m_state.selectedPart = 0;
+		touch();
+		refresh();
+	}
+}
+
+void ZacCardWindow::pastePart() {
+	if (!m_clipboard) {
+		QApplication::beep();
+		return;
+	}
+	beginUndo("Paste Part");
+	const bool background = m_state.selectedOnBackground;
+	Layer &layer = background
+		? static_cast<Layer &>(*m_stack->background(card().backgroundId))
+		: static_cast<Layer &>(card());
+	Part part = *m_clipboard;
+	int maxId = 0;
+	for (const Part &existing : layer.parts) {
+		maxId = std::max(maxId, existing.id);
+	}
+	part.id = std::max(layer.nextPartId, maxId + 1);
+	layer.nextPartId = part.id + 1;
+	part.rect.left += 10;
+	part.rect.right += 10;
+	part.rect.top += 10;
+	part.rect.bottom += 10;
+	part.rect.left = std::clamp(part.rect.left, 0, std::max(m_stack->width - part.rect.width(), 0));
+	part.rect.top = std::clamp(part.rect.top, 0, std::max(m_stack->height - part.rect.height(), 0));
+	part.rect.right = part.rect.left + part.rect.width();
+	part.rect.bottom = part.rect.top + part.rect.height();
+	layer.parts.push_back(part);
+	if (!part.isButton && !m_clipboardText.empty()) {
+		setPartText(*m_stack, card(), part, background, m_clipboardText);
+	}
+	setTool(part.isButton ? Tool::Button : Tool::Field);
+	m_state.selectedPart = part.id;
+	m_state.selectedOnBackground = background;
+	touch();
+	refresh();
+}
+
+void ZacCardWindow::clearPart() {
+	const bool background = m_state.selectedOnBackground;
+	if (!m_state.selectedPart) {
+		QApplication::beep();
+		return;
+	}
+	Layer &layer = background
+		? static_cast<Layer &>(*m_stack->background(card().backgroundId))
+		: static_cast<Layer &>(card());
+	beginUndo("Clear Part");
+	erasePart(*m_stack, layer, m_state.selectedPart, background);
+	m_state.selectedPart = 0;
+	touch();
+	refresh();
 }
 
 void ZacCardWindow::refresh() {
@@ -618,6 +1013,9 @@ bool ZacCardWindow::setProperty(const ObjectRef &o, const std::string &rawName, 
 		error = "No such part.";
 		return false;
 	}
+	if (name != "text" && name != "contents") {
+		beginUndo(QString("Set ") + QString::fromStdString(rawName));
+	}
 	bool b = false;
 	std::vector<int> n;
 	if (name == "visible" || name == "hilite" || name == "highlight" || name == "hilight"
@@ -665,6 +1063,7 @@ bool ZacCardWindow::setProperty(const ObjectRef &o, const std::string &rawName, 
 		error = "ZacCard can't set the " + rawName + " of a " + (p->isButton ? "button" : "field") + " yet.";
 		return false;
 	}
+	touch();
 	refresh();
 	return true;
 }
@@ -679,7 +1078,11 @@ std::string ZacCardWindow::text(const ObjectRef &o) {
 void ZacCardWindow::setText(const ObjectRef &o, const std::string &t) {
 	const Part *p = findPart(o);
 	if (!p) return;
+	const PartContent *current = partText(*m_stack, card(), *p, o.backgroundPart);
+	if (current && current->text == t) return;
+	beginUndo("Change Text");
 	setPartText(*m_stack, card(), *p, o.backgroundPart, t);
+	touch();
 	refresh();
 }
 
@@ -794,6 +1197,19 @@ void ZacCardWindow::wait(int ticks) {
 /* ---- events ---- */
 
 void ZacCardWindow::closeEvent(QCloseEvent *event) {
+	if (m_modified) {
+		const Alert::Choice choice = Alert::choose(
+			QString("Save changes to “%1” before closing?").arg(stackName()),
+			"Save", "Cancel", "Don’t Save");
+		if (choice == Alert::Cancel) {
+			event->ignore();
+			return;
+		}
+		if (choice == Alert::Ok && !save()) {
+			event->ignore();
+			return;
+		}
+	}
 	if (!m_engine.messagesLocked()) {
 		sendMessage(thisCard(), "closeCard", {}, true);
 		sendMessage(thisCard(), "closeBackground", {}, true);
@@ -819,82 +1235,61 @@ void ZacCardWindow::showInfo(bool background, int partId) {
 	const Layer &layer = background ? static_cast<const Layer &>(this->background()) : static_cast<const Layer &>(card());
 	const Part *p = layer.part(partId);
 	if (!p) return;
-	const ObjectRef ref = partRef(*p, background);
-	std::string number, nameValue;
-	property(ref, "number", number);
-	property(ref, "name", nameValue);
-	std::vector<std::pair<QString, QString>> rows = {
-		{ p->isButton ? "Button Name" : "Field Name", toQString(p->name) },
-		{ background ? "Bkgnd part number" : "Card part number", QString::fromStdString(number) },
-		{ p->isButton ? "Button ID" : "Field ID", QString::number(p->id) },
-		{ "Style", partStyleName(p->style, p->isButton) },
-		{ "Rectangle", QString::fromStdString(rectString(p->rect)) },
-		{ "Text", QString("%1, %2 pt, %3, %4").arg(
-			QString::fromStdString(m_stack->fonts.count(p->fontId) ? m_stack->fonts.at(p->fontId) : std::to_string(p->fontId)),
-			QString::number(p->textSize), QString::fromStdString(styleString(p->textStyle)), kAlign[int(p->textAlign)]) },
-	};
-	if (p->isButton) {
-		QString flags;
-		if (p->showName) flags += "Show Name  ";
-		if (p->autoHilite) flags += "Auto Hilite  ";
-		if (!p->enabled) flags += "Disabled  ";
-		if (!p->visible) flags += "Hidden  ";
-		if (p->family) flags += QString("Family %1").arg(p->family);
-		rows.push_back({ "Settings", flags.trimmed() });
-		if (p->iconId) {
-			const bool found = m_stack->resources.find(fourCC("ICON"), p->iconId);
-			rows.push_back({ "Icon", QString::number(p->iconId) + (found ? "" : " (not in this stack's resources)") });
-		}
-	} else {
-		QString flags;
-		if (p->lockText) flags += "Lock Text  ";
-		if (p->dontWrap) flags += "Don't Wrap  ";
-		if (p->autoSelect) flags += "Auto Select  ";
-		if (p->multipleLines) flags += "Multiple Lines  ";
-		if (p->wideMargins) flags += "Wide Margins  ";
-		if (p->fixedLineHeight) flags += "Fixed Line Height  ";
-		if (p->showLines) flags += "Show Lines  ";
-		if (p->autoTab) flags += "Auto Tab  ";
-		if (p->dontSearch) flags += "Don't Search  ";
-		if (p->sharedText) flags += "Shared Text  ";
-		rows.push_back({ "Settings", flags.trimmed() });
+	Part edited = *p;
+	QString text;
+	if (const PartContent *content = partText(*m_stack, card(), *p, background)) {
+		text = toQString(content->text);
 	}
-	InfoDialog(this, toQString(nameValue) + " Info", rows, toQString(p->script)).exec();
+	if (!editPartDialog(this, toQString(p->name) + " Info", edited, text)) {
+		return;
+	}
+	beginUndo("Part Info");
+	Part *part = const_cast<Part *>(p);
+	*part = edited;
+	if (!edited.isButton) {
+		setPartText(*m_stack, card(), *part, background, fromQString(text));
+	}
+	touch();
+	refresh();
 }
 
 void ZacCardWindow::showCardInfo() {
-	const Card &c = card();
+	Card &c = card();
 	int buttons = 0, fields = 0;
 	for (const Part &p : c.parts) (p.isButton ? buttons : fields)++;
-	std::vector<std::pair<QString, QString>> rows = {
-		{ "Card Name", toQString(c.name) },
-		{ "Card number", QString("%1 out of %2").arg(m_current + 1).arg(m_stack->cards.size()) },
-		{ "Card ID", QString::number(c.id) },
-		{ "Contains", QString("%1 card fields, %2 card buttons").arg(fields).arg(buttons) },
-		{ "Settings", QString(c.marked ? "Marked  " : "") + (c.dontSearch ? "Don't Search  " : "")
-			+ (c.cantDelete ? "Can't Delete" : "") },
-	};
-	InfoDialog(this, "Card Info", rows, toQString(c.script)).exec();
+	QString facts = QString("Card %1 out of %2, ID %3\n%4 card fields, %5 card buttons\n%6")
+		.arg(m_current + 1).arg(m_stack->cards.size()).arg(c.id).arg(fields).arg(buttons)
+		.arg(QString(c.marked ? "Marked  " : "") + (c.dontSearch ? "Don't Search  " : "")
+			+ (c.cantDelete ? "Can't Delete" : ""));
+	QString name = toQString(c.name), script = toQString(c.script);
+	if (editInfoDialog(this, "Card Info", facts, name, script)) {
+		beginUndo("Card Info");
+		c.name = fromQString(name);
+		c.script = fromQString(script);
+		touch();
+	}
 }
 
 void ZacCardWindow::showBackgroundInfo() {
-	const Background &bg = background();
+	Background &bg = *m_stack->background(card().backgroundId);
 	int buttons = 0, fields = 0;
 	for (const Part &p : bg.parts) (p.isButton ? buttons : fields)++;
 	std::string number;
 	property(ObjectRef{ ObjectRef::Kind::Background, false, bg.id, 0 }, "number", number);
-	std::vector<std::pair<QString, QString>> rows = {
-		{ "Background Name", toQString(bg.name) },
-		{ "Bkgnd number", QString("%1 out of %2").arg(QString::fromStdString(number)).arg(m_stack->backgrounds.size()) },
-		{ "Bkgnd ID", QString::number(bg.id) },
-		{ "Shared by", QString("%1 cards").arg(count(ObjectSpec::Type::Card, ObjectSpec::Layer::Background)) },
-		{ "Contains", QString("%1 bkgnd fields, %2 bkgnd buttons").arg(fields).arg(buttons) },
-	};
-	InfoDialog(this, "Background Info", rows, toQString(bg.script)).exec();
+	QString facts = QString("Background %1 out of %2, ID %3\nShared by %4 cards\n%5 background fields, %6 background buttons")
+		.arg(QString::fromStdString(number)).arg(m_stack->backgrounds.size()).arg(bg.id)
+		.arg(count(ObjectSpec::Type::Card, ObjectSpec::Layer::Background)).arg(fields).arg(buttons);
+	QString name = toQString(bg.name), script = toQString(bg.script);
+	if (editInfoDialog(this, "Background Info", facts, name, script)) {
+		beginUndo("Background Info");
+		bg.name = fromQString(name);
+		bg.script = fromQString(script);
+		touch();
+	}
 }
 
 void ZacCardWindow::showStackInfo() {
-	const Stack &s = *m_stack;
+	Stack &s = *m_stack;
 	auto version = [](uint32_t v) {
 		const std::string str = versionString(v);
 		return str.empty() ? QString("unknown") : "HyperCard " + QString::fromStdString(str);
@@ -906,22 +1301,17 @@ void ZacCardWindow::showStackInfo() {
 	if (s.cantPeek) protection += "Can't Peek  ";
 	if (s.hasPassword) protection += "Password  ";
 	const int icons = s.resources.count(fourCC("ICON"));
-	std::vector<std::pair<QString, QString>> rows = {
-		{ "Stack Name", stackName() },
-		{ "Where", QFileInfo(m_path).absolutePath() },
-		{ "Format", QString("HyperCard %1 stack (format %2), read from its %3")
-			.arg(s.isV2() ? "2.x" : "1.x").arg(s.formatVersion).arg(QString::fromStdString(m_info.container)) },
-		{ "Created by", version(s.createdVersion) },
-		{ "Last changed by", version(s.modifiedVersion) },
-		{ "Stack contains", QString("%1 cards, %2 backgrounds").arg(s.cards.size()).arg(s.backgrounds.size()) },
-		{ "Size of stack", QString("%1 K (%2 K free)").arg((s.fileSize + 1023) / 1024).arg((s.freeSize + 1023) / 1024) },
-		{ "Card size", QString("%1 × %2").arg(s.width).arg(s.height) },
-		{ "Resources", s.resources.all().empty() ? QString("none found")
+	QString facts = QString("%1\n%2\nHyperCard %3 stack (format %4), from its %5\nCreated by %6; last changed by %7\n"
+		"%8 cards, %9 backgrounds; %10 × %11\nResources: %12\nProtection: %13")
+		.arg(stackName(), QFileInfo(m_path).absolutePath(),
+			s.isV2() ? "2.x" : "1.x").arg(s.formatVersion)
+		.arg(QString::fromStdString(m_info.container), version(s.createdVersion),
+			version(s.modifiedVersion)).arg(s.cards.size()).arg(s.backgrounds.size())
+		.arg(s.width).arg(s.height)
+		.arg(s.resources.all().empty() ? QString("none found")
 			: QString("%1 resources, %2 icons (from %3)").arg(s.resources.all().size()).arg(icons)
-				.arg(QString::fromStdString(m_info.resourceForkSource)) },
-		{ "Protection", protection.isEmpty() ? QString("none") : protection.trimmed() },
-		{ "Opened", "Read-only: ZacCard never changes the original stack." },
-	};
+				.arg(QString::fromStdString(m_info.resourceForkSource)))
+		.arg(protection.isEmpty() ? QString("none") : protection.trimmed());
 	QStringList notes;
 	for (const std::string &w : s.warnings) notes << QString::fromStdString(w);
 	for (const std::string &e : m_renderer.pictureErrors()) notes << QString::fromStdString(e);
@@ -931,5 +1321,14 @@ void ZacCardWindow::showStackInfo() {
 		notes << QString("Icons not in this stack's resources (HyperCard's own icons aren't available): %1")
 			.arg(ids.join(", "));
 	}
-	InfoDialog(this, "Stack Info", rows, toQString(s.script), notes).exec();
+	if (!notes.isEmpty()) {
+		facts += "\n\n" + notes.join("\n");
+	}
+	QString name;
+	QString script = toQString(s.script);
+	if (editInfoDialog(this, "Stack Info", facts, name, script, false)) {
+		beginUndo("Stack Info");
+		s.script = fromQString(script);
+		touch();
+	}
 }

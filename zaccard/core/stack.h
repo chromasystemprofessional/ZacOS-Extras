@@ -172,6 +172,15 @@ struct Stack {
 	};
 	std::map<std::pair<uint32_t, int>, BlockRef> blocks;
 	std::shared_ptr<const Bytes> data;
+
+	/* Pictures changed or added by the author. A layer's bitmapId names
+	 * one; bitmaps not here still come from the original file. */
+	std::map<int, MaskedBitmap> bitmaps;
+	/* The next picture ID not used by a block or an edited bitmap. */
+	int nextBitmapId() const;
+	/* The bitmap to paint into: the edited one, else decoded from the
+	 * file. A layer without a picture (bitmapId 0) gets a white one. */
+	MaskedBitmap *editableBitmap(int bitmapId, std::string &error);
 };
 
 /* Where a part's text lives: a card part's in its card; a background

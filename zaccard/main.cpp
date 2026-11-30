@@ -124,7 +124,7 @@ int main(int argc, char **argv) {
 		ZacCardWindow::open(path);
 	}
 	if (stacks.isEmpty()) {
-		ZacCardWindow::openDialog(nullptr);
+		ZacCardWindow::createBlank();
 	}
 	if (!ZacCardWindow::active()) {
 		return 0;
