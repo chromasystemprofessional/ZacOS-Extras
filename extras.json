@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "items": [
+    { "id": "extra-hue", "name": "Hue Lights", "category": "Extras",
+      "blurb": "Philips Hue lights in The Collar: turn the rooms you choose on and off, set their brightness and pick their scenes. Press the bridge's link button, then choose Connect from the Hue module.",
+      "packages": ["zacos9-extra-hue"], "extra": { "id": "hue", "start": "zacos9-collar-hue" } },
+
+    { "id": "extra-turntable", "name": "Turntable", "category": "Extras",
+      "blurb": "Listen to a USB turntable through your speakers or TV, switched on and off from The Collar. Plug the turntable in, then choose On from the Turntable module. Left on, it plays again whenever the turntable is plugged in.",
+      "packages": ["zacos9-extra-turntable"], "extra": { "id": "turntable", "start": "zacos9-collar-turntable" } },
+
+    { "id": "extra-phone", "name": "Phone", "category": "Extras",
+      "blurb": "KDE Connect and Syncthing for your phone: notifications, file sharing, clipboard and photo sync. Installs KDE Connect and Syncthing; Syncthing's web interface opens the first time to pair the phone.",
+      "packages": ["zacos9-extra-phone"], "extra": { "id": "phone", "start": "zacos9-extra-phone" } },
+
+    { "id": "extra-gameplayer", "name": "Game Player", "category": "Extras",
+      "blurb": "Play NES, Super NES, Sega, Game Boy, Game Boy Advance, PlayStation, PlayStation 2, PlayStation 3 and Nintendo 64 games in ZacOS 9: double-click a game file or a PlayStation 3 game folder in the Sniffer and it runs in a Platinum-framed window, with a Game Player module in The Collar to quit it. The engines are RetroArch, mednafen, PCSX2, mupen64plus and RPCS3; the extra installs RetroArch, mednafen and mupen64plus. Game Player makes your Games folder, and a PlayStation or PlayStation 2 BIOS .bin dropped there is moved into place automatically. PlayStation 3 firmware is installed in RPCS3; Nintendo 64 firmware is yours to supply.",
+      "packages": ["zacos9-extra-gameplayer"], "extra": { "id": "gameplayer", "start": "zacos9-gameplayer" } },
+
+    { "id": "extra-steam", "name": "Steam", "category": "Extras",
+      "blurb": "List and launch your installed Steam games from The Collar. Installs Steam if it is not already present.",
+      "packages": ["zacos9-extra-steam"], "extra": { "id": "steam", "start": "zacos9-steam" } },
+
+    { "id": "extra-frontdesk", "name": "Front Desk", "category": "Extras",
+      "blurb": "Turn a ZacOS account into a shared-computer launcher: a full-screen panel with the programs and documents you choose, a Front Desk login, and per-account menus, save locations, Finder access and speech. It uses the account's existing “Use only chosen programs” list; Front Desk Setup chooses the programs and settings. Choose the account in Front Desk Setup, then log out and back in to see its panel.",
+      "packages": ["zacos9-extra-frontdesk"], "extra": { "id": "frontdesk", "start": "zacos9-frontdesk-setup" } },
+
+    { "id": "extra-netzac", "name": "Netzac", "category": "Extras",
+      "blurb": "A web browser in classic Navigator 4.0 style, drawn with ZacOS 9's Platinum look, with tabs and Calm Mode. It installs as an application in your Applications folder; there is no Collar module and nothing starts in the background.",
+      "packages": ["zacos9-extra-netzac"], "extra": { "id": "netzac" } },
+
+    { "id": "extra-zaccard", "name": "ZacCard", "category": "Extras",
+      "blurb": "Open Macintosh HyperCard stacks read-only: every card and background, buttons and fields, and HyperTalk. Double-click a stack in the Sniffer, or choose File > Open Stack.",
+      "packages": ["zacos9-extra-zaccard"], "extra": { "id": "zaccard" } }
+  ]
+}

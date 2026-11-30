@@ -1,0 +1,443 @@
+/* HyperTalk: tokens, chunks, expressions, control structures and message
+ * passing, against a small in-memory host. */
+
+#include "hypertalk.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+
+using namespace zaccard::hypertalk;
+
+static int failures = 0;
+#define CHECK(cond) \
+	do { \
+		if (!(cond)) { \
+			fprintf(stderr, "%s:%d: CHECK(%s) failed\n", __FILE__, __LINE__, #cond); \
+			failures++; \
+		} \
+	} while (0)
+#define CHECK_EQ(a, b) \
+	do { \
+		const std::string x_ = (a), y_ = (b); \
+		if (x_ != y_) { \
+			fprintf(stderr, "%s:%d: \"%s\" != \"%s\"\n", __FILE__, __LINE__, x_.c_str(), y_.c_str()); \
+			failures++; \
+		} \
+	} while (0)
+
+/* Three cards on one background; card 1 has button 1, all share bg field 1. */
+struct MockHost : Host {
+	struct Card {
+		int id;
+		std::string name, script;
+	};
+	std::vector<Card> cards = { { 101, "One", "" }, { 102, "Two", "" }, { 103, "Three", "" } };
+	int current = 0, previous = -1;
+	std::string buttonScript, bgScript, stackScript, fieldText = "alpha beta";
+	std::string msg, lastAnswer;
+	std::vector<std::string> answerButtons;
+	std::string answerReply;
+	int beeps = 0;
+	bool buttonVisible = true;
+	Engine *engine = nullptr;
+	std::vector<std::string> log;
+
+	ObjectRef button() { return { ObjectRef::Kind::Button, false, cards[size_t(current)].id, 1 }; }
+	ObjectRef card(int i) { return { ObjectRef::Kind::Card, false, cards[size_t(i)].id, 0 }; }
+	ObjectRef bg() { return { ObjectRef::Kind::Background, false, 1, 0 }; }
+	ObjectRef stack() { return { ObjectRef::Kind::Stack, false, 0, 0 }; }
+	ObjectRef field() { return { ObjectRef::Kind::Field, true, 1, 1 }; }
+
+	ObjectRef parent(const ObjectRef &o) override {
+		switch (o.kind) {
+		case ObjectRef::Kind::Button:
+		case ObjectRef::Kind::Field: return card(current);
+		case ObjectRef::Kind::Card: return bg();
+		case ObjectRef::Kind::Background: return stack();
+		default: return {};
+		}
+	}
+	std::string script(const ObjectRef &o) override {
+		switch (o.kind) {
+		case ObjectRef::Kind::Button: return buttonScript;
+		case ObjectRef::Kind::Card:
+			for (const Card &c : cards) if (c.id == o.layerId) return c.script;
+			return {};
+		case ObjectRef::Kind::Background: return bgScript;
+		case ObjectRef::Kind::Stack: return stackScript;
+		default: return {};
+		}
+	}
+	ObjectRef thisCard() override { return card(current); }
+	bool resolve(const ObjectSpec &s, ObjectRef &out) override {
+		if (s.type == ObjectSpec::Type::Stack) { out = stack(); return true; }
+		if (s.type == ObjectSpec::Type::Field) {
+			if (s.layer == ObjectSpec::Layer::Card) return false;
+			if ((s.by == ObjectSpec::By::Number && s.value == "1") || (s.by == ObjectSpec::By::Name && s.value == "Notes")) {
+				out = field();
+				return true;
+			}
+			return false;
+		}
+		if (s.type == ObjectSpec::Type::Button) {
+			if (current == 0 && s.value == "1") { out = button(); return true; }
+			return false;
+		}
+		if (s.type == ObjectSpec::Type::Background) { out = bg(); return true; }
+		const int n = int(cards.size());
+		int i = -1;
+		switch (s.by) {
+		case ObjectSpec::By::This: i = current; break;
+		case ObjectSpec::By::Next: i = (current + 1) % n; break;
+		case ObjectSpec::By::Prev: i = (current + n - 1) % n; break;
+		case ObjectSpec::By::First: i = 0; break;
+		case ObjectSpec::By::Last: i = n - 1; break;
+		case ObjectSpec::By::Middle: i = n / 2; break;
+		case ObjectSpec::By::Any: i = 0; break;
+		case ObjectSpec::By::Number: i = atoi(s.value.c_str()) - 1; break;
+		case ObjectSpec::By::Id:
+			for (int k = 0; k < n; k++) if (std::to_string(cards[size_t(k)].id) == s.value) i = k;
+			break;
+		case ObjectSpec::By::Name:
+			for (int k = 0; k < n; k++) if (cards[size_t(k)].name == s.value) i = k;
+			break;
+		}
+		if (i < 0 || i >= n) return false;
+		out = card(i);
+		return true;
+	}
+	bool property(const ObjectRef &o, const std::string &name, std::string &value) override {
+		if (o.kind == ObjectRef::Kind::Card) {
+			for (const Card &c : cards) {
+				if (c.id != o.layerId) continue;
+				if (name == "name") value = "card \"" + c.name + "\"";
+				else if (name == "short name") value = c.name;
+				else if (name == "id") value = std::to_string(c.id);
+				else return false;
+				return true;
+			}
+		}
+		if (o.kind == ObjectRef::Kind::Button && name == "name") { value = "card button \"Go\""; return true; }
+		if (o.kind == ObjectRef::Kind::Button && name == "visible") { value = buttonVisible ? "true" : "false"; return true; }
+		if (o.kind == ObjectRef::Kind::Stack && name == "short name") { value = "Test"; return true; }
+		if (o.kind == ObjectRef::Kind::Stack && name == "name") { value = "stack \"Test\""; return true; }
+		if (o.kind == ObjectRef::Kind::Background && name == "name") { value = "bkgnd id 1"; return true; }
+		return false;
+	}
+	bool setProperty(const ObjectRef &o, const std::string &name, const std::string &value, std::string &error) override {
+		if (o.kind == ObjectRef::Kind::Button && name == "visible") { buttonVisible = value == "true"; return true; }
+		error = "Can't set that.";
+		return false;
+	}
+	std::string text(const ObjectRef &o) override { return o.kind == ObjectRef::Kind::Field ? fieldText : ""; }
+	void setText(const ObjectRef &o, const std::string &t) override { if (o.kind == ObjectRef::Kind::Field) fieldText = t; }
+	bool goTo(const ObjectRef &c) override {
+		for (size_t i = 0; i < cards.size(); i++) {
+			if (cards[i].id == c.layerId) {
+				if (engine) engine->send(card(current), "closeCard");
+				previous = current;
+				current = int(i);
+				log.push_back("go " + cards[i].name);
+				if (engine) engine->send(card(current), "openCard");
+				return true;
+			}
+		}
+		return false;
+	}
+	bool goBack() override {
+		if (previous < 0) return false;
+		std::swap(current, previous);
+		return true;
+	}
+	int count(ObjectSpec::Type t, ObjectSpec::Layer) override {
+		if (t == ObjectSpec::Type::Card) return int(cards.size());
+		if (t == ObjectSpec::Type::Background) return 1;
+		if (t == ObjectSpec::Type::Field) return 1;
+		return current == 0 ? 1 : 0;
+	}
+	std::string answer(const std::string &p, const std::vector<std::string> &b) override {
+		lastAnswer = p;
+		answerButtons = b;
+		return answerReply.empty() ? b.back() : answerReply;
+	}
+	bool ask(const std::string &, const std::string &initial, std::string &reply) override {
+		reply = initial + "!";
+		return true;
+	}
+	void beep() override { beeps++; }
+	std::string messageBox() override { return msg; }
+	void setMessageBox(const std::string &t) override { msg = t; }
+	void showMessageBox(bool) override {}
+	void wait(int) override {}
+};
+
+static std::string eval(Engine &e, const std::string &expr) {
+	const Result r = e.evaluate(expr);
+	if (!r.ok) {
+		return "ERROR: " + r.error;
+	}
+	return r.value;
+}
+
+static void testTokens() {
+	const auto t = tokenize("on mouseUp -- comment\r  put \"a b\" & 3.5 into x \xC2\r  <> \xB2 \xAD\rend mouseUp");
+	CHECK(t.size() > 10);
+	CHECK_EQ(t[0].lower, "on");
+	CHECK_EQ(t[1].text, "mouseUp");
+	CHECK(t[2].kind == Token::Newline);
+	CHECK(t[4].kind == Token::String && t[4].text == "a b");
+	CHECK(t[6].kind == Token::Number && t[6].text == "3.5");
+	/* ¬ continues the line: no Newline before <> */
+	CHECK(t[9].kind == Token::Op && t[9].text == "<>");
+	CHECK(t[10].text == "<=" && t[11].text == "<>");
+	CHECK(t[11].line == 3);
+}
+
+static void testCompile() {
+	Script s = compile("on mouseUp\r  if x then\r    beep\r  else if y then beep\r  else\r    repeat 3\r      beep\r    end repeat\r  end if\rend mouseUp\rfunction double n\r  return n * 2\rend double\r");
+	CHECK(s.error.empty());
+	CHECK(s.handlers.size() == 2);
+	CHECK(s.find("mouseup", false) != nullptr);
+	CHECK(s.find("double", true) != nullptr);
+	CHECK(s.find("double", false) == nullptr);
+	Script bad = compile("on mouseUp\r  if x then\r    beep\rend mouseUp");
+	CHECK(!bad.error.empty());
+	Script unbalanced = compile("on mouseUp\r  beep\r");
+	CHECK(!unbalanced.error.empty());
+}
+
+static void testChunks() {
+	CHECK_EQ(chunkGet("one two  three", ChunkType::Word, 2, 2), "two");
+	CHECK_EQ(chunkGet("one two  three", ChunkType::Word, 2, 3), "two  three");
+	CHECK_EQ(chunkGet("a,b,c", ChunkType::Item, 3, 3), "c");
+	CHECK_EQ(chunkGet("a\rb\rc", ChunkType::Line, 2, 2), "b");
+	CHECK_EQ(chunkGet("hello", ChunkType::Char, 2, 4), "ell");
+	CHECK_EQ(chunkGet("hello", ChunkType::Char, 9, 9), "");
+	CHECK(chunkCount("a,b,", ChunkType::Item) == 2);
+	CHECK(chunkCount("", ChunkType::Line) == 0);
+	CHECK(chunkCount("  x  y ", ChunkType::Word) == 2);
+	CHECK_EQ(chunkPut("a,b,c", ChunkType::Item, 2, 2, "X", 0), "a,X,c");
+	CHECK_EQ(chunkPut("a", ChunkType::Item, 3, 3, "X", 0), "a,,X");
+	CHECK_EQ(chunkPut("", ChunkType::Item, 3, 3, "X", 0), ",,X");
+	CHECK_EQ(chunkPut("one two", ChunkType::Word, 1, 1, "zero ", 2), "zero one two");
+	CHECK_EQ(chunkPut("one two", ChunkType::Word, 2, 2, "!", 1), "one two!");
+}
+
+static void testExpressions() {
+	MockHost host;
+	Engine e(host);
+	CHECK_EQ(eval(e, "1 + 2 * 3"), "7");
+	CHECK_EQ(eval(e, "(1 + 2) * 3"), "9");
+	CHECK_EQ(eval(e, "7 / 2"), "3.5");
+	CHECK_EQ(eval(e, "7 div 2 & \",\" & 7 mod 2"), "3,1");
+	CHECK_EQ(eval(e, "2 ^ 10"), "1024");
+	CHECK_EQ(eval(e, "1 / 3"), "0.333333");
+	CHECK_EQ(eval(e, "\"a\" && \"b\" & \"c\""), "a bc");
+	CHECK_EQ(eval(e, "3 > 2 and \"abc\" contains \"B\""), "true");
+	CHECK_EQ(eval(e, "\"b\" is in \"abc\""), "true");
+	CHECK_EQ(eval(e, "\"x\" is not in \"abc\""), "true");
+	CHECK_EQ(eval(e, "\"ABC\" = \"abc\""), "true");
+	CHECK_EQ(eval(e, "10 = 10.0"), "true");
+	CHECK_EQ(eval(e, "not (1 is 2)"), "true");
+	CHECK_EQ(eval(e, "5 is a number"), "true");
+	CHECK_EQ(eval(e, "\"five\" is not a number"), "true");
+	CHECK_EQ(eval(e, "word 2 of \"hello big world\""), "big");
+	CHECK_EQ(eval(e, "the last word of \"hello big world\""), "world");
+	CHECK_EQ(eval(e, "char 1 to 3 of item 2 of \"x,yellow\""), "yel");
+	CHECK_EQ(eval(e, "the number of words in \"a b c\""), "3");
+	CHECK_EQ(eval(e, "the length of \"hello\""), "5");
+	CHECK_EQ(eval(e, "length(\"hello\") + 1"), "6");
+	CHECK_EQ(eval(e, "max(3, 9, 4)"), "9");
+	CHECK_EQ(eval(e, "average(\"2,4\")"), "3");
+	CHECK_EQ(eval(e, "round(2.5) & round(3.5)"), "24");
+	CHECK_EQ(eval(e, "offset(\"c\", \"abcd\")"), "3");
+	CHECK_EQ(eval(e, "the number of cards"), "3");
+	CHECK_EQ(eval(e, "the short name of this card"), "One");
+	CHECK_EQ(eval(e, "the id of card 2"), "102");
+	CHECK_EQ(eval(e, "the name of next card"), "card \"Two\"");
+	CHECK_EQ(eval(e, "field 1"), "alpha beta");
+	CHECK_EQ(eval(e, "word 2 of bg field \"Notes\""), "beta");
+	CHECK_EQ(eval(e, "there is a card \"Three\""), "true");
+	CHECK_EQ(eval(e, "there is no card \"Four\""), "true");
+	CHECK_EQ(eval(e, "empty is \"\""), "true");
+	CHECK_EQ(eval(e, "unquotedLiteral"), "unquotedLiteral");
+	CHECK_EQ(eval(e, "the value of \"2 + 2\""), "4");
+	CHECK(eval(e, "1 +").rfind("ERROR", 0) == 0);
+	CHECK(eval(e, "\"a\" + 1").rfind("ERROR", 0) == 0);
+	CHECK(eval(e, "card field 9").rfind("ERROR: No such", 0) == 0);
+}
+
+static void testHandlers() {
+	MockHost host;
+	Engine e(host);
+	host.engine = &e;
+
+	/* The two scripts the first milestone needs, run by the interpreter. */
+	host.buttonScript = "on mouseUp\r  go to next card\rend mouseUp";
+	Result r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && r.handled);
+	CHECK(host.current == 1);
+
+	host.current = 0;
+	host.buttonScript = "on mouseUp\r  answer \"Hello from ZacCard!\"\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK_EQ(host.lastAnswer, "Hello from ZacCard!");
+
+	/* Messages travel up: button → card → background → stack. */
+	host.buttonScript = "on mouseUp\r  greet \"Zac\"\rend mouseUp";
+	host.bgScript = "on greet who\r  put \"Hi \" & who into field 1\rend greet";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK_EQ(host.fieldText, "Hi Zac");
+
+	/* pass sends it on */
+	host.cards[0].script = "on mouseUp\r  put \"card\" after field 1\r  pass mouseUp\rend mouseUp";
+	host.stackScript = "on mouseUp\r  put \"+stack\" after field 1\rend mouseUp";
+	host.buttonScript.clear();
+	host.fieldText.clear();
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK_EQ(host.fieldText, "card+stack");
+	host.cards[0].script.clear();
+	host.stackScript.clear();
+
+	/* functions, control structures, globals */
+	host.buttonScript =
+		"function fact n\r"
+		"  if n <= 1 then return 1\r"
+		"  return n * fact(n - 1)\r"
+		"end fact\r"
+		"on mouseUp\r"
+		"  global total\r"
+		"  put 0 into total\r"
+		"  repeat with i = 1 to 5\r"
+		"    if i is 3 then next repeat\r"
+		"    add i to total\r"
+		"  end repeat\r"
+		"  put 0 into n\r"
+		"  repeat until n >= 4\r"
+		"    add 1 to n\r"
+		"    if n = 10 then exit repeat\r"
+		"  end repeat\r"
+		"  put total & \",\" & n & \",\" & fact(5) into msg\r"
+		"  put \"x\" into item 3 of msg\r"
+		"end mouseUp\r";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	if (!r.ok) fprintf(stderr, "  %s (line %d)\n", r.error.c_str(), r.errorLine);
+	CHECK_EQ(host.msg, "12,4,x");
+
+	/* if / else if / else blocks */
+	host.buttonScript =
+		"on choose n\r"
+		"  if n = 1 then\r"
+		"    put \"one\" into msg\r"
+		"  else if n = 2 then\r"
+		"    put \"two\" into msg\r"
+		"  else\r"
+		"    put \"many\" into msg\r"
+		"  end if\r"
+		"end choose\r";
+	e.send(host.button(), "choose", { "2" });
+	CHECK_EQ(host.msg, "two");
+	e.send(host.button(), "choose", { "7" });
+	CHECK_EQ(host.msg, "many");
+
+	/* answer with buttons sets it */
+	host.buttonScript = "on mouseUp\r  answer \"Sure?\" with \"No\" or \"Yes\"\r  put it into msg\rend mouseUp";
+	host.answerReply = "No";
+	e.send(host.button(), "mouseUp");
+	CHECK(host.answerButtons.size() == 2);
+	CHECK_EQ(host.msg, "No");
+
+	/* go by name and id; a missing card sets the result, not an error */
+	host.buttonScript = "on mouseUp\r  go card \"Three\"\rend mouseUp";
+	host.current = 0;
+	e.send(host.button(), "mouseUp");
+	CHECK(host.current == 2);
+	host.current = 0;
+	host.buttonScript = "on mouseUp\r  go to card \"Nowhere\"\r  put the result into msg\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "No such card.");
+
+	/* openCard reaches the new card's script */
+	host.current = 0;
+	host.cards[1].script = "on openCard\r  beep\rend openCard";
+	host.buttonScript = "on mouseUp\r  go next\rend mouseUp";
+	e.send(host.button(), "mouseUp");
+	CHECK(host.beeps == 1);
+	host.cards[1].script.clear();
+
+	/* hide sets visible */
+	host.current = 0;
+	host.buttonScript = "on mouseUp\r  hide me\rend mouseUp";
+	e.send(host.button(), "mouseUp");
+	CHECK(!host.buttonVisible);
+
+	/* errors carry the object and line */
+	host.buttonScript = "on mouseUp\r  beep\r  frobnicate 3\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(!r.ok);
+	CHECK_EQ(r.error, "Can't understand \"frobnicate\".");
+	CHECK(r.errorLine == 3);
+	CHECK_EQ(r.errorObject, "card button \"Go\"");
+
+	host.buttonScript = "on mouseUp\r  find \"x\"\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(!r.ok && r.error.find("can't do") != std::string::npos);
+
+	/* runaway scripts stop */
+	host.buttonScript = "on mouseUp\r  repeat forever\r    add 1 to x\r  end repeat\rend mouseUp";
+	e.setStepLimit(10000);
+	r = e.send(host.button(), "mouseUp");
+	CHECK(!r.ok && r.error.find("too long") != std::string::npos);
+	host.buttonScript = "on mouseUp\r  mouseUp\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(!r.ok && r.error == "Too much recursion.");
+
+	/* unhandled messages are not errors */
+	host.buttonScript.clear();
+	host.bgScript.clear();
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && !r.handled);
+}
+
+static void testMessageBox() {
+	MockHost host;
+	Engine e(host);
+	host.engine = &e;
+	Result r = e.runMessageBox("3 * 4");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "12");
+	r = e.runMessageBox("go to last card");
+	CHECK(r.ok && host.current == 2);
+	r = e.runMessageBox("put the short name of this card");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "Three");
+	r = e.runMessageBox("blah blah");
+	CHECK(!r.ok);
+	host.bgScript = "on hello\r  put \"hi\" into msg\rend hello";
+	r = e.runMessageBox("hello");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "hi");
+	r = e.runMessageBox("send \"go first\" to this card");
+	CHECK(r.ok && host.current == 0);
+}
+
+int main() {
+	testTokens();
+	testCompile();
+	testChunks();
+	testExpressions();
+	testHandlers();
+	testMessageBox();
+	if (failures) {
+		fprintf(stderr, "%d failure(s)\n", failures);
+		return 1;
+	}
+	printf("hypertalk: all tests passed\n");
+	return 0;
+}

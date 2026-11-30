@@ -28,6 +28,18 @@ gameplayer)
 	echo "Double-click a game file to play it, or run: $bin/$program --play <game>"
 	exit 0
 	;;
+zaccard)
+	scripts/build.sh >/dev/null
+	bin="$HOME/.local/bin"
+	apps="$HOME/.local/share/applications"
+	icons="$HOME/.local/share/icons/hicolor"
+	install -Dm755 build/zaccard/zacos9-zaccard "$bin/zacos9-zaccard"
+	install -Dm644 zaccard/data/zaccard.desktop "$apps/zaccard.desktop"
+	install -Dm644 zaccard/data/zacos9-zaccard-16.png "$icons/16x16/apps/zacos9-zaccard.png"
+	install -Dm644 zaccard/data/zacos9-zaccard-32.png "$icons/32x32/apps/zacos9-zaccard.png"
+	echo "Installed ZacCard to $bin; open it from Applications."
+	exit 0
+	;;
 frontdesk)
 	scripts/build.sh >/dev/null
 	bin="$HOME/.local/bin"
@@ -42,7 +54,7 @@ frontdesk)
 	exit 0
 	;;
 *)
-	echo "usage: $0 hue|turntable|gameplayer|frontdesk" >&2
+	echo "usage: $0 hue|turntable|gameplayer|frontdesk|zaccard" >&2
 	exit 2
 	;;
 esac

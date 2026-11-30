@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ZacCard
+Comment=Browse HyperCard stacks
+Exec=zacos9-zaccard %F
+Icon=zacos9-zaccard
+Terminal=false
+Categories=Utility;
+OnlyShowIn=ZacOS9;
+MimeType=application/x-hypercard-stack;

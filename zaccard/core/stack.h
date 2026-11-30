@@ -1,0 +1,204 @@
+#pragma once
+
+/*
+ * A HyperCard stack, read from its data fork. The layout follows the
+ * reverse-engineered description in HyperCardPreview's StackFormat.md
+ * (Pierre Lorenzi, Rebecca Bettencourt, Tyler Vano, Uli Kusterer); this is
+ * an independent implementation of it. All text stays in MacRoman, as
+ * HyperCard kept it, so style-run and chunk offsets index it directly.
+ */
+
+#include "bytes.h"
+#include "resources.h"
+
+#include <array>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace zaccard {
+
+struct Rect {
+	int top = 0, left = 0, bottom = 0, right = 0;
+	int width() const { return right - left; }
+	int height() const { return bottom - top; }
+	bool isEmpty() const { return right <= left || bottom <= top; }
+	bool contains(int x, int y) const { return x >= left && x < right && y >= top && y < bottom; }
+	bool operator==(const Rect &o) const {
+		return top == o.top && left == o.left && bottom == o.bottom && right == o.right;
+	}
+};
+
+/* Part styles, in the order HyperCard numbers them. */
+enum class PartStyle {
+	Transparent = 0, Opaque, Rectangle, RoundRect, Shadow, CheckBox, Radio,
+	Scrolling, Standard, Default, Oval, Popup,
+};
+const char *partStyleName(PartStyle style, bool button);
+
+/* Text style bits, as a part stores them. */
+enum TextStyleBits : uint8_t {
+	StyleBold = 1, StyleItalic = 2, StyleUnderline = 4, StyleOutline = 8,
+	StyleShadow = 16, StyleCondense = 32, StyleExtend = 64, StyleGroup = 128,
+};
+
+enum class Align { Left, Center, Right };
+
+struct Part {
+	bool isButton = false;
+	int id = 0;
+	Rect rect;
+	PartStyle style = PartStyle::Transparent;
+	bool visible = true;
+	/* Buttons */
+	bool enabled = true;
+	bool showName = false;
+	bool hilite = false;
+	bool autoHilite = false;
+	bool sharedHilite = true;
+	int family = 0;
+	int iconId = 0;
+	int titleWidth = 0;
+	int selectedLine = 0; /* pop-up buttons */
+	/* Fields */
+	bool lockText = false;
+	bool dontWrap = false;
+	bool dontSearch = false;
+	bool sharedText = false;
+	bool fixedLineHeight = true;
+	bool autoTab = false;
+	bool autoSelect = false;
+	bool showLines = false;
+	bool wideMargins = false;
+	bool multipleLines = false;
+	/* Text */
+	Align textAlign = Align::Left;
+	int fontId = 0;
+	int textSize = 12;
+	uint8_t textStyle = 0;
+	int lineHeight = 16;
+	std::string name;
+	std::string script;
+};
+
+struct StyleRun {
+	int offset = 0;
+	int styleId = 0;
+};
+
+/* The text of a part, stored in a card or a background. */
+struct PartContent {
+	bool cardPart = false; /* a card part's text, or a background part's */
+	int partId = 0;
+	std::string text;
+	std::vector<StyleRun> runs;
+};
+
+/* A decoration from the style table; -1 fields inherit from the field. */
+struct TextStyle {
+	int fontId = -1;
+	int style = -1; /* TextStyleBits, or -1 */
+	int size = -1;
+};
+
+struct Layer {
+	int id = 0;
+	int bitmapId = 0;
+	bool cantDelete = false;
+	bool showPict = true;
+	bool dontSearch = false;
+	int nextPartId = 0;
+	std::string name;
+	std::string script;
+	std::vector<Part> parts;
+	std::vector<PartContent> contents;
+
+	const Part *part(int partId) const;
+	/* The text stored here for a card part (cardPart) or background part. */
+	const PartContent *content(bool cardPart, int partId) const;
+	PartContent *content(bool cardPart, int partId);
+};
+
+struct Background : Layer {
+	int cardCount = 0;
+};
+
+struct Card : Layer {
+	int backgroundId = 0;
+	bool marked = false;
+};
+
+/* A card or background picture: black where `image` is set, white where
+ * only `mask` is, transparent elsewhere. Both are card-sized. */
+struct MaskedBitmap {
+	int width = 0, height = 0;
+	std::vector<uint8_t> image, mask;
+};
+
+struct Stack {
+	int formatVersion = 0;  /* 8: HyperCard 1.x, 10: 2.x */
+	bool isV2() const { return formatVersion >= 9; }
+	uint32_t createdVersion = 0, compactedVersion = 0;
+	uint32_t modifiedSinceCompactVersion = 0, modifiedVersion = 0;
+	int width = 512, height = 342;
+	int userLevel = 5;
+	bool cantPeek = false, cantAbort = false, privateAccess = false;
+	bool cantDelete = false, cantModify = false;
+	bool hasPassword = false;
+	std::array<std::array<uint8_t, 8>, 40> patterns{};
+	std::string script;
+	std::string tailString;
+	size_t fileSize = 0;
+	int freeBlockCount = 0;
+	size_t freeSize = 0;
+
+	std::vector<Card> cards;             /* in stack order */
+	std::vector<Background> backgrounds; /* in file order */
+	std::map<int, std::string> fonts;    /* font ID → name */
+	std::map<int, TextStyle> styles;     /* style ID → decoration */
+	ResourceFork resources;
+	std::vector<std::string> warnings;   /* what was skipped or doubtful */
+
+	const Background *background(int id) const;
+	Background *background(int id);
+	int cardIndexById(int id) const;
+	/* Decode a picture; false (and `error`) if it is missing or damaged. */
+	bool bitmap(int bitmapId, MaskedBitmap &out, std::string &error) const;
+
+	/* Where each block is in `data`. */
+	struct BlockRef {
+		size_t offset = 0, size = 0;
+	};
+	std::map<std::pair<uint32_t, int>, BlockRef> blocks;
+	std::shared_ptr<const Bytes> data;
+};
+
+/* Where a part's text lives: a card part's in its card; a background
+ * button's, or a shared-text background field's, in the background; any
+ * other background field's in each card. */
+const PartContent *partText(const Stack &stack, const Card &card, const Part &part, bool backgroundPart);
+/* Replace a part's text (in memory only: stacks open read-only). */
+void setPartText(Stack &stack, Card &card, const Part &part, bool backgroundPart, const std::string &text);
+/* A background button without shared hilite keeps its hilite per card. */
+bool partHilite(const Card &card, const Part &part, bool backgroundPart);
+void setPartHilite(Card &card, Part &part, bool backgroundPart, bool hilite);
+
+/* Parse a stack's data fork; null (and `error`) if it isn't a stack HyperCard
+ * could open. Recoverable damage is reported in Stack::warnings instead. */
+std::unique_ptr<Stack> parseStack(std::shared_ptr<const Bytes> dataFork, std::string &error);
+struct MacFile;
+/* Read a stack file from disk: unwrap its container, find its resource
+ * fork, parse both. The file is only ever read. */
+std::unique_ptr<Stack> openStackFile(const std::string &path, MacFile &info, std::string &error);
+/* Cheap check of the first bytes, for file type detection. */
+bool looksLikeStack(const Bytes &dataFork);
+/* "2.4.1", "2.2b44" (a NumVersion), or empty for zero. */
+std::string versionString(uint32_t numVersion);
+
+/* Decode a BMAP block. `data` is the whole block, header included. */
+bool decodeBitmapBlock(const Reader &block, bool v2, MaskedBitmap &out, std::string &error);
+/* Decode one WOBA layer into rows of rowBytes bytes (1 bit per pixel). */
+bool decodeWobaLayer(const Reader &data, int rowBytes, int rows, std::vector<uint8_t> &out);
+
+} // namespace zaccard

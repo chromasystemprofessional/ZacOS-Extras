@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- HyperCard stacks, for ZacCard. Stacks seldom have an extension, so they
+     are known by their contents: the stack block at the start of the data
+     fork, or a MacBinary header naming type STAK, creator WILD. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-hypercard-stack">
+    <comment>HyperCard stack</comment>
+    <magic priority="80">
+      <match type="string" offset="4" value="STAK">
+        <match type="big32" offset="8" value="0xffffffff"/>
+      </match>
+      <match type="string" offset="65" value="STAKWILD"/>
+    </magic>
+  </mime-type>
+</mime-info>

@@ -1,0 +1,1970 @@
+#include "hypertalk.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <ctime>
+#include <random>
+
+namespace zaccard::hypertalk {
+
+namespace {
+
+/* MacRoman: ¬ (line continuation), ≠, ≤, ≥. */
+constexpr uint8_t kContinuation = 0xC2, kNotEqual = 0xAD, kLessEqual = 0xB2, kGreaterEqual = 0xB3;
+constexpr int kMaxDepth = 64;
+
+std::string lower(std::string s) {
+	for (char &c : s) {
+		if (c >= 'A' && c <= 'Z') {
+			c = char(c - 'A' + 'a');
+		}
+	}
+	return s;
+}
+
+bool equalNoCase(const std::string &a, const std::string &b) {
+	return lower(a) == lower(b);
+}
+
+bool isWordChar(uint8_t c) {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+		|| (c >= 0x80 && c != kContinuation && c != kNotEqual && c != kLessEqual
+			&& c != kGreaterEqual);
+}
+
+struct ScriptError {
+	ScriptError(std::string m, int l = 0, std::string o = {})
+		: message(std::move(m)), line(l), object(std::move(o)) {}
+	std::string message;
+	int line = 0;
+	std::string object;
+};
+
+/* `exit to HyperCard`: unwinds every pending handler. */
+struct ExitAll {};
+
+[[noreturn]] void fail(const std::string &message) {
+	throw ScriptError{ message };
+}
+
+std::string quoted(const std::string &s) {
+	return "\"" + s + "\"";
+}
+
+} // namespace
+
+/* ---- tokens --------------------------------------------------------- */
+
+std::vector<Token> tokenize(const std::string &s) {
+	std::vector<Token> out;
+	int line = 1;
+	auto push = [&](Token::Kind kind, std::string text) {
+		Token t;
+		t.kind = kind;
+		t.lower = lower(text);
+		t.text = std::move(text);
+		t.line = line;
+		out.push_back(std::move(t));
+	};
+	size_t i = 0;
+	while (i < s.size()) {
+		const uint8_t c = uint8_t(s[i]);
+		if (c == ' ' || c == '\t') {
+			i++;
+		} else if (c == '\r' || c == '\n') {
+			push(Token::Newline, "\r");
+			i += (c == '\r' && i + 1 < s.size() && s[i + 1] == '\n') ? 2 : 1;
+			line++;
+		} else if (c == '-' && i + 1 < s.size() && s[i + 1] == '-') {
+			while (i < s.size() && s[i] != '\r' && s[i] != '\n') {
+				i++;
+			}
+		} else if (c == kContinuation) {
+			/* ¬ joins this line to the next. */
+			i++;
+			while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) {
+				i++;
+			}
+			if (i < s.size() && (s[i] == '\r' || s[i] == '\n')) {
+				i += (s[i] == '\r' && i + 1 < s.size() && s[i + 1] == '\n') ? 2 : 1;
+				line++;
+			}
+		} else if (c == '"') {
+			size_t j = i + 1;
+			while (j < s.size() && s[j] != '"' && s[j] != '\r' && s[j] != '\n') {
+				j++;
+			}
+			push(Token::String, s.substr(i + 1, j - i - 1));
+			i = (j < s.size() && s[j] == '"') ? j + 1 : j;
+		} else if ((c >= '0' && c <= '9')
+				|| (c == '.' && i + 1 < s.size() && s[i + 1] >= '0' && s[i + 1] <= '9')) {
+			size_t j = i;
+			while (j < s.size() && s[j] >= '0' && s[j] <= '9') {
+				j++;
+			}
+			if (j < s.size() && s[j] == '.') {
+				j++;
+				while (j < s.size() && s[j] >= '0' && s[j] <= '9') {
+					j++;
+				}
+			}
+			if (j < s.size() && isWordChar(uint8_t(s[j]))) {
+				/* "3D", "2nd": a word that starts with digits */
+				while (j < s.size() && isWordChar(uint8_t(s[j]))) {
+					j++;
+				}
+				push(Token::Word, s.substr(i, j - i));
+			} else {
+				push(Token::Number, s.substr(i, j - i));
+			}
+			i = j;
+		} else if (isWordChar(c)) {
+			size_t j = i;
+			while (j < s.size() && isWordChar(uint8_t(s[j]))) {
+				j++;
+			}
+			push(Token::Word, s.substr(i, j - i));
+			i = j;
+		} else {
+			static const char *pairs[] = { "<=", ">=", "<>", "&&" };
+			bool matched = false;
+			for (const char *p : pairs) {
+				if (s.compare(i, 2, p) == 0) {
+					push(Token::Op, p);
+					i += 2;
+					matched = true;
+					break;
+				}
+			}
+			if (!matched) {
+				std::string op(1, char(c));
+				if (c == kNotEqual) op = "<>";
+				if (c == kLessEqual) op = "<=";
+				if (c == kGreaterEqual) op = ">=";
+				push(Token::Op, op);
+				i++;
+			}
+		}
+	}
+	return out;
+}
+
+/* ---- compiling: handlers and block structure ------------------------- */
+
+const Handler *Script::find(const std::string &name, bool function) const {
+	for (const Handler &h : handlers) {
+		if (h.function == function && h.name == name) {
+			return &h;
+		}
+	}
+	return nullptr;
+}
+
+namespace {
+
+struct Line {
+	int number = 0;
+	std::vector<Token> tokens;
+	bool starts(const char *a, const char *b = nullptr) const {
+		if (tokens.empty() || tokens[0].lower != a) {
+			return false;
+		}
+		return !b || (tokens.size() > 1 && tokens[1].lower == b);
+	}
+};
+
+struct BlockParser {
+	std::vector<Line> lines;
+	size_t next = 0;
+
+	[[noreturn]] void error(const std::string &message, int line) {
+		throw ScriptError{ message, line };
+	}
+
+	std::vector<Token> rest(const std::vector<Token> &tokens, size_t from) {
+		return std::vector<Token>(tokens.begin() + long(std::min(from, tokens.size())), tokens.end());
+	}
+
+	/* Statements up to (not including) a line starting with "end" or "else". */
+	std::vector<Stmt> block() {
+		std::vector<Stmt> out;
+		while (next < lines.size()) {
+			const Line &line = lines[next];
+			if (line.starts("end") || line.starts("else")) {
+				break;
+			}
+			next++;
+			out.push_back(statement(line.tokens, line.number));
+		}
+		return out;
+	}
+
+	void expectEnd(const char *what, int line) {
+		if (next >= lines.size() || !lines[next].starts("end", what)) {
+			error(std::string("Expected \"end ") + what + "\".", line);
+		}
+		next++;
+	}
+
+	Stmt statement(const std::vector<Token> &tokens, int lineNumber) {
+		Stmt stmt;
+		stmt.line = lineNumber;
+		if (tokens.empty()) {
+			return stmt;
+		}
+		if (tokens[0].lower == "if") {
+			return ifStatement(tokens, lineNumber);
+		}
+		if (tokens[0].lower == "repeat") {
+			stmt.kind = Stmt::Repeat;
+			stmt.tokens = rest(tokens, 1);
+			stmt.body = block();
+			expectEnd("repeat", lineNumber);
+			return stmt;
+		}
+		stmt.tokens = tokens;
+		return stmt;
+	}
+
+	Stmt ifStatement(const std::vector<Token> &tokens, int lineNumber) {
+		Stmt stmt;
+		stmt.kind = Stmt::If;
+		stmt.line = lineNumber;
+		size_t then = 1;
+		while (then < tokens.size() && tokens[then].lower != "then") {
+			then++;
+		}
+		stmt.tokens = std::vector<Token>(tokens.begin() + 1, tokens.begin() + long(then));
+		std::vector<Token> thenRest;
+		if (then < tokens.size()) {
+			thenRest = rest(tokens, then + 1);
+		} else if (next < lines.size() && lines[next].starts("then")) {
+			thenRest = rest(lines[next].tokens, 1);
+			next++;
+		} else {
+			error("Expected \"then\".", lineNumber);
+		}
+		if (!thenRest.empty()) {
+			stmt.body.push_back(statement(thenRest, lineNumber));
+			if (next < lines.size() && lines[next].starts("else")) {
+				const Line &line = lines[next++];
+				elseClause(stmt, rest(line.tokens, 1), line.number);
+			}
+			return stmt;
+		}
+		stmt.body = block();
+		if (next < lines.size() && lines[next].starts("end", "if")) {
+			next++;
+			return stmt;
+		}
+		if (next < lines.size() && lines[next].starts("else")) {
+			const Line &line = lines[next++];
+			elseClause(stmt, rest(line.tokens, 1), line.number);
+			return stmt;
+		}
+		error("Expected \"end if\".", lineNumber);
+	}
+
+	void elseClause(Stmt &stmt, const std::vector<Token> &tokens, int lineNumber) {
+		if (!tokens.empty()) {
+			stmt.elseBody.push_back(statement(tokens, lineNumber));
+			return;
+		}
+		stmt.elseBody = block();
+		expectEnd("if", lineNumber);
+	}
+};
+
+} // namespace
+
+Script compile(const std::string &text) {
+	Script script;
+	BlockParser bp;
+	Line current;
+	for (Token &t : tokenize(text)) {
+		if (t.kind == Token::Newline) {
+			if (!current.tokens.empty()) {
+				bp.lines.push_back(std::move(current));
+			}
+			current = Line();
+			continue;
+		}
+		if (current.tokens.empty()) {
+			current.number = t.line;
+		}
+		current.tokens.push_back(std::move(t));
+	}
+	if (!current.tokens.empty()) {
+		bp.lines.push_back(std::move(current));
+	}
+	try {
+		while (bp.next < bp.lines.size()) {
+			const Line &line = bp.lines[bp.next++];
+			const bool function = line.starts("function");
+			if (!line.starts("on") && !function) {
+				continue; /* HyperCard ignored text between handlers */
+			}
+			if (line.tokens.size() < 2 || line.tokens[1].kind != Token::Word) {
+				bp.error("Expected a handler name after \"" + line.tokens[0].text + "\".", line.number);
+			}
+			Handler handler;
+			handler.function = function;
+			handler.name = line.tokens[1].lower;
+			handler.line = line.number;
+			for (size_t i = 2; i < line.tokens.size(); i++) {
+				if (line.tokens[i].kind == Token::Word) {
+					handler.params.push_back(line.tokens[i].lower);
+				}
+			}
+			handler.body = bp.block();
+			if (bp.next >= bp.lines.size() || !bp.lines[bp.next].starts("end")) {
+				bp.error("Expected \"end " + line.tokens[1].text + "\".", line.number);
+			}
+			const Line &end = bp.lines[bp.next];
+			if (end.tokens.size() < 2 || end.tokens[1].lower != handler.name) {
+				bp.error("Expected \"end " + line.tokens[1].text + "\".", end.number);
+			}
+			bp.next++;
+			script.handlers.push_back(std::move(handler));
+		}
+	} catch (const ScriptError &e) {
+		script.error = e.message;
+		script.errorLine = e.line;
+	}
+	return script;
+}
+
+/* ---- values ------------------------------------------------------------ */
+
+std::string formatNumber(double v) {
+	if (std::isnan(v)) {
+		return "NAN";
+	}
+	if (std::isinf(v)) {
+		return v < 0 ? "-INF" : "INF";
+	}
+	char buf[64];
+	if (v == std::floor(v) && std::fabs(v) < 1e15) {
+		snprintf(buf, sizeof buf, "%.0f", v == 0 ? 0.0 : v);
+		return buf;
+	}
+	snprintf(buf, sizeof buf, "%.6f", v);
+	std::string s = buf;
+	while (!s.empty() && s.back() == '0') {
+		s.pop_back();
+	}
+	if (!s.empty() && s.back() == '.') {
+		s.pop_back();
+	}
+	return s;
+}
+
+bool toNumber(const std::string &text, double &value) {
+	size_t i = 0, end = text.size();
+	while (i < end && (text[i] == ' ' || text[i] == '\t')) i++;
+	while (end > i && (text[end - 1] == ' ' || text[end - 1] == '\t')) end--;
+	if (i == end) {
+		return false;
+	}
+	size_t j = i;
+	if (text[j] == '-' || text[j] == '+') j++;
+	bool digits = false;
+	while (j < end && text[j] >= '0' && text[j] <= '9') { j++; digits = true; }
+	if (j < end && text[j] == '.') {
+		j++;
+		while (j < end && text[j] >= '0' && text[j] <= '9') { j++; digits = true; }
+	}
+	if (!digits || j != end) {
+		return false;
+	}
+	value = std::strtod(text.substr(i, end - i).c_str(), nullptr);
+	return true;
+}
+
+/* ---- chunks ------------------------------------------------------------ */
+
+namespace {
+
+bool isWordSpace(char c) {
+	return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+/* [start, end) of every chunk. */
+std::vector<std::pair<size_t, size_t>> chunkRanges(const std::string &text, ChunkType type, char delimiter) {
+	std::vector<std::pair<size_t, size_t>> ranges;
+	switch (type) {
+	case ChunkType::Char:
+		for (size_t i = 0; i < text.size(); i++) {
+			ranges.push_back({ i, i + 1 });
+		}
+		break;
+	case ChunkType::Word: {
+		size_t i = 0;
+		while (i < text.size()) {
+			while (i < text.size() && isWordSpace(text[i])) i++;
+			if (i >= text.size()) break;
+			const size_t start = i;
+			while (i < text.size() && !isWordSpace(text[i])) i++;
+			ranges.push_back({ start, i });
+		}
+		break;
+	}
+	case ChunkType::Item:
+	case ChunkType::Line: {
+		const char d = type == ChunkType::Line ? '\r' : delimiter;
+		if (text.empty()) break;
+		size_t start = 0;
+		for (size_t i = 0; i <= text.size(); i++) {
+			if (i == text.size() || text[i] == d) {
+				if (i == text.size() && start == text.size() && !ranges.empty()) {
+					break; /* a trailing delimiter doesn't make an empty last chunk */
+				}
+				ranges.push_back({ start, i });
+				start = i + 1;
+			}
+		}
+		break;
+	}
+	}
+	return ranges;
+}
+
+} // namespace
+
+int chunkCount(const std::string &text, ChunkType type, char delimiter) {
+	return int(chunkRanges(text, type, delimiter).size());
+}
+
+std::string chunkGet(const std::string &text, ChunkType type, int from, int to, char delimiter) {
+	const auto ranges = chunkRanges(text, type, delimiter);
+	const int count = int(ranges.size());
+	if (to < from) to = from;
+	if (from < 1) from = 1;
+	if (to > count) to = count;
+	if (from > count || to < 1) {
+		return {};
+	}
+	const size_t start = ranges[size_t(from - 1)].first, end = ranges[size_t(to - 1)].second;
+	return text.substr(start, end - start);
+}
+
+std::string chunkPut(const std::string &text, ChunkType type, int from, int to,
+		const std::string &value, int mode, char delimiter) {
+	auto ranges = chunkRanges(text, type, delimiter);
+	int count = int(ranges.size());
+	if (to < from) to = from;
+	if (from < 1) from = to = 1;
+	std::string base = text;
+	if (from > count) {
+		if (type == ChunkType::Item || type == ChunkType::Line) {
+			const char d = type == ChunkType::Line ? '\r' : delimiter;
+			/* "a," still has one item: its trailing delimiter is reused. */
+			const bool trailing = !base.empty() && base.back() == d;
+			const int pad = from - std::max(count, 1) - (trailing ? 1 : 0);
+			base.append(size_t(std::max(pad, 0)), d);
+			if (base.empty() && from == 1) {
+				return value;
+			}
+			return base + value;
+		}
+		return mode == 2 ? base + value : base + value;
+	}
+	if (to > count) to = count;
+	const size_t start = ranges[size_t(from - 1)].first, end = ranges[size_t(to - 1)].second;
+	if (mode == 1) {
+		return base.substr(0, end) + value + base.substr(end);
+	}
+	if (mode == 2) {
+		return base.substr(0, start) + value + base.substr(start);
+	}
+	return base.substr(0, start) + value + base.substr(end);
+}
+
+std::string ObjectRef::key() const {
+	return std::to_string(int(kind)) + (backgroundPart ? "b" : "c") + std::to_string(layerId) + ":"
+		+ std::to_string(partId);
+}
+
+/* ---- the interpreter --------------------------------------------------- */
+
+namespace {
+
+enum class Flow { Normal, ExitRepeat, NextRepeat, ExitHandler, Pass, Return };
+
+struct Frame {
+	ObjectRef me, target;
+	std::map<std::string, std::string> locals;
+	std::set<std::string> globals;
+	std::vector<std::string> params;
+	std::string handler;
+	std::string returnValue;
+	int line = 0;
+};
+
+struct Cursor {
+	const std::vector<Token> &t;
+	size_t pos = 0;
+	bool atEnd() const { return pos >= t.size(); }
+	const Token *peek(size_t ahead = 0) const { return pos + ahead < t.size() ? &t[pos + ahead] : nullptr; }
+	bool is(const char *word, size_t ahead = 0) const {
+		const Token *k = peek(ahead);
+		return k && (k->kind == Token::Word || k->kind == Token::Op) && k->lower == word;
+	}
+	bool isAny(std::initializer_list<const char *> words, size_t ahead = 0) const {
+		for (const char *w : words) {
+			if (is(w, ahead)) return true;
+		}
+		return false;
+	}
+	bool accept(const char *word) {
+		if (is(word)) {
+			pos++;
+			return true;
+		}
+		return false;
+	}
+	const Token &take() {
+		if (atEnd()) fail("Expected more here.");
+		return t[pos++];
+	}
+	void expect(const char *word, const std::string &message) {
+		if (!accept(word)) fail(message);
+	}
+};
+
+/* A chunk as written: numbers, or last/middle/any (resolved per text). */
+struct ChunkSpec {
+	ChunkType type = ChunkType::Char;
+	enum { Number, Last, Middle, Any } from = Number;
+	int fromN = 1, toN = 0; /* toN 0: same as from */
+};
+
+struct Container {
+	enum Kind { Variable, Part, Msg } kind = Variable;
+	std::string var;
+	ObjectRef part;
+	std::vector<ChunkSpec> chunks; /* outermost last */
+};
+
+std::mt19937 &rng() {
+	static std::mt19937 r(unsigned(time(nullptr)));
+	return r;
+}
+
+const char *const kOrdinals[] = { "first", "second", "third", "fourth", "fifth", "sixth",
+	"seventh", "eighth", "ninth", "tenth" };
+
+int ordinalNumber(const std::string &w) {
+	for (int i = 0; i < 10; i++) {
+		if (w == kOrdinals[i]) return i + 1;
+	}
+	return 0;
+}
+
+bool chunkTypeWord(const std::string &w, ChunkType &type, bool plural) {
+	if (plural) {
+		if (w == "chars" || w == "characters") { type = ChunkType::Char; return true; }
+		if (w == "words") { type = ChunkType::Word; return true; }
+		if (w == "items") { type = ChunkType::Item; return true; }
+		if (w == "lines") { type = ChunkType::Line; return true; }
+		return false;
+	}
+	if (w == "char" || w == "character") { type = ChunkType::Char; return true; }
+	if (w == "word") { type = ChunkType::Word; return true; }
+	if (w == "item") { type = ChunkType::Item; return true; }
+	if (w == "line") { type = ChunkType::Line; return true; }
+	return false;
+}
+
+/* Commands HyperCard had that ZacCard doesn't do yet: an honest error,
+ * not "Can't understand". */
+const std::set<std::string> kUnsupportedCommands = {
+	"find", "sort", "print", "open", "close", "create", "delete", "domenu", "edit", "choose",
+	"click", "drag", "type", "select", "dial", "play", "flash", "mark", "unmark", "reset",
+	"save", "palette", "picture", "convert", "export", "import", "debug", "help", "start",
+	"stop", "enterinfield", "returninfield", "tabkey", "arrowkey", "enterkey", "returnkey",
+	"functionkey", "commandkeydown", "controlkey", "read", "write", "request", "reply",
+};
+
+const std::set<std::string> kBuiltinCommands = {
+	"put", "get", "go", "answer", "ask", "beep", "add", "subtract", "multiply", "divide",
+	"visual", "wait", "show", "hide", "set", "send", "push", "pop", "lock", "unlock", "do",
+	"global", "exit", "pass", "return", "next",
+};
+
+const std::set<std::string> kOneArgFunctions = {
+	"length", "abs", "sqrt", "round", "trunc", "random", "chartonum", "numtochar", "value",
+	"sin", "cos", "tan", "atan", "exp", "exp1", "exp2", "ln", "ln1", "log2",
+};
+
+const std::set<std::string> kQuietGlobals = {
+	"lockscreen", "lockrecent", "cursor", "userlevel", "dragspeed", "editbkgnd", "powerkeys",
+	"textarrows", "blindtyping", "usermodify", "language", "numberformat", "tracedelay",
+	"lockerrordialogs", "messagewatcher", "variablewatcher", "scripttextfont", "scripttextsize",
+};
+
+} // namespace
+
+struct Engine::Impl {
+	Engine &e;
+	Host &host;
+
+	explicit Impl(Engine &engine) : e(engine), host(engine.m_host) {}
+
+	char delimiter() const { return e.m_itemDelimiter.empty() ? ',' : e.m_itemDelimiter[0]; }
+
+	std::shared_ptr<Script> scriptFor(const ObjectRef &object) {
+		const std::string text = host.script(object);
+		if (text.empty()) {
+			return nullptr;
+		}
+		auto &slot = e.m_scripts[object.key()];
+		if (!slot.second || slot.first != text) {
+			slot.first = text;
+			slot.second = std::make_shared<Script>(compile(text));
+		}
+		return slot.second;
+	}
+
+	std::string objectName(const ObjectRef &object) {
+		std::string name;
+		if (!object.valid() || !host.property(object, "name", name)) {
+			return {};
+		}
+		return name;
+	}
+
+	/* ---- message passing ---- */
+
+	bool dispatch(ObjectRef object, const std::string &message, const std::vector<std::string> &args,
+			bool function, const ObjectRef &target, std::string &value) {
+		int guard = 0;
+		while (object.valid() && guard++ < 16) {
+			if (auto script = scriptFor(object)) {
+				const Handler *handler = script->find(message, function);
+				if (!script->error.empty() && !handler) {
+					throw ScriptError{ script->error, script->errorLine, objectName(object) };
+				}
+				if (handler) {
+					Frame frame;
+					frame.me = object;
+					frame.target = target;
+					frame.params = args;
+					frame.handler = message;
+					const Flow flow = run(*handler, frame);
+					if (flow != Flow::Pass) {
+						value = frame.returnValue;
+						return true;
+					}
+				}
+			}
+			object = host.parent(object);
+		}
+		return false;
+	}
+
+	Flow run(const Handler &handler, Frame &frame) {
+		if (++e.m_depth > kMaxDepth) {
+			e.m_depth--;
+			throw ScriptError{ "Too much recursion.", handler.line, objectName(frame.me) };
+		}
+		for (size_t i = 0; i < handler.params.size(); i++) {
+			frame.locals[handler.params[i]] = i < frame.params.size() ? frame.params[i] : std::string();
+		}
+		Flow flow = Flow::Normal;
+		try {
+			flow = block(handler.body, frame);
+		} catch (ScriptError &err) {
+			e.m_depth--;
+			if (err.object.empty()) {
+				err.object = objectName(frame.me);
+				err.line = frame.line;
+			}
+			throw;
+		} catch (...) {
+			e.m_depth--;
+			throw;
+		}
+		e.m_depth--;
+		return flow == Flow::Pass ? Flow::Pass : Flow::Normal;
+	}
+
+	Flow block(const std::vector<Stmt> &stmts, Frame &frame) {
+		for (const Stmt &stmt : stmts) {
+			const Flow flow = statement(stmt, frame);
+			if (flow != Flow::Normal) {
+				return flow;
+			}
+		}
+		return Flow::Normal;
+	}
+
+	void step() {
+		if (++e.m_steps > e.m_stepLimit) {
+			fail("The script was stopped: it ran too long.");
+		}
+	}
+
+	Flow statement(const Stmt &stmt, Frame &frame) {
+		frame.line = stmt.line;
+		step();
+		if (stmt.kind == Stmt::If) {
+			Cursor c{ stmt.tokens };
+			const bool cond = truth(expression(c, frame));
+			if (!c.atEnd()) fail("Can't understand " + quoted(c.peek()->text) + " in the condition.");
+			return block(cond ? stmt.body : stmt.elseBody, frame);
+		}
+		if (stmt.kind == Stmt::Repeat) {
+			return repeat(stmt, frame);
+		}
+		if (stmt.tokens.empty()) {
+			return Flow::Normal;
+		}
+		Cursor c{ stmt.tokens };
+		return command(c, frame);
+	}
+
+	Flow repeat(const Stmt &stmt, Frame &frame) {
+		Cursor c{ stmt.tokens };
+		auto body = [&](Flow &out) {
+			const Flow flow = block(stmt.body, frame);
+			frame.line = stmt.line;
+			if (flow == Flow::ExitRepeat) { out = Flow::Normal; return false; }
+			if (flow == Flow::NextRepeat || flow == Flow::Normal) return true;
+			out = flow;
+			return false;
+		};
+		Flow out = Flow::Normal;
+		if (c.atEnd() || c.accept("forever")) {
+			while (true) {
+				step();
+				if (!body(out)) return out;
+			}
+		}
+		if (c.is("while") || c.is("until")) {
+			const bool until = c.take().lower == "until";
+			const size_t start = c.pos;
+			while (true) {
+				step();
+				c.pos = start;
+				const bool cond = truth(expression(c, frame));
+				if (cond == until) return Flow::Normal;
+				if (!body(out)) return out;
+			}
+		}
+		if (c.accept("with")) {
+			const Token &var = c.take();
+			if (var.kind != Token::Word) fail("Expected a variable name after \"repeat with\".");
+			c.expect("=", "Expected \"=\" after \"repeat with " + var.text + "\".");
+			const double from = number(expression(c, frame));
+			const bool down = c.accept("down");
+			c.expect("to", "Expected \"to\" here.");
+			const double to = number(expression(c, frame));
+			for (double i = from; down ? i >= to : i <= to; i += down ? -1 : 1) {
+				step();
+				setVariable(frame, var.lower, formatNumber(i));
+				if (!body(out)) return out;
+			}
+			return Flow::Normal;
+		}
+		c.accept("for");
+		const double times = number(expression(c, frame));
+		c.accept("times");
+		for (long i = 0; i < long(times); i++) {
+			step();
+			if (!body(out)) return out;
+		}
+		return Flow::Normal;
+	}
+
+	/* ---- variables and containers ---- */
+
+	std::string *variable(Frame &frame, const std::string &name, bool create) {
+		if (frame.globals.count(name)) {
+			auto it = e.m_globals.find(name);
+			if (it == e.m_globals.end()) {
+				if (!create) return nullptr;
+				it = e.m_globals.emplace(name, "").first;
+			}
+			return &it->second;
+		}
+		auto it = frame.locals.find(name);
+		if (it == frame.locals.end()) {
+			if (!create) return nullptr;
+			it = frame.locals.emplace(name, "").first;
+		}
+		return &it->second;
+	}
+
+	void setVariable(Frame &frame, const std::string &name, const std::string &value) {
+		*variable(frame, name, true) = value;
+	}
+
+	bool isMessageBox(Cursor &c) {
+		if (c.isAny({ "msg", "message" })) {
+			c.pos++;
+			c.accept("box") || c.accept("window");
+			return true;
+		}
+		if (c.is("the") && c.isAny({ "msg", "message" }, 1)) {
+			c.pos += 2;
+			c.accept("box") || c.accept("window");
+			return true;
+		}
+		return false;
+	}
+
+	bool chunkSpec(Cursor &c, Frame &frame, ChunkSpec &spec) {
+		const size_t start = c.pos;
+		c.accept("the");
+		if (c.peek() && c.peek()->kind == Token::Word) {
+			const std::string w = c.peek()->lower;
+			const int ordinal = ordinalNumber(w);
+			if ((ordinal || w == "last" || w == "middle" || w == "mid" || w == "any") && c.peek(1)
+					&& chunkTypeWord(c.peek(1)->lower, spec.type, false)) {
+				c.pos += 2;
+				spec.from = ordinal ? ChunkSpec::Number : w == "last" ? ChunkSpec::Last
+					: w == "any" ? ChunkSpec::Any : ChunkSpec::Middle;
+				spec.fromN = ordinal;
+				c.expect("of", "Expected \"of\" here.");
+				return true;
+			}
+			if (chunkTypeWord(w, spec.type, false)) {
+				c.pos++;
+				spec.from = ChunkSpec::Number;
+				spec.fromN = int(number(additive(c, frame)));
+				if (c.accept("to")) {
+					spec.toN = int(number(additive(c, frame)));
+				}
+				c.expect("of", "Expected \"of\" here.");
+				return true;
+			}
+		}
+		c.pos = start;
+		return false;
+	}
+
+	void resolveChunk(const ChunkSpec &spec, const std::string &text, int &from, int &to) {
+		const int count = chunkCount(text, spec.type, delimiter());
+		switch (spec.from) {
+		case ChunkSpec::Number: from = spec.fromN; break;
+		case ChunkSpec::Last: from = count; break;
+		case ChunkSpec::Middle: from = count / 2 + 1; break;
+		case ChunkSpec::Any: from = count > 0 ? int(rng()() % unsigned(count)) + 1 : 1; break;
+		}
+		to = spec.toN ? spec.toN : from;
+	}
+
+	std::string applyChunk(const ChunkSpec &spec, const std::string &text) {
+		int from, to;
+		resolveChunk(spec, text, from, to);
+		return chunkGet(text, spec.type, from, to, delimiter());
+	}
+
+	Container container(Cursor &c, Frame &frame) {
+		Container out;
+		ChunkSpec spec;
+		std::vector<ChunkSpec> chunks;
+		while (chunkSpec(c, frame, spec)) {
+			chunks.push_back(spec);
+			spec = ChunkSpec();
+		}
+		std::reverse(chunks.begin(), chunks.end());
+		out.chunks = chunks;
+		if (isMessageBox(c)) {
+			out.kind = Container::Msg;
+			return out;
+		}
+		ObjectRef part;
+		if (objectReference(c, frame, part, false)) {
+			if (part.kind != ObjectRef::Kind::Button && part.kind != ObjectRef::Kind::Field) {
+				fail("Only fields, buttons and variables can hold text.");
+			}
+			out.kind = Container::Part;
+			out.part = part;
+			return out;
+		}
+		const Token *t = c.peek();
+		if (!t || t->kind != Token::Word) {
+			fail("Expected a container here.");
+		}
+		c.pos++;
+		out.kind = Container::Variable;
+		out.var = t->lower;
+		return out;
+	}
+
+	std::string containerBase(const Container &k, Frame &frame) {
+		switch (k.kind) {
+		case Container::Msg: return host.messageBox();
+		case Container::Part: return host.text(k.part);
+		case Container::Variable: {
+			const std::string *v = variable(frame, k.var, false);
+			return v ? *v : std::string();
+		}
+		}
+		return {};
+	}
+
+	std::string containerValue(const Container &k, Frame &frame) {
+		std::string text = containerBase(k, frame);
+		for (const ChunkSpec &spec : k.chunks) {
+			text = applyChunk(spec, text);
+		}
+		return text;
+	}
+
+	std::string replaced(const std::string &text, const std::vector<ChunkSpec> &chunks, size_t index,
+			const std::string &value, int mode) {
+		if (index >= chunks.size()) {
+			return mode == 1 ? text + value : mode == 2 ? value + text : value;
+		}
+		int from, to;
+		resolveChunk(chunks[index], text, from, to);
+		if (index + 1 == chunks.size()) {
+			return chunkPut(text, chunks[index].type, from, to, value, mode, delimiter());
+		}
+		const std::string inner = chunkGet(text, chunks[index].type, from, to, delimiter());
+		return chunkPut(text, chunks[index].type, from, to,
+			replaced(inner, chunks, index + 1, value, mode), 0, delimiter());
+	}
+
+	void store(const Container &k, Frame &frame, const std::string &value, int mode) {
+		const std::string text = replaced(containerBase(k, frame), k.chunks, 0, value, mode);
+		switch (k.kind) {
+		case Container::Msg:
+			host.setMessageBox(text);
+			host.showMessageBox(true);
+			break;
+		case Container::Part: host.setText(k.part, text); break;
+		case Container::Variable: setVariable(frame, k.var, text); break;
+		}
+	}
+
+	/* ---- objects ---- */
+
+	bool objectReference(Cursor &c, Frame &frame, ObjectRef &out, bool required) {
+		const size_t start = c.pos;
+		if (c.accept("me")) {
+			out = frame.me;
+			return true;
+		}
+		if (c.is("the") && c.is("target", 1)) {
+			c.pos += 2;
+			out = frame.target;
+			return true;
+		}
+		if (c.accept("target")) {
+			out = frame.target;
+			return true;
+		}
+		ObjectSpec spec;
+		const auto ordinal = [&](const std::string &w, ObjectSpec::By &by) {
+			if (w == "this") { by = ObjectSpec::By::This; return true; }
+			if (w == "next") { by = ObjectSpec::By::Next; return true; }
+			if (w == "prev" || w == "previous") { by = ObjectSpec::By::Prev; return true; }
+			if (w == "first") { by = ObjectSpec::By::First; return true; }
+			if (w == "last") { by = ObjectSpec::By::Last; return true; }
+			if (w == "middle" || w == "mid") { by = ObjectSpec::By::Middle; return true; }
+			if (w == "any") { by = ObjectSpec::By::Any; return true; }
+			return false;
+		};
+		const auto typeWord = [](const std::string &w, ObjectSpec::Type &type) {
+			if (w == "card" || w == "cd") { type = ObjectSpec::Type::Card; return true; }
+			if (w == "background" || w == "bkgnd" || w == "bg") { type = ObjectSpec::Type::Background; return true; }
+			if (w == "button" || w == "btn") { type = ObjectSpec::Type::Button; return true; }
+			if (w == "field" || w == "fld") { type = ObjectSpec::Type::Field; return true; }
+			if (w == "stack") { type = ObjectSpec::Type::Stack; return true; }
+			return false;
+		};
+		c.accept("the");
+		ObjectSpec::By by;
+		bool hasOrdinal = false;
+		if (c.peek() && ordinal(c.peek()->lower, by) && c.peek(1) && typeWord(c.peek(1)->lower, spec.type)) {
+			c.pos++;
+			spec.by = by;
+			hasOrdinal = true;
+		}
+		if (!c.peek() || !typeWord(c.peek()->lower, spec.type)) {
+			c.pos = start;
+			if (required) fail("Expected an object here.");
+			return false;
+		}
+		c.pos++;
+		if (spec.type == ObjectSpec::Type::Card || spec.type == ObjectSpec::Type::Background) {
+			ObjectSpec::Type partType;
+			if (c.peek() && typeWord(c.peek()->lower, partType)
+					&& (partType == ObjectSpec::Type::Button || partType == ObjectSpec::Type::Field)) {
+				spec.layer = spec.type == ObjectSpec::Type::Card ? ObjectSpec::Layer::Card
+					: ObjectSpec::Layer::Background;
+				spec.type = partType;
+				c.pos++;
+			}
+		}
+		if (!hasOrdinal) {
+			if (c.accept("id")) {
+				spec.by = ObjectSpec::By::Id;
+				spec.value = factor(c, frame);
+			} else if (spec.type == ObjectSpec::Type::Stack && (c.atEnd() || !startsFactor(c))) {
+				spec.by = ObjectSpec::By::This;
+			} else if (startsFactor(c)) {
+				spec.value = factor(c, frame);
+				double n;
+				spec.by = toNumber(spec.value, n) ? ObjectSpec::By::Number : ObjectSpec::By::Name;
+			} else if (spec.type == ObjectSpec::Type::Card || spec.type == ObjectSpec::Type::Background) {
+				spec.by = ObjectSpec::By::This; /* "go to card" alone stays put */
+			} else {
+				fail("Expected a number, a name or an ID after " + quoted(c.t[c.pos - 1].text) + ".");
+			}
+		}
+		if (c.is("of") && c.isAny({ "card", "cd", "stack", "this" }, 1)) {
+			fail("ZacCard can't refer to objects on other cards or stacks yet.");
+		}
+		if (!host.resolve(spec, out)) {
+			static const char *names[] = { "button", "field", "card", "background", "stack" };
+			fail(std::string("No such ") + names[int(spec.type)] + ".");
+		}
+		return true;
+	}
+
+	bool startsFactor(Cursor &c) {
+		const Token *t = c.peek();
+		if (!t) return false;
+		if (t->kind == Token::Number || t->kind == Token::String) return true;
+		if (t->kind == Token::Op) return t->text == "(" || t->text == "-";
+		static const std::set<std::string> stops = { "of", "to", "into", "after", "before", "with",
+			"then", "else", "and", "or", "is", "contains", "div", "mod", "in", "from", "by", "at" };
+		return !stops.count(t->lower);
+	}
+
+	/* ---- expressions ---- */
+
+	double number(const std::string &v) {
+		double n;
+		if (!toNumber(v, n)) {
+			if (v.empty()) return 0; /* HyperCard treated empty as zero */
+			fail("Expected a number here, but found " + quoted(v) + ".");
+		}
+		return n;
+	}
+
+	bool truth(const std::string &v) {
+		if (equalNoCase(v, "true")) return true;
+		if (equalNoCase(v, "false")) return false;
+		fail("Expected true or false here, but found " + quoted(v) + ".");
+	}
+
+	static std::string boolean(bool b) { return b ? "true" : "false"; }
+
+	int compare(const std::string &a, const std::string &b) {
+		double x, y;
+		if (toNumber(a, x) && toNumber(b, y)) {
+			return x < y ? -1 : x > y ? 1 : 0;
+		}
+		const std::string la = lower(a), lb = lower(b);
+		return la < lb ? -1 : la > lb ? 1 : 0;
+	}
+
+	std::string expression(Cursor &c, Frame &f) {
+		std::string l = conjunction(c, f);
+		while (c.accept("or")) {
+			const std::string r = conjunction(c, f);
+			l = boolean(truth(l) || truth(r));
+		}
+		return l;
+	}
+
+	std::string conjunction(Cursor &c, Frame &f) {
+		std::string l = equality(c, f);
+		while (c.accept("and")) {
+			const std::string r = equality(c, f);
+			l = boolean(truth(l) && truth(r));
+		}
+		return l;
+	}
+
+	std::string equality(Cursor &c, Frame &f) {
+		std::string l = comparison(c, f);
+		while (true) {
+			if (c.accept("=")) {
+				l = boolean(compare(l, comparison(c, f)) == 0);
+			} else if (c.accept("<>")) {
+				l = boolean(compare(l, comparison(c, f)) != 0);
+			} else if (c.is("is") && !c.isAny({ "in", "a", "an", "within" }, 1)
+					&& !(c.is("not", 1) && c.isAny({ "in", "a", "an", "within" }, 2))) {
+				c.pos++;
+				const bool negate = c.accept("not");
+				l = boolean((compare(l, comparison(c, f)) == 0) != negate);
+			} else {
+				return l;
+			}
+		}
+	}
+
+	std::string comparison(Cursor &c, Frame &f) {
+		std::string l = concatenation(c, f);
+		while (true) {
+			if (c.accept("<")) {
+				l = boolean(compare(l, concatenation(c, f)) < 0);
+			} else if (c.accept(">")) {
+				l = boolean(compare(l, concatenation(c, f)) > 0);
+			} else if (c.accept("<=")) {
+				l = boolean(compare(l, concatenation(c, f)) <= 0);
+			} else if (c.accept(">=")) {
+				l = boolean(compare(l, concatenation(c, f)) >= 0);
+			} else if (c.accept("contains")) {
+				l = boolean(lower(l).find(lower(concatenation(c, f))) != std::string::npos);
+			} else if (c.is("is") && (c.is("in", 1) || (c.is("not", 1) && c.is("in", 2)))) {
+				c.pos++;
+				const bool negate = c.accept("not");
+				c.pos++;
+				const std::string r = concatenation(c, f);
+				l = boolean((lower(r).find(lower(l)) != std::string::npos) != negate);
+			} else if (c.is("is") && (c.isAny({ "a", "an" }, 1) || (c.is("not", 1) && c.isAny({ "a", "an" }, 2)))) {
+				c.pos++;
+				const bool negate = c.accept("not");
+				c.pos++;
+				const std::string type = c.take().lower;
+				double n;
+				bool result;
+				if (type == "number") result = toNumber(l, n);
+				else if (type == "integer") result = toNumber(l, n) && n == std::floor(n);
+				else if (type == "logical") result = equalNoCase(l, "true") || equalNoCase(l, "false");
+				else fail("ZacCard can't check for " + quoted(type) + " yet.");
+				l = boolean(result != negate);
+			} else {
+				return l;
+			}
+		}
+	}
+
+	std::string concatenation(Cursor &c, Frame &f) {
+		std::string l = additive(c, f);
+		while (true) {
+			if (c.accept("&")) {
+				l += additive(c, f);
+			} else if (c.accept("&&")) {
+				l += " " + additive(c, f);
+			} else {
+				return l;
+			}
+		}
+	}
+
+	std::string additive(Cursor &c, Frame &f) {
+		std::string l = multiplicative(c, f);
+		while (true) {
+			if (c.accept("+")) {
+				l = formatNumber(number(l) + number(multiplicative(c, f)));
+			} else if (c.accept("-")) {
+				l = formatNumber(number(l) - number(multiplicative(c, f)));
+			} else {
+				return l;
+			}
+		}
+	}
+
+	std::string multiplicative(Cursor &c, Frame &f) {
+		std::string l = power(c, f);
+		while (true) {
+			if (c.accept("*")) {
+				l = formatNumber(number(l) * number(power(c, f)));
+			} else if (c.accept("/")) {
+				const double d = number(power(c, f));
+				l = formatNumber(number(l) / d);
+			} else if (c.accept("div")) {
+				const double d = number(power(c, f));
+				if (d == 0) fail("Can't divide by zero.");
+				l = formatNumber(std::trunc(number(l) / d));
+			} else if (c.accept("mod")) {
+				const double d = number(power(c, f));
+				if (d == 0) fail("Can't divide by zero.");
+				l = formatNumber(std::fmod(number(l), d));
+			} else {
+				return l;
+			}
+		}
+	}
+
+	std::string power(Cursor &c, Frame &f) {
+		std::string l = unary(c, f);
+		while (c.accept("^")) {
+			l = formatNumber(std::pow(number(l), number(unary(c, f))));
+		}
+		return l;
+	}
+
+	std::string unary(Cursor &c, Frame &f) {
+		if (c.accept("not")) {
+			return boolean(!truth(unary(c, f)));
+		}
+		if (c.accept("-")) {
+			return formatNumber(-number(unary(c, f)));
+		}
+		if (c.is("there") && c.is("is", 1)) {
+			c.pos += 2;
+			bool negate = false;
+			if (c.accept("no")) negate = true;
+			else if (c.accept("not")) { negate = true; c.accept("a") || c.accept("an"); }
+			else c.accept("a") || c.accept("an");
+			ObjectRef ref;
+			bool exists;
+			try {
+				exists = objectReference(c, f, ref, true);
+			} catch (const ScriptError &err) {
+				if (err.message.rfind("No such", 0) != 0) throw;
+				exists = false;
+			}
+			return boolean(exists != negate);
+		}
+		return factor(c, f);
+	}
+
+	std::string factor(Cursor &c, Frame &f) {
+		const Token *t = c.peek();
+		if (!t) fail("Expected an expression here.");
+		if (t->kind == Token::Number || t->kind == Token::String) {
+			c.pos++;
+			return t->text;
+		}
+		if (t->kind == Token::Op) {
+			if (t->text == "(") {
+				c.pos++;
+				std::string v = expression(c, f);
+				c.expect(")", "Expected \")\" here.");
+				return v;
+			}
+			fail("Can't understand " + quoted(t->text) + ".");
+		}
+		const std::string &w = t->lower;
+		static const std::map<std::string, std::string> constants = {
+			{ "empty", "" }, { "return", "\r" }, { "space", " " }, { "tab", "\t" },
+			{ "quote", "\"" }, { "comma", "," }, { "colon", ":" }, { "formfeed", "\f" },
+			{ "linefeed", "\n" }, { "true", "true" }, { "false", "false" }, { "up", "up" },
+			{ "down", "down" }, { "pi", "3.14159265358979323846" }, { "zero", "0" }, { "one", "1" },
+			{ "two", "2" }, { "three", "3" }, { "four", "4" }, { "five", "5" }, { "six", "6" },
+			{ "seven", "7" }, { "eight", "8" }, { "nine", "9" }, { "ten", "10" },
+		};
+		ChunkSpec spec;
+		if (chunkSpec(c, f, spec)) {
+			return applyChunk(spec, factor(c, f));
+		}
+		if (isMessageBox(c)) {
+			return host.messageBox();
+		}
+		if (w == "the" && c.peek(1)) {
+			return theExpression(c, f);
+		}
+		{
+			const size_t start = c.pos;
+			ObjectRef ref;
+			if (objectReference(c, f, ref, false)) {
+				if (ref.kind == ObjectRef::Kind::Button || ref.kind == ObjectRef::Kind::Field) {
+					return host.text(ref);
+				}
+				c.pos = start;
+				fail("Can't use " + quoted(t->text) + " as a value.");
+			}
+		}
+		if (c.peek(1) && c.peek(1)->kind == Token::Op && c.peek(1)->text == "(") {
+			c.pos += 2;
+			std::vector<std::string> args;
+			if (!c.accept(")")) {
+				do {
+					args.push_back(expression(c, f));
+				} while (c.accept(","));
+				c.expect(")", "Expected \")\" here.");
+			}
+			return callFunction(w, args, f);
+		}
+		c.pos++;
+		auto constant = constants.find(w);
+		if (constant != constants.end()) {
+			return constant->second;
+		}
+		if (const std::string *v = variable(f, w, false)) {
+			return *v;
+		}
+		/* An unassigned variable is its own name: HyperTalk's unquoted literal. */
+		return t->text;
+	}
+
+	std::string theExpression(Cursor &c, Frame &f) {
+		c.pos++; /* the */
+		if (c.is("number") && c.is("of", 1)) {
+			c.pos += 2;
+			return numberOf(c, f);
+		}
+		std::string modifier;
+		if (c.isAny({ "long", "short", "abbr", "abbrev", "abbreviated", "english" })) {
+			modifier = c.take().lower;
+			if (modifier == "abbrev" || modifier == "abbreviated") modifier = "abbr";
+		}
+		const Token &name = c.take();
+		if (name.kind != Token::Word) fail("Expected a property after \"the\".");
+		const std::string prop = name.lower;
+		if (c.accept("of")) {
+			if (kOneArgFunctions.count(prop)) {
+				return callFunction(prop, { factor(c, f) }, f);
+			}
+			ObjectRef ref;
+			objectReference(c, f, ref, true);
+			std::string value;
+			const std::string full = modifier.empty() ? prop : modifier + " " + prop;
+			if (!host.property(ref, full, value)) {
+				fail("ZacCard can't get the " + full + " of that object yet.");
+			}
+			return value;
+		}
+		return globalProperty(prop, modifier, f);
+	}
+
+	std::string numberOf(Cursor &c, Frame &f) {
+		ChunkType type;
+		if (c.peek() && chunkTypeWord(c.peek()->lower, type, true)) {
+			c.pos++;
+			if (!c.accept("in")) c.expect("of", "Expected \"in\" or \"of\" here.");
+			return std::to_string(chunkCount(factor(c, f), type, delimiter()));
+		}
+		ObjectSpec::Layer layer = ObjectSpec::Layer::Unspecified;
+		if (c.isAny({ "card", "cd" }) && c.isAny({ "buttons", "btns", "fields", "flds" }, 1)) {
+			layer = ObjectSpec::Layer::Card;
+			c.pos++;
+		} else if (c.isAny({ "background", "bkgnd", "bg" }) && c.isAny({ "buttons", "btns", "fields", "flds" }, 1)) {
+			layer = ObjectSpec::Layer::Background;
+			c.pos++;
+		}
+		const std::string w = c.take().lower;
+		if (w == "buttons" || w == "btns") {
+			return std::to_string(host.count(ObjectSpec::Type::Button, layer));
+		}
+		if (w == "fields" || w == "flds") {
+			return std::to_string(host.count(ObjectSpec::Type::Field, layer));
+		}
+		if (w == "cards" || w == "cds") {
+			if (c.accept("in") || c.accept("of")) {
+				c.accept("this");
+				if (c.isAny({ "background", "bkgnd", "bg" })) {
+					c.pos++;
+					return std::to_string(host.count(ObjectSpec::Type::Card, ObjectSpec::Layer::Background));
+				}
+				c.accept("stack");
+			}
+			return std::to_string(host.count(ObjectSpec::Type::Card, ObjectSpec::Layer::Unspecified));
+		}
+		if (w == "backgrounds" || w == "bkgnds" || w == "bgs") {
+			if (c.accept("in") || c.accept("of")) {
+				c.accept("this");
+				c.accept("stack");
+			}
+			return std::to_string(host.count(ObjectSpec::Type::Background, ObjectSpec::Layer::Unspecified));
+		}
+		fail("ZacCard can't count " + quoted(w) + " yet.");
+	}
+
+	std::string dateString(const std::string &modifier) {
+		const time_t now = time(nullptr);
+		struct tm tm;
+		localtime_r(&now, &tm);
+		char buf[64];
+		if (modifier == "long") strftime(buf, sizeof buf, "%A, %B %e, %Y", &tm);
+		else if (modifier == "abbr") strftime(buf, sizeof buf, "%a, %b %e, %Y", &tm);
+		else snprintf(buf, sizeof buf, "%d/%d/%02d", tm.tm_mon + 1, tm.tm_mday, tm.tm_year % 100);
+		std::string s = buf;
+		const size_t dbl = s.find("  ");
+		if (dbl != std::string::npos) s.erase(dbl, 1);
+		return s;
+	}
+
+	std::string timeString(const std::string &modifier) {
+		const time_t now = time(nullptr);
+		struct tm tm;
+		localtime_r(&now, &tm);
+		const int hour = tm.tm_hour % 12 == 0 ? 12 : tm.tm_hour % 12;
+		char buf[32];
+		if (modifier == "long") {
+			snprintf(buf, sizeof buf, "%d:%02d:%02d %s", hour, tm.tm_min, tm.tm_sec, tm.tm_hour < 12 ? "AM" : "PM");
+		} else {
+			snprintf(buf, sizeof buf, "%d:%02d %s", hour, tm.tm_min, tm.tm_hour < 12 ? "AM" : "PM");
+		}
+		return buf;
+	}
+
+	std::string globalProperty(const std::string &prop, const std::string &modifier, Frame &f) {
+		if (prop == "date") return dateString(modifier);
+		if (prop == "time") return timeString(modifier);
+		if (prop == "ticks") return formatNumber(std::floor(double(clock()) / CLOCKS_PER_SEC * 60));
+		if (prop == "seconds" || prop == "secs") return formatNumber(double(time(nullptr)) + 2082844800.0);
+		if (prop == "result") return e.m_result;
+		if (prop == "target") return objectName(f.target);
+		if (prop == "paramcount") return std::to_string(f.params.size());
+		if (prop == "params") {
+			std::string s = f.handler;
+			for (size_t i = 0; i < f.params.size(); i++) s += (i ? "," : " ") + quoted(f.params[i]);
+			return s;
+		}
+		if (prop == "version") return "2.41";
+		if (prop == "userlevel") return "1"; /* stacks open read-only, browsing */
+		if (prop == "itemdelimiter") return e.m_itemDelimiter;
+		if (prop == "lockmessages") return boolean(e.m_lockMessages);
+		if (prop == "lockscreen") return "false";
+		if (prop == "mouse") return "up";
+		if (prop == "commandkey" || prop == "optionkey" || prop == "shiftkey") return "up";
+		fail("Can't understand " + quoted("the " + prop) + ".");
+	}
+
+	std::string callFunction(const std::string &name, const std::vector<std::string> &args, Frame &f) {
+		auto arg = [&](size_t i) { return i < args.size() ? args[i] : std::string(); };
+		auto num = [&](size_t i) { return number(arg(i)); };
+		auto list = [&]() {
+			std::vector<double> values;
+			for (const std::string &a : args) {
+				const std::string &s = a;
+				size_t start = 0;
+				for (size_t i = 0; i <= s.size(); i++) {
+					if (i == s.size() || s[i] == ',') {
+						values.push_back(number(s.substr(start, i - start)));
+						start = i + 1;
+					}
+				}
+			}
+			if (values.empty()) fail("Expected numbers here.");
+			return values;
+		};
+		if (name == "length") return std::to_string(arg(0).size());
+		if (name == "abs") return formatNumber(std::fabs(num(0)));
+		if (name == "sqrt") return formatNumber(std::sqrt(num(0)));
+		if (name == "trunc") return formatNumber(std::trunc(num(0)));
+		if (name == "round") return formatNumber(std::nearbyint(num(0))); /* SANE: half to even */
+		if (name == "sin") return formatNumber(std::sin(num(0)));
+		if (name == "cos") return formatNumber(std::cos(num(0)));
+		if (name == "tan") return formatNumber(std::tan(num(0)));
+		if (name == "atan") return formatNumber(std::atan(num(0)));
+		if (name == "exp") return formatNumber(std::exp(num(0)));
+		if (name == "exp1") return formatNumber(std::expm1(num(0)));
+		if (name == "exp2") return formatNumber(std::exp2(num(0)));
+		if (name == "ln") return formatNumber(std::log(num(0)));
+		if (name == "ln1") return formatNumber(std::log1p(num(0)));
+		if (name == "log2") return formatNumber(std::log2(num(0)));
+		if (name == "random") {
+			const long n = long(num(0));
+			if (n < 1) return "0";
+			return std::to_string(long(rng()() % unsigned(n)) + 1);
+		}
+		if (name == "chartonum") return std::to_string(arg(0).empty() ? 0 : uint8_t(arg(0)[0]));
+		if (name == "numtochar") return std::string(1, char(int(num(0)) & 0xFF));
+		if (name == "offset") {
+			const size_t at = lower(arg(1)).find(lower(arg(0)));
+			return std::to_string(at == std::string::npos ? 0 : at + 1);
+		}
+		if (name == "max" || name == "min" || name == "sum" || name == "average") {
+			const std::vector<double> v = list();
+			double r = name == "max" ? *std::max_element(v.begin(), v.end())
+				: name == "min" ? *std::min_element(v.begin(), v.end()) : 0;
+			if (name == "sum" || name == "average") {
+				for (double x : v) r += x;
+				if (name == "average") r /= double(v.size());
+			}
+			return formatNumber(r);
+		}
+		if (name == "value") return evaluateText(arg(0), f);
+		if (name == "param") {
+			const long i = long(num(0));
+			if (i == 0) return f.handler;
+			return i >= 1 && size_t(i) <= f.params.size() ? f.params[size_t(i - 1)] : std::string();
+		}
+		if (name == "paramcount") return std::to_string(f.params.size());
+		if (name == "result") return e.m_result;
+		if (name == "date") return dateString("");
+		if (name == "time") return timeString("");
+		std::string value;
+		if (dispatch(f.me, name, args, true, f.me, value)) {
+			return value;
+		}
+		fail("Can't understand " + quoted(name) + ".");
+	}
+
+	std::string evaluateText(const std::string &text, Frame &f) {
+		const std::vector<Token> tokens = tokenize(text);
+		Cursor c{ tokens };
+		if (c.atEnd()) return {};
+		std::string v = expression(c, f);
+		if (!c.atEnd()) fail("Can't understand " + quoted(c.peek()->text) + ".");
+		return v;
+	}
+
+	/* ---- commands ---- */
+
+	void endOfCommand(Cursor &c, const std::string &name) {
+		if (!c.atEnd()) {
+			fail("Can't understand arguments of command " + name + ".");
+		}
+	}
+
+	std::vector<std::string> argumentList(Cursor &c, Frame &f) {
+		std::vector<std::string> args;
+		if (c.atEnd()) return args;
+		do {
+			args.push_back(expression(c, f));
+		} while (c.accept(","));
+		return args;
+	}
+
+	Flow command(Cursor &c, Frame &f) {
+		const Token &first = c.take();
+		if (first.kind != Token::Word) {
+			fail("Can't understand " + quoted(first.text) + ".");
+		}
+		const std::string name = first.lower;
+		if (name == "global") {
+			do {
+				const Token &v = c.take();
+				f.globals.insert(v.lower);
+				f.locals.erase(v.lower);
+			} while (c.accept(","));
+			endOfCommand(c, name);
+			return Flow::Normal;
+		}
+		if (name == "exit") {
+			if (c.accept("repeat")) return Flow::ExitRepeat;
+			if (c.accept("to")) {
+				c.accept("hypercard") || c.accept("zaccard");
+				throw ExitAll{};
+			}
+			c.take();
+			return Flow::ExitHandler;
+		}
+		if (name == "pass") {
+			c.take();
+			return Flow::Pass;
+		}
+		if (name == "return") {
+			f.returnValue = c.atEnd() ? std::string() : expression(c, f);
+			e.m_result = f.returnValue;
+			endOfCommand(c, name);
+			return Flow::Return;
+		}
+		if (name == "next" && c.accept("repeat")) {
+			return Flow::NextRepeat;
+		}
+		if (name == "put") {
+			const std::string value = expression(c, f);
+			if (c.atEnd()) {
+				host.setMessageBox(value);
+				host.showMessageBox(true);
+				return Flow::Normal;
+			}
+			const int mode = c.accept("into") ? 0 : c.accept("after") ? 1 : c.accept("before") ? 2 : -1;
+			if (mode < 0) fail("Can't understand arguments of command put.");
+			const Container k = container(c, f);
+			endOfCommand(c, name);
+			store(k, f, value, mode);
+			return Flow::Normal;
+		}
+		if (name == "get") {
+			const std::string value = expression(c, f);
+			endOfCommand(c, name);
+			setVariable(f, "it", value);
+			return Flow::Normal;
+		}
+		if (name == "go") {
+			goCommand(c, f);
+			return Flow::Normal;
+		}
+		if (name == "answer") {
+			if (c.isAny({ "file", "folder", "program" })) {
+				fail("ZacCard can't do \"answer " + c.peek()->text + "\" yet.");
+			}
+			const std::string prompt = expression(c, f);
+			std::vector<std::string> buttons;
+			if (c.accept("with")) {
+				do {
+					buttons.push_back(concatenation(c, f));
+				} while (buttons.size() < 3 && c.accept("or"));
+			}
+			endOfCommand(c, name);
+			if (buttons.empty()) buttons.push_back("OK");
+			setVariable(f, "it", host.answer(prompt, buttons));
+			return Flow::Normal;
+		}
+		if (name == "ask") {
+			if (c.isAny({ "file", "password" })) {
+				fail("ZacCard can't do \"ask " + c.peek()->text + "\" yet.");
+			}
+			const std::string prompt = expression(c, f);
+			std::string initial;
+			if (c.accept("with")) initial = expression(c, f);
+			endOfCommand(c, name);
+			std::string reply;
+			const bool ok = host.ask(prompt, initial, reply);
+			setVariable(f, "it", ok ? reply : std::string());
+			e.m_result = ok ? "" : "Cancel";
+			return Flow::Normal;
+		}
+		if (name == "beep") {
+			const int times = c.atEnd() ? 1 : int(number(expression(c, f)));
+			endOfCommand(c, name);
+			for (int i = 0; i < std::min(times, 10); i++) host.beep();
+			return Flow::Normal;
+		}
+		if (name == "add" || name == "subtract") {
+			const double amount = number(expression(c, f));
+			c.expect(name == "add" ? "to" : "from", "Can't understand arguments of command " + name + ".");
+			const Container k = container(c, f);
+			endOfCommand(c, name);
+			const double base = number(containerValue(k, f));
+			store(k, f, formatNumber(name == "add" ? base + amount : base - amount), 0);
+			return Flow::Normal;
+		}
+		if (name == "multiply" || name == "divide") {
+			const Container k = container(c, f);
+			c.expect("by", "Can't understand arguments of command " + name + ".");
+			const double amount = number(expression(c, f));
+			endOfCommand(c, name);
+			const double base = number(containerValue(k, f));
+			if (name == "divide" && amount == 0) fail("Can't divide by zero.");
+			store(k, f, formatNumber(name == "multiply" ? base * amount : base / amount), 0);
+			return Flow::Normal;
+		}
+		if (name == "visual" || name == "lock" || name == "unlock") {
+			/* Visual effects and screen locking change nothing a viewer
+			 * relies on; ZacCard goes to the next card at once. */
+			c.pos = c.t.size();
+			return Flow::Normal;
+		}
+		if (name == "wait") {
+			waitCommand(c, f);
+			return Flow::Normal;
+		}
+		if (name == "show" || name == "hide") {
+			const bool show = name == "show";
+			if (isMessageBox(c)) {
+				endOfCommand(c, name);
+				host.showMessageBox(show);
+				return Flow::Normal;
+			}
+			if (c.isAny({ "menubar", "titlebar", "groups", "all", "tool", "pattern", "picture", "pict" })
+					|| c.isAny({ "picture", "pict" }, 1)) {
+				c.pos = c.t.size(); /* not shown or hidden by ZacCard yet */
+				return Flow::Normal;
+			}
+			ObjectRef ref;
+			objectReference(c, f, ref, true);
+			if (c.accept("at")) {
+				c.pos = c.t.size();
+			}
+			endOfCommand(c, name);
+			std::string error;
+			if (!host.setProperty(ref, "visible", boolean(show), error)) fail(error);
+			return Flow::Normal;
+		}
+		if (name == "set") {
+			setCommand(c, f);
+			return Flow::Normal;
+		}
+		if (name == "send") {
+			const std::string message = expression(c, f);
+			ObjectRef target = f.me;
+			if (c.accept("to")) {
+				if (c.isAny({ "hypercard", "zaccard" })) {
+					c.pos++;
+					target = ObjectRef();
+				} else {
+					objectReference(c, f, target, true);
+				}
+			}
+			endOfCommand(c, name);
+			sendText(message, target, f);
+			return Flow::Normal;
+		}
+		if (name == "push") {
+			ObjectRef card = host.thisCard();
+			if (!c.atEnd()) objectReference(c, f, card, true);
+			endOfCommand(c, name);
+			if (e.m_pushedCards.size() < 20) e.m_pushedCards.push_back(card);
+			return Flow::Normal;
+		}
+		if (name == "pop") {
+			c.accept("card") || c.accept("cd");
+			endOfCommand(c, name);
+			if (!e.m_pushedCards.empty()) {
+				const ObjectRef card = e.m_pushedCards.back();
+				e.m_pushedCards.pop_back();
+				host.goTo(card);
+			}
+			return Flow::Normal;
+		}
+		if (name == "do") {
+			const std::string text = expression(c, f);
+			endOfCommand(c, name);
+			const Script script = compile("on do\r" + text + "\rend do");
+			if (!script.error.empty()) fail(script.error);
+			if (!script.handlers.empty()) {
+				return block(script.handlers[0].body, f);
+			}
+			return Flow::Normal;
+		}
+		/* Anything else is a message, sent up the path from me. */
+		const std::vector<std::string> args = argumentList(c, f);
+		endOfCommand(c, name);
+		std::string value;
+		if (dispatch(f.me, name, args, false, f.me, value)) {
+			e.m_result = value;
+			return Flow::Normal;
+		}
+		if (kUnsupportedCommands.count(name)) {
+			fail("ZacCard can't do the " + quoted(first.text) + " command yet.");
+		}
+		fail("Can't understand " + quoted(first.text) + ".");
+	}
+
+	void sendText(const std::string &message, const ObjectRef &target, Frame &f) {
+		const std::vector<Token> tokens = tokenize(message);
+		if (tokens.empty() || tokens[0].kind != Token::Word) return;
+		Cursor c{ tokens };
+		const std::string name = c.take().lower;
+		std::vector<std::string> args = argumentList(c, f);
+		std::string value;
+		if (target.valid() && dispatch(target, name, args, false, target, value)) {
+			e.m_result = value;
+			return;
+		}
+		if (kBuiltinCommands.count(name)) {
+			/* Nobody handled it: HyperCard itself runs the command. */
+			Frame inner = f;
+			inner.me = target.valid() ? target : f.me;
+			Cursor all{ tokens };
+			command(all, inner);
+		}
+	}
+
+	void goCommand(Cursor &c, Frame &f) {
+		c.accept("to");
+		if (c.accept("back")) {
+			endOfCommand(c, "go");
+			host.goBack();
+			return;
+		}
+		if (c.isAny({ "home", "help" })) {
+			fail("ZacCard can't go " + c.peek()->text + ": there is no " + c.peek()->text + " stack yet.");
+		}
+		if (c.isAny({ "forth", "recent" })) {
+			fail("ZacCard can't go " + c.peek()->text + " yet.");
+		}
+		ObjectRef card;
+		bool found;
+		const size_t start = c.pos;
+		if (c.isAny({ "next", "prev", "previous", "first", "last", "middle", "mid", "any" })
+				&& !c.isAny({ "card", "cd", "background", "bkgnd", "bg" }, 1)) {
+			/* "go next": the card is implied */
+			ObjectSpec spec;
+			const std::string w = c.take().lower;
+			spec.by = w == "next" ? ObjectSpec::By::Next : (w == "prev" || w == "previous") ? ObjectSpec::By::Prev
+				: w == "first" ? ObjectSpec::By::First : w == "last" ? ObjectSpec::By::Last
+				: w == "any" ? ObjectSpec::By::Any : ObjectSpec::By::Middle;
+			found = host.resolve(spec, card);
+		} else if (c.is("stack") || (c.is("this") && c.is("stack", 1))) {
+			c.accept("this");
+			c.pos++;
+			if (!c.atEnd()) {
+				const std::string name = expression(c, f);
+				std::string current;
+				ObjectRef stack;
+				ObjectSpec spec;
+				spec.type = ObjectSpec::Type::Stack;
+				host.resolve(spec, stack);
+				host.property(stack, "short name", current);
+				if (!equalNoCase(name, current)) {
+					endOfCommand(c, "go");
+					e.m_result = "No such stack.";
+					return;
+				}
+			}
+			endOfCommand(c, "go");
+			e.m_result = "";
+			return;
+		} else {
+			try {
+				found = objectReference(c, f, card, false);
+				if (!found) {
+					/* "go 3", "go "Index"": a card by number or name */
+					c.pos = start;
+					ObjectSpec spec;
+					spec.value = expression(c, f);
+					double n;
+					spec.by = toNumber(spec.value, n) ? ObjectSpec::By::Number : ObjectSpec::By::Name;
+					found = host.resolve(spec, card);
+				}
+			} catch (const ScriptError &err) {
+				if (err.message.rfind("No such", 0) != 0) throw;
+				found = false;
+				c.pos = c.t.size();
+			}
+		}
+		if (c.is("of") || c.is("in")) {
+			fail("ZacCard can't go to other stacks yet.");
+		}
+		endOfCommand(c, "go");
+		if (!found || (card.kind != ObjectRef::Kind::Card && card.kind != ObjectRef::Kind::Background)) {
+			e.m_result = "No such card.";
+			return;
+		}
+		e.m_result = "";
+		host.goTo(card);
+	}
+
+	void waitCommand(Cursor &c, Frame &f) {
+		c.accept("for");
+		if (c.is("until") || c.is("while")) {
+			const bool until = c.take().lower == "until";
+			const size_t start = c.pos;
+			for (int i = 0; i < 60 * 60; i++) {
+				c.pos = start;
+				if (truth(expression(c, f)) == until) {
+					return;
+				}
+				step();
+				host.wait(1);
+			}
+			fail("The script was stopped: it waited too long.");
+		}
+		double amount = number(expression(c, f));
+		if (c.isAny({ "seconds", "second", "secs", "sec" })) {
+			c.pos++;
+			amount *= 60;
+		} else {
+			c.accept("ticks") || c.accept("tick");
+		}
+		endOfCommand(c, "wait");
+		host.wait(int(std::clamp(amount, 0.0, 60.0 * 60)));
+	}
+
+	void setCommand(Cursor &c, Frame &f) {
+		c.accept("the");
+		std::string prop;
+		while (!c.atEnd() && !c.is("of") && !c.is("to")) {
+			prop += (prop.empty() ? "" : " ") + c.take().lower;
+		}
+		if (prop.empty()) fail("Can't understand arguments of command set.");
+		ObjectRef ref;
+		const bool ofObject = c.accept("of");
+		if (ofObject) objectReference(c, f, ref, true);
+		c.expect("to", "Can't understand arguments of command set.");
+		const std::string value = expression(c, f);
+		/* "set the loc of btn 1 to 10,20": a point is two items */
+		std::string full = value;
+		while (c.accept(",")) full += "," + expression(c, f);
+		endOfCommand(c, "set");
+		if (!ofObject) {
+			if (prop == "lockmessages") { e.m_lockMessages = truth(full); return; }
+			if (prop == "itemdelimiter") { e.m_itemDelimiter = full.empty() ? "," : full.substr(0, 1); return; }
+			if (kQuietGlobals.count(prop)) return;
+			fail("ZacCard can't set the " + prop + " yet.");
+		}
+		std::string error;
+		if (!host.setProperty(ref, prop, full, error)) {
+			fail(error.empty() ? "ZacCard can't set the " + prop + " of that object yet." : error);
+		}
+	}
+};
+
+/* ---- Engine ---- */
+
+Engine::Engine(Host &host) : m_host(host) {}
+Engine::~Engine() = default;
+
+static Result failure(const ScriptError &err) {
+	Result r;
+	r.ok = false;
+	r.error = err.message;
+	r.errorLine = err.line;
+	r.errorObject = err.object;
+	return r;
+}
+
+Result Engine::send(const ObjectRef &target, const std::string &message,
+		const std::vector<std::string> &args) {
+	Result result;
+	Impl impl(*this);
+	if (m_depth == 0) {
+		m_steps = 0;
+	}
+	try {
+		result.handled = impl.dispatch(target, lower(message), args, false, target, result.value);
+	} catch (const ScriptError &err) {
+		result = failure(err);
+	} catch (const ExitAll &) {
+		result.handled = true;
+	}
+	return result;
+}
+
+Result Engine::runMessageBox(const std::string &line) {
+	Result result;
+	Impl impl(*this);
+	m_steps = 0;
+	const std::vector<Token> tokens = tokenize(line);
+	std::vector<Token> statement;
+	for (const Token &t : tokens) {
+		if (t.kind != Token::Newline) statement.push_back(t);
+	}
+	if (statement.empty()) {
+		return result;
+	}
+	Frame frame;
+	frame.me = frame.target = m_host.thisCard();
+	frame.handler = "msg";
+	try {
+		const Token &first = statement[0];
+		bool isCommand = first.kind == Token::Word
+			&& (kBuiltinCommands.count(first.lower) || kUnsupportedCommands.count(first.lower));
+		if (!isCommand && first.kind == Token::Word) {
+			/* a handler somewhere on the path makes it a command */
+			for (ObjectRef o = frame.me; o.valid(); o = m_host.parent(o)) {
+				auto script = impl.scriptFor(o);
+				if (script && script->find(first.lower, false)) {
+					isCommand = true;
+					break;
+				}
+			}
+		}
+		if (first.lower == "if" || first.lower == "repeat") {
+			const Script script = compile("on msg\r" + line + "\rend msg");
+			if (!script.error.empty()) throw ScriptError{ script.error };
+			impl.block(script.handlers[0].body, frame);
+		} else if (isCommand) {
+			Cursor c{ statement };
+			impl.command(c, frame);
+		} else {
+			Cursor c{ statement };
+			result.value = impl.expression(c, frame);
+			if (!c.atEnd()) {
+				throw ScriptError{ "Can't understand " + quoted(first.text) + "." };
+			}
+			m_host.setMessageBox(result.value);
+		}
+		result.handled = true;
+	} catch (const ScriptError &err) {
+		result = failure(err);
+	} catch (const ExitAll &) {
+		result.handled = true;
+	}
+	return result;
+}
+
+Result Engine::evaluate(const std::string &expression) {
+	Result result;
+	Impl impl(*this);
+	m_steps = 0;
+	Frame frame;
+	frame.me = frame.target = m_host.thisCard();
+	try {
+		result.value = impl.evaluateText(expression, frame);
+	} catch (const ScriptError &err) {
+		result = failure(err);
+	}
+	return result;
+}
+
+} // namespace zaccard::hypertalk

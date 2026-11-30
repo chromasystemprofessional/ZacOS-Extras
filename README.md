@@ -13,13 +13,16 @@ its public interfaces (D-Bus, settings files, XDG autostart).
 | `steam/` | **Steam games in The Collar**: lists the games installed by a native or Flatpak Steam and launches them through that Steam | — |
 | `frontdesk/` | **Front Desk**: a shared-computer session shell with a tabbed app/document panel, a Front Desk login and an At Ease-style setup; uses the real accounts and the existing program allowlist | [frontdesk/README.md](frontdesk/README.md) |
 | `netzac/` | **Netzac Navigator**: a Navigator 4.0-style browser with ZacOS 9's Platinum look, tabs, Calm Mode and an adblocker; opens from Applications and the **Browse the Web** Desktop alias | [netzac/README.md](netzac/README.md) |
+| `zaccard/` | **ZacCard**: opens Macintosh HyperCard 1.x/2.x stacks read-only, with HyperCard's menus, buttons, fields and HyperTalk | [zaccard/README.md](zaccard/README.md) |
 | `common/` | `CollarExtensionService`, for any extra that adds Collar modules | [common/collarextension.h](common/collarextension.h) |
 
 ## Installing
 
 Open **Software** (Apple menu > New Tricks) and choose **Extras**. It
 installs an extra's newest release from this repository's GitHub releases,
-and Remove takes it away again.
+and Remove takes it away again. The list it shows is `extras.json` in this
+repository, so a new extra needs its release and one row there, not a ZacOS
+release.
 
 ## Build, test, install
 
@@ -52,6 +55,12 @@ translations, and Software adds its Desktop alias after installing it.
 tests, tags `EXTRA-vVERSION`, builds the package from that commit, pushes
 the tag and creates a GitHub release with the `.deb` attached. Software
 picks an extra's newest release by its tag prefix.
+
+Then add the extra's row to `extras.json` and commit it. Software reads that
+file from `main` when its Extras page opens, so publishing the row makes the
+extra available without a ZacOS release. A row can be prepared before the
+first release; until a matching `.deb` exists, Install says it hasn't been
+released for this computer.
 
 ## Requirements
 

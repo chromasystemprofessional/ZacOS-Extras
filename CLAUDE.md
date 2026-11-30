@@ -18,6 +18,8 @@ has its own CLAUDE.md; read it before touching anything there).
 | └ Module, menu, record icon, playing again when the turntable appears | `turntable/src/turntablemodule.*` | |
 | Turntable tests (stand-in `pactl` + private session bus) | `turntable/tests/` | Python (dbus-python) |
 | Netzac Navigator (`zacos9-netzac`), an upstream import | `netzac/` | C++ / Qt6 WebEngine |
+| ZacCard (`zacos9-zaccard`), HyperCard stacks read-only | `zaccard/` | C++ / Qt6 |
+| The Software window's extras list (read at runtime, no ZacOS release) | `extras.json` | JSON |
 | Build and install helpers | `scripts/` | sh |
 
 ## Rules

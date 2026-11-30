@@ -1,0 +1,366 @@
+/* The stack reader against synthetic stacks built byte by byte here:
+ * headers, card order, card/background relationships, text, styles,
+ * WOBA pictures, Macintosh containers, and damaged files. */
+
+#include "macfile.h"
+#include "resources.h"
+#include "stack.h"
+#include "stackbuilder.h"
+
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <unistd.h>
+
+using namespace zaccard;
+using namespace zaccard::test;
+
+static int failures = 0;
+#define CHECK(cond) \
+	do { \
+		if (!(cond)) { \
+			fprintf(stderr, "%s:%d: CHECK(%s) failed\n", __FILE__, __LINE__, #cond); \
+			failures++; \
+		} \
+	} while (0)
+
+static std::unique_ptr<Stack> parse(const Bytes &b, std::string &error) {
+	return parseStack(std::make_shared<const Bytes>(b), error);
+}
+
+/* ---- tests ---- */
+
+static void testReader() {
+	const Bytes b = { 0x12, 0x34, 0xFF, 0xFE, 'a', 'b', 0, 'c' };
+	Reader r(b);
+	CHECK(r.u16(0) == 0x1234);
+	CHECK(r.s16(2) == -2);
+	CHECK(r.u32(0) == 0x1234FFFEu);
+	CHECK(r.ok());
+	CHECK(r.u32(6) == 0);
+	CHECK(!r.ok());
+	size_t next = 0;
+	Reader r2(b);
+	CHECK(r2.cString(4, &next) == "ab" && next == 7);
+	CHECK(r2.cString(7, &next) == "c" && next == 8);
+	CHECK(r2.sub(6, 100).size() == 2);
+	CHECK(fourCC("STAK") == 0x5354414Bu);
+	CHECK(macRomanToUtf8("caf\x8E") == "caf\xC3\xA9");
+	CHECK(utf8ToMacRoman("caf\xC3\xA9") == "caf\x8E");
+	CHECK(versionString(0x02418000) == "2.4.1");
+	CHECK(versionString(0x02206044) == "2.2b44");
+	CHECK(versionString(0) == "");
+}
+
+static void testStack() {
+	std::string error;
+	auto s = parse(buildStack(), error);
+	CHECK(s != nullptr);
+	if (!s) {
+		fprintf(stderr, "  %s\n", error.c_str());
+		return;
+	}
+	for (const std::string &w : s->warnings) fprintf(stderr, "  warning: %s\n", w.c_str());
+	CHECK(s->warnings.empty());
+	CHECK(s->formatVersion == 10 && s->isV2());
+	CHECK(s->width == 512 && s->height == 342);
+	CHECK(versionString(s->createdVersion) == "2.4.1");
+	CHECK(s->script.find("on openStack") == 0);
+	CHECK(s->patterns[0][0] == 0xAA && s->patterns[0][1] == 0x55);
+	CHECK(s->tailString == "That's all fol");
+	CHECK(s->cards.size() == 2);
+	CHECK(s->backgrounds.size() == 1);
+	CHECK(s->fonts.at(3) == "Geneva" && s->fonts.at(22) == "Courier");
+	CHECK(s->styles.at(1).style == StyleBold && s->styles.at(1).fontId == -1);
+	CHECK(s->styles.at(2).fontId == 22 && s->styles.at(2).size == 18);
+
+	const Card &one = s->cards[0], &two = s->cards[1];
+	CHECK(one.id == 1000 && two.id == 1001);
+	CHECK(!one.marked && two.marked);
+	CHECK(one.name == "One");
+	CHECK(one.script.find("answer \"Hello from ZacCard!\"") != std::string::npos);
+	CHECK(one.backgroundId == 500 && two.backgroundId == 500);
+	CHECK(one.showPict && !two.showPict);
+	CHECK(s->cardIndexById(1001) == 1);
+
+	const Background *bg = s->background(500);
+	CHECK(bg && bg->name == "Main" && bg->parts.size() == 2);
+	if (bg && bg->parts.size() == 2) {
+		const Part &title = bg->parts[0], &next = bg->parts[1];
+		CHECK(!title.isButton && title.lockText && title.style == PartStyle::Rectangle);
+		CHECK(title.rect == (Rect{ 50, 20, 100, 300 }));
+		CHECK(next.isButton && next.name == "Next" && next.style == PartStyle::RoundRect);
+		CHECK(next.showName && next.autoHilite && !next.hilite);
+		CHECK(next.script == "on mouseUp\r  go next\rend mouseUp");
+		CHECK(next.fontId == 3 && next.textSize == 12 && next.lineHeight == 16);
+		/* the background field's text is per card */
+		const PartContent *t1 = partText(*s, one, title, true);
+		const PartContent *t2 = partText(*s, two, title, true);
+		CHECK(t1 && t1->text == "First card");
+		CHECK(t2 && t2->text == "Second");
+	}
+	CHECK(one.parts.size() == 1 && one.parts[0].name == "Hello" && one.parts[0].showName);
+	CHECK(two.parts.size() == 1 && two.parts[0].style == PartStyle::Scrolling);
+	if (!two.parts.empty()) {
+		const PartContent *styled = partText(*s, two, two.parts[0], false);
+		CHECK(styled && styled->text == "plain bold");
+		CHECK(styled && styled->runs.size() == 2 && styled->runs[1].offset == 6 && styled->runs[1].styleId == 1);
+	}
+
+	MaskedBitmap pict;
+	CHECK(s->bitmap(3000, pict, error));
+	CHECK(pict.width == 512 && pict.height == 342);
+	auto px = [&](int x, int y) { return pict.image[size_t(y) * 512 + size_t(x)]; };
+	CHECK(px(32, 10) && px(63, 10) && !px(31, 10) && !px(64, 10));
+	CHECK(!px(40, 11) && !px(40, 18));
+	CHECK(px(32, 19) && px(35, 19) && !px(36, 19) && px(40, 19));
+	CHECK(!pict.mask[size_t(15) * 512 + 40]);
+	CHECK(!s->bitmap(4242, pict, error));
+}
+
+static void testEditing() {
+	std::string error;
+	auto s = parse(buildStack(), error);
+	if (!s) return;
+	Card &one = s->cards[0];
+	Background *bg = s->background(500);
+	setPartText(*s, one, bg->parts[0], true, "Changed");
+	CHECK(partText(*s, one, bg->parts[0], true)->text == "Changed");
+	CHECK(partText(*s, s->cards[1], bg->parts[0], true)->text == "Second");
+	bg->parts[1].sharedHilite = false;
+	setPartHilite(one, bg->parts[1], true, true);
+	CHECK(partHilite(one, bg->parts[1], true));
+	CHECK(!partHilite(s->cards[1], bg->parts[1], true));
+}
+
+static void testWoba() {
+	std::vector<uint8_t> rows;
+	/* dh = 1: each bit is XORed with the one to its left: 1000 0000 → 1111 1111 */
+	CHECK(decodeWobaLayer(Reader(Bytes{ 0x8C, 0x10, 0x80 }), 1, 1, rows) && rows[0] == 0xFF);
+	/* dv = 1: each row XORs the row above */
+	CHECK(decodeWobaLayer(Reader(Bytes{ 0x8A, 0x10, 0xF0, 0x10, 0x0F }), 1, 2, rows));
+	CHECK(rows[0] == 0xF0 && rows[1] == 0xFF);
+	/* repeat a black row three times, then a repeated byte */
+	CHECK(decodeWobaLayer(Reader(Bytes{ 0xA3, 0x82, 0x83, 0x3C }), 2, 4, rows));
+	CHECK(rows[0] == 0xFF && rows[5] == 0xFF && rows[6] == 0x3C && rows[7] == 0x3C);
+	/* zeros then data in one opcode: z=1, d=1 */
+	CHECK(decodeWobaLayer(Reader(Bytes{ 0x11, 0xAB }), 2, 1, rows) && rows[0] == 0 && rows[1] == 0xAB);
+	/* 0x84 uses the pattern rows: AA55... by default */
+	CHECK(decodeWobaLayer(Reader(Bytes{ 0x84, 0x84 }), 1, 2, rows) && rows[0] == 0xAA && rows[1] == 0x55);
+	/* copy the previous row; 16 zero bytes; 8 data bytes */
+	CHECK(decodeWobaLayer(Reader(Bytes{ 0x10, 0x81, 0x85 }), 1, 2, rows) && rows[1] == 0x81);
+	Bytes c1 = { 0xE1, 0xC1, 1, 2, 3, 4, 5, 6, 7, 8 };
+	CHECK(decodeWobaLayer(Reader(c1), 24, 1, rows) && rows[15] == 0 && rows[16] == 1 && rows[23] == 8);
+	/* truncated data and runaway lengths stay inside the buffer */
+	CHECK(!decodeWobaLayer(Reader(Bytes{ 0x80, 1 }), 4, 3, rows));
+	CHECK(decodeWobaLayer(Reader(Bytes{ 0xBF, 0x7F, 1, 2, 3, 4, 5, 6, 7 }), 2, 1, rows) || true);
+	CHECK(rows.size() == 2);
+}
+
+static Bytes buildResourceFork() {
+	/* one ICON (id 128, "Box"): a square outline from (4,4) to (27,27) */
+	Bytes icon(128, 0);
+	for (int y = 4; y <= 27; y++) {
+		for (int x = 4; x <= 27; x++) {
+			if (y == 4 || y == 27 || x == 4 || x == 27) icon[size_t(y * 4 + x / 8)] |= uint8_t(0x80 >> (x % 8));
+		}
+	}
+	W data;
+	data.u32(uint32_t(icon.size()));
+	data.raw(icon);
+	W map;
+	map.pad(16 + 4 + 2 + 2);
+	map.u16(28);        /* type list */
+	map.u16(28 + 2 + 8 + 12); /* name list */
+	map.u16(0);         /* one type */
+	map.u32(fourCC("ICON")); map.u16(0); map.u16(2 + 8);
+	map.u16(128); map.u16(0); map.u8(0); map.u8(0); map.u16(0); map.u32(0);
+	map.u8(3); map.b.push_back('B'); map.b.push_back('o'); map.b.push_back('x');
+	W fork;
+	fork.u32(256);
+	fork.u32(uint32_t(256 + data.size()));
+	fork.u32(uint32_t(data.size()));
+	fork.u32(uint32_t(map.size()));
+	fork.pad(256 - 16);
+	fork.raw(data.b);
+	fork.raw(map.b);
+	return fork.b;
+}
+
+static void testResources() {
+	ResourceFork fork;
+	std::string error;
+	CHECK(fork.parse(buildResourceFork(), error));
+	const Resource *icon = fork.find(fourCC("ICON"), 128);
+	CHECK(icon && icon->name == "Box" && icon->data.size() == 128);
+	CHECK(fork.findNamed(fourCC("ICON"), "box") == icon);
+	CHECK(!fork.find(fourCC("ICON"), 129));
+	Bitmap image, mask;
+	CHECK(icon && decodeIcon(icon->data, image, mask));
+	CHECK(image.at(4, 4) && !image.at(10, 10));
+	CHECK(mask.at(10, 10) && mask.at(4, 4) && !mask.at(1, 1)); /* inside the outline is opaque */
+	ResourceFork bad;
+	CHECK(!bad.parse(Bytes(10, 0), error));
+	Bytes truncated = buildResourceFork();
+	truncated.resize(truncated.size() - 20);
+	CHECK(!bad.parse(truncated, error));
+}
+
+static uint16_t crc16(const uint8_t *data, size_t length) {
+	uint16_t crc = 0;
+	for (size_t i = 0; i < length; i++) {
+		crc ^= uint16_t(data[i] << 8);
+		for (int bit = 0; bit < 8; bit++) crc = (crc & 0x8000) ? uint16_t((crc << 1) ^ 0x1021) : uint16_t(crc << 1);
+	}
+	return crc;
+}
+
+static void testContainers() {
+	const Bytes stack = buildStack();
+	const Bytes rsrc = buildResourceFork();
+	/* MacBinary II */
+	W mb;
+	mb.pad(128);
+	const std::string name = "My Stack";
+	mb.b[1] = uint8_t(name.size());
+	memcpy(&mb.b[2], name.data(), name.size());
+	mb.put32(65, fourCC("STAK"));
+	mb.put32(69, fourCC("WILD"));
+	mb.put32(83, uint32_t(stack.size()));
+	mb.put32(87, uint32_t(rsrc.size()));
+	mb.b[122] = 129;
+	mb.b[123] = 129;
+	mb.put16(124, crc16(mb.b.data(), 124));
+	mb.raw(stack);
+	mb.alignTo(128);
+	mb.raw(rsrc);
+	mb.alignTo(128);
+	MacFile out;
+	std::string error;
+	CHECK(unwrapMacFile(mb.b, out, error));
+	CHECK(out.container == "MacBinary" && out.type == fourCC("STAK") && out.creator == fourCC("WILD"));
+	CHECK(out.dataFork == stack && out.resourceFork == rsrc);
+
+	/* AppleSingle */
+	W as;
+	as.u32(0x00051600); as.u32(0x00020000); as.pad(16); as.u16(3);
+	const uint32_t base = 26 + 3 * 12;
+	as.u32(9); as.u32(base); as.u32(32);
+	as.u32(1); as.u32(base + 32); as.u32(uint32_t(stack.size()));
+	as.u32(2); as.u32(base + 32 + uint32_t(stack.size())); as.u32(uint32_t(rsrc.size()));
+	as.u32(fourCC("STAK")); as.u32(fourCC("WILD")); as.pad(24);
+	as.raw(stack);
+	as.raw(rsrc);
+	MacFile single;
+	CHECK(unwrapMacFile(as.b, single, error));
+	CHECK(single.container == "AppleSingle" && single.dataFork == stack && single.resourceFork == rsrc);
+	CHECK(single.type == fourCC("STAK"));
+
+	/* a raw data fork is left alone */
+	MacFile raw;
+	CHECK(unwrapMacFile(stack, raw, error) && raw.container == "data fork" && raw.dataFork == stack);
+
+	/* AppleDouble beside a raw stack, as Netatalk and macOS copies leave it */
+	char dir[] = "/tmp/zaccard-test-XXXXXX";
+	if (mkdtemp(dir)) {
+		const std::string path = std::string(dir) + "/Test Stack";
+		const std::string sidecar = std::string(dir) + "/._Test Stack";
+		FILE *f = fopen(path.c_str(), "wb");
+		fwrite(stack.data(), 1, stack.size(), f);
+		fclose(f);
+		W ad;
+		ad.u32(0x00051607); ad.u32(0x00020000); ad.pad(16); ad.u16(1);
+		ad.u32(2); ad.u32(26 + 12); ad.u32(uint32_t(rsrc.size()));
+		ad.raw(rsrc);
+		f = fopen(sidecar.c_str(), "wb");
+		fwrite(ad.b.data(), 1, ad.size(), f);
+		fclose(f);
+		MacFile info;
+		auto s = openStackFile(path, info, error);
+		CHECK(s != nullptr);
+		CHECK(s && s->resources.find(fourCC("ICON"), 128) != nullptr);
+		CHECK(info.resourceForkSource == sidecar);
+		/* the originals are untouched */
+		Bytes again;
+		CHECK(readFileLimited(path, kMaxStackFileSize, again, error) && again == stack);
+		unlink(path.c_str());
+		unlink(sidecar.c_str());
+		MacFile missing;
+		CHECK(!openStackFile(path, missing, error));
+		rmdir(dir);
+	}
+}
+
+static void testDamage() {
+	std::string error;
+	/* not a stack */
+	CHECK(!parse(Bytes(4096, 0), error));
+	CHECK(!looksLikeStack(Bytes(100, 0)));
+	CHECK(!parse(Bytes(), error));
+	/* Private Access is refused, not guessed at */
+	CHECK(!parse(buildStack({ true }), error) && error.find("Private Access") != std::string::npos);
+
+	/* every truncation either fails cleanly or yields a usable stack */
+	const Bytes good = buildStack();
+	int opened = 0;
+	for (size_t length = 0; length < good.size(); length += 13) {
+		Bytes cut(good.begin(), good.begin() + long(length));
+		auto s = parse(cut, error);
+		if (s) {
+			opened++;
+			CHECK(!s->cards.empty());
+			for (const Card &c : s->cards) CHECK(s->background(c.backgroundId) != nullptr);
+		}
+	}
+	CHECK(opened > 0);
+
+	/* random corruption never crashes, never yields a card without a background */
+	uint32_t seed = 12345;
+	auto rnd = [&] { seed = seed * 1103515245 + 12345; return seed >> 8; };
+	for (int round = 0; round < 400; round++) {
+		Bytes bad = good;
+		const int flips = 1 + int(rnd() % 8);
+		for (int i = 0; i < flips; i++) {
+			bad[0x600 + rnd() % (bad.size() - 0x600)] = uint8_t(rnd());
+		}
+		auto s = parse(bad, error);
+		if (s) {
+			for (const Card &c : s->cards) {
+				CHECK(s->background(c.backgroundId) != nullptr);
+				MaskedBitmap m;
+				if (c.bitmapId) s->bitmap(c.bitmapId, m, error);
+			}
+		}
+	}
+
+	/* recoverable damage is reported, not hidden */
+	StackOptions noList;
+	noList.includeList = false;
+	auto s = parse(buildStack(noList), error);
+	CHECK(s && s->cards.size() == 2 && !s->warnings.empty());
+	StackOptions dup;
+	dup.duplicateCard = true;
+	s = parse(buildStack(dup), error);
+	CHECK(s && s->cards.size() == 2);
+	bool reported = false;
+	for (const std::string &w : s ? s->warnings : std::vector<std::string>()) {
+		reported |= w.find("listed twice") != std::string::npos;
+	}
+	CHECK(reported);
+}
+
+int main() {
+	testReader();
+	testStack();
+	testEditing();
+	testWoba();
+	testResources();
+	testContainers();
+	testDamage();
+	if (failures) {
+		fprintf(stderr, "%d failure(s)\n", failures);
+		return 1;
+	}
+	printf("zaccard core: all tests passed\n");
+	return 0;
+}

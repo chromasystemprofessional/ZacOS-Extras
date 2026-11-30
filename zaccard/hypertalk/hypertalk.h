@@ -1,0 +1,172 @@
+#pragma once
+
+/*
+ * A HyperTalk interpreter: the start of one. Scripts are split into
+ * handlers and block structure (if/repeat) when compiled; commands and
+ * expressions are parsed from their tokens as they run, much as
+ * HyperCard 1.x did. Messages travel the HyperCard path: part, card,
+ * background, stack, then ZacCard itself.
+ *
+ * Everything is MacRoman, like the stacks. Nothing here can run a program,
+ * touch a file or load an XCMD: the host decides what each command does.
+ */
+
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace zaccard::hypertalk {
+
+struct Token {
+	enum Kind { Word, Number, String, Op, Newline };
+	Kind kind = Word;
+	std::string text;
+	std::string lower; /* ASCII-lowercased, for keyword matching */
+	int line = 1;
+};
+
+std::vector<Token> tokenize(const std::string &script);
+
+struct Stmt {
+	enum Kind { Simple, If, Repeat };
+	Kind kind = Simple;
+	int line = 0;
+	std::vector<Token> tokens; /* the command; the condition; the repeat form */
+	std::vector<Stmt> body, elseBody;
+};
+
+struct Handler {
+	bool function = false;
+	std::string name; /* lowercase */
+	std::vector<std::string> params;
+	std::vector<Stmt> body;
+	int line = 0;
+};
+
+struct Script {
+	std::vector<Handler> handlers;
+	std::string error; /* a structural error found while compiling */
+	int errorLine = 0;
+	const Handler *find(const std::string &name, bool function) const;
+};
+
+Script compile(const std::string &text);
+
+/* A HyperCard object, as the host identifies it. */
+struct ObjectRef {
+	enum class Kind { None, Button, Field, Card, Background, Stack };
+	Kind kind = Kind::None;
+	bool backgroundPart = false; /* a part on the background layer */
+	int layerId = 0;             /* the card or background (holding the part) */
+	int partId = 0;
+	bool valid() const { return kind != Kind::None; }
+	bool operator==(const ObjectRef &o) const {
+		return kind == o.kind && backgroundPart == o.backgroundPart && layerId == o.layerId
+			&& partId == o.partId;
+	}
+	std::string key() const;
+};
+
+/* "card field 2", "next card", "background id 3": an object as a script
+ * names it, resolved by the host against the current card. */
+struct ObjectSpec {
+	enum class Type { Button, Field, Card, Background, Stack };
+	enum class Layer { Unspecified, Card, Background };
+	enum class By { Number, Id, Name, This, Next, Prev, First, Last, Middle, Any };
+	Type type = Type::Card;
+	Layer layer = Layer::Unspecified;
+	By by = By::This;
+	std::string value;
+};
+
+class Host {
+public:
+	virtual ~Host() = default;
+	/* The next object on the message path (part → card → background → stack). */
+	virtual ObjectRef parent(const ObjectRef &object) = 0;
+	virtual std::string script(const ObjectRef &object) = 0;
+	virtual ObjectRef thisCard() = 0;
+	virtual bool resolve(const ObjectSpec &spec, ObjectRef &out) = 0;
+	/* Properties by HyperTalk name ("name", "short name", "id", "hilite", ...). */
+	virtual bool property(const ObjectRef &object, const std::string &name, std::string &value) = 0;
+	virtual bool setProperty(const ObjectRef &object, const std::string &name,
+		const std::string &value, std::string &error) = 0;
+	virtual std::string text(const ObjectRef &part) = 0;
+	virtual void setText(const ObjectRef &part, const std::string &text) = 0;
+	/* Go to a card; the host sends closeCard, openCard and the rest. */
+	virtual bool goTo(const ObjectRef &card) = 0;
+	virtual bool goBack() = 0;
+	/* "the number of cards", "the number of bg fields", ... */
+	virtual int count(ObjectSpec::Type type, ObjectSpec::Layer layer) = 0;
+	/* Returns the button clicked. */
+	virtual std::string answer(const std::string &prompt, const std::vector<std::string> &buttons) = 0;
+	virtual bool ask(const std::string &prompt, const std::string &initial, std::string &reply) = 0;
+	virtual void beep() = 0;
+	virtual std::string messageBox() = 0;
+	virtual void setMessageBox(const std::string &text) = 0;
+	virtual void showMessageBox(bool show) = 0;
+	virtual void wait(int ticks) = 0;
+};
+
+struct Result {
+	bool ok = true;
+	bool handled = false;   /* some handler took the message */
+	std::string error;      /* HyperCard-style: "Can't understand "frob"." */
+	std::string errorObject;
+	int errorLine = 0;
+	std::string value;      /* a function's return value; the message box's */
+};
+
+class Engine {
+public:
+	explicit Engine(Host &host);
+	~Engine();
+
+	/* Send a message to an object and up its path. A message nobody handles
+	 * is not an error: HyperCard ignored unhandled mouseUps and openCards. */
+	Result send(const ObjectRef &target, const std::string &message,
+		const std::vector<std::string> &args = {});
+	/* A line typed into the Message Box: a command, or an expression whose
+	 * value goes back into the box. Runs in the context of the current card. */
+	Result runMessageBox(const std::string &line);
+	/* Evaluate an expression with no handler around it (for tests). */
+	Result evaluate(const std::string &expression);
+
+	/* lockMessages: system messages (openCard and the rest) aren't sent. */
+	bool messagesLocked() const { return m_lockMessages; }
+	/* Statements run per top-level message before it is stopped. */
+	void setStepLimit(long steps) { m_stepLimit = steps; }
+	/* Forget compiled scripts (after a script changed). */
+	void clearCache() { m_scripts.clear(); }
+
+	struct Impl;
+
+private:
+	Host &m_host;
+	std::map<std::string, std::string> m_globals;
+	std::map<std::string, std::pair<std::string, std::shared_ptr<Script>>> m_scripts;
+	std::vector<ObjectRef> m_pushedCards;
+	std::string m_result;
+	std::string m_itemDelimiter = ",";
+	bool m_lockMessages = false;
+	long m_steps = 0;
+	long m_stepLimit = 2000000;
+	int m_depth = 0;
+	friend struct Impl;
+};
+
+/* HyperTalk's number format (0.######) and its idea of a number. */
+std::string formatNumber(double value);
+bool toNumber(const std::string &text, double &value);
+
+/* Chunks, 1-based, as HyperTalk counts them. */
+enum class ChunkType { Char, Word, Item, Line };
+int chunkCount(const std::string &text, ChunkType type, char itemDelimiter = ',');
+std::string chunkGet(const std::string &text, ChunkType type, int from, int to, char itemDelimiter = ',');
+/* mode: 0 into, 1 after, 2 before. */
+std::string chunkPut(const std::string &text, ChunkType type, int from, int to,
+	const std::string &value, int mode, char itemDelimiter = ',');
+
+} // namespace zaccard::hypertalk

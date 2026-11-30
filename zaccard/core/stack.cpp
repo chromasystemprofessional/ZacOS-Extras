@@ -1,0 +1,856 @@
+#include "stack.h"
+
+#include "macfile.h"
+
+#include <algorithm>
+#include <set>
+
+namespace zaccard {
+
+namespace {
+
+constexpr uint32_t kSTAK = fourCC("STAK"), kMAST = fourCC("MAST"), kLIST = fourCC("LIST"),
+	kPAGE = fourCC("PAGE"), kCARD = fourCC("CARD"), kBKGD = fourCC("BKGD"),
+	kBMAP = fourCC("BMAP"), kSTBL = fourCC("STBL"), kFTBL = fourCC("FTBL"),
+	kFREE = fourCC("FREE"), kTAIL = fourCC("TAIL");
+
+/* Limits well past anything HyperCard produced, so damage can't make us
+ * allocate or loop without bound. */
+constexpr size_t kMaxBlocks = 1u << 20;
+constexpr size_t kMaxCards = 1u << 20;
+constexpr int kMaxBitmapSide = 8192;
+
+Rect readRect(const Reader &r, size_t o) {
+	Rect rect;
+	rect.top = r.s16(o);
+	rect.left = r.s16(o + 2);
+	rect.bottom = r.s16(o + 4);
+	rect.right = r.s16(o + 6);
+	return rect;
+}
+
+struct Parser {
+	std::shared_ptr<const Bytes> bytes;
+	Reader file;
+	Stack &stack;
+	int shift = 0; /* -4 for HyperCard 1.x blocks */
+
+	void warn(const std::string &w) {
+		if (stack.warnings.size() < 200) {
+			stack.warnings.push_back(w);
+		}
+	}
+
+	bool block(uint32_t type, int id, Reader &out) const {
+		auto it = stack.blocks.find({ type, id });
+		if (it == stack.blocks.end()) {
+			return false;
+		}
+		out = file.sub(it->second.offset, it->second.size);
+		return true;
+	}
+
+	void scanBlocks(size_t start) {
+		size_t offset = start;
+		while (file.has(offset, 12)) {
+			const uint32_t size = file.u32(offset), type = file.u32(offset + 4);
+			const int id = file.s32(offset + 8);
+			if (size < 12 || !file.has(offset, size)) {
+				if (type == kTAIL) {
+					stack.tailString = file.sub(offset, file.size() - offset).pString(16 + shift);
+					return;
+				}
+				warn("The block list ends early (a damaged " + fourCCString(type)
+					+ " block at offset " + std::to_string(offset) + ").");
+				return;
+			}
+			if (type == kFREE) {
+				stack.freeBlockCount++;
+			} else if (!stack.blocks.emplace(std::make_pair(type, id),
+					Stack::BlockRef{ offset, size }).second) {
+				warn("A duplicate " + fourCCString(type) + " block (ID " + std::to_string(id)
+					+ ") was ignored.");
+			}
+			if (type == kTAIL) {
+				stack.tailString = file.sub(offset, size).pString(16 + shift);
+				return;
+			}
+			if (stack.blocks.size() > kMaxBlocks) {
+				warn("Too many blocks; the rest were ignored.");
+				return;
+			}
+			offset += size;
+		}
+	}
+
+	/* The Master Block maps IDs to offsets; it is used only for blocks the
+	 * sequential scan missed (a damaged size field earlier in the file). */
+	bool findViaMaster(uint32_t type, int id, Reader &out) {
+		Reader master;
+		if (!block(kMAST, -1, master)) {
+			return false;
+		}
+		const uint32_t u = uint32_t(id);
+		const size_t slot = size_t(u >> 15) * 0x200 + size_t((u >> 8) & 0x7F) * 4;
+		if (slot < 0x20 || !master.has(slot, 4)) {
+			return false;
+		}
+		const uint32_t entry = master.u32(slot);
+		if ((entry & 0xFF) != (u & 0xFF)) {
+			return false;
+		}
+		const size_t offset = size_t(entry >> 8) * 0x20;
+		if (!file.has(offset, 12) || file.u32(offset + 4) != type || file.s32(offset + 8) != id) {
+			return false;
+		}
+		const uint32_t size = file.u32(offset);
+		if (size < 12 || !file.has(offset, size)) {
+			return false;
+		}
+		stack.blocks[{ type, id }] = Stack::BlockRef{ offset, size };
+		out = file.sub(offset, size);
+		return true;
+	}
+
+	bool find(uint32_t type, int id, Reader &out) {
+		return block(type, id, out) || findViaMaster(type, id, out);
+	}
+
+	void parseStyles(int id) {
+		Reader r;
+		if (id == 0 || !find(kSTBL, id, r)) {
+			return;
+		}
+		const uint32_t count = r.u32(0x10);
+		for (uint32_t i = 0; i < count; i++) {
+			const size_t o = 0x18 + size_t(i) * 24;
+			if (!r.has(o, 24)) {
+				warn("The style table is truncated.");
+				break;
+			}
+			TextStyle style;
+			style.fontId = r.s16(o + 0xC);
+			const int16_t bits = r.s16(o + 0xE);
+			style.style = bits == -1 ? -1 : (uint16_t(bits) >> 8) & 0xFF;
+			style.size = r.s16(o + 0x10);
+			stack.styles[int(r.u32(o))] = style;
+		}
+	}
+
+	void parseFonts(int id) {
+		Reader r;
+		if (id == 0 || !find(kFTBL, id, r)) {
+			return;
+		}
+		const uint32_t count = r.u32(0x10);
+		size_t o = 0x18;
+		for (uint32_t i = 0; i < count && r.has(o, 3); i++) {
+			const int fontId = r.s16(o);
+			size_t next = 0;
+			stack.fonts[fontId] = r.cString(o + 2, &next);
+			o = (next + 1) & ~size_t(1);
+		}
+	}
+
+	bool parsePart(const Reader &r, Part &part) {
+		const uint16_t flags = r.u16(4);
+		part.id = r.u16(2);
+		part.isButton = (flags >> 8) & 1;
+		part.visible = !((flags >> 7) & 1);
+		part.dontWrap = (flags >> 5) & 1;
+		part.dontSearch = (flags >> 4) & 1;
+		part.sharedText = (flags >> 3) & 1;
+		part.fixedLineHeight = !((flags >> 2) & 1);
+		part.autoTab = (flags >> 1) & 1;
+		part.enabled = !(flags & 1);
+		part.lockText = flags & 1;
+		part.rect = readRect(r, 6);
+		const uint8_t flags2 = r.u8(0xE);
+		part.showName = part.autoSelect = (flags2 >> 7) & 1;
+		part.hilite = part.showLines = (flags2 >> 6) & 1;
+		part.autoHilite = part.wideMargins = (flags2 >> 5) & 1;
+		part.sharedHilite = !((flags2 >> 4) & 1);
+		part.multipleLines = (flags2 >> 4) & 1;
+		part.family = flags2 & 0xF;
+		const uint8_t style = r.u8(0xF);
+		part.style = style <= 11 ? PartStyle(style) : PartStyle::Transparent;
+		part.titleWidth = r.u16(0x10);
+		part.iconId = part.selectedLine = r.s16(0x12);
+		const int16_t align = r.s16(0x14);
+		part.textAlign = align == 1 ? Align::Center : align == -1 ? Align::Right : Align::Left;
+		const int16_t font = r.s16(0x16);
+		part.fontId = font < 0 ? -font - 1 : font;
+		part.textSize = r.u16(0x18);
+		part.textStyle = r.u8(0x1A);
+		part.lineHeight = r.u16(0x1C);
+		size_t next = 0;
+		part.name = r.cString(0x1E, &next);
+		if (next < r.size()) {
+			part.script = r.cString(next + 1);
+		}
+		return r.ok();
+	}
+
+	/* The parts and contents shared by CARD and BKGD blocks. */
+	bool parseLayer(const Reader &r, size_t partOffset, Layer &layer, const std::string &what) {
+		const uint16_t partCount = r.u16(partOffset - 0xE);
+		layer.nextPartId = r.u16(partOffset - 0xC);
+		const uint32_t partSize = r.u32(partOffset - 0xA);
+		const uint16_t contentCount = r.u16(partOffset - 0x6);
+		const uint32_t contentSize = r.u32(partOffset - 0x4);
+		if (!r.has(partOffset, partSize)) {
+			warn(what + ": its part list runs past the end of the block.");
+			return false;
+		}
+		size_t o = partOffset;
+		const size_t partEnd = partOffset + partSize;
+		for (int i = 0; i < partCount; i++) {
+			const uint16_t size = r.u16(o);
+			if (size < 0x1E || o + size > partEnd) {
+				warn(what + ": part " + std::to_string(i + 1) + " is damaged; the rest were skipped.");
+				break;
+			}
+			Part part;
+			if (parsePart(r.sub(o, size), part)) {
+				layer.parts.push_back(std::move(part));
+			}
+			o += size;
+		}
+		const size_t contentOffset = partEnd;
+		if (!r.has(contentOffset, contentSize)) {
+			warn(what + ": its text runs past the end of the block.");
+			return false;
+		}
+		const Reader contents = r.sub(contentOffset, contentSize);
+		o = 0;
+		for (int i = 0; i < contentCount; i++) {
+			PartContent content;
+			const int16_t id = contents.s16(o);
+			content.cardPart = id < 0;
+			content.partId = id < 0 ? -id : id;
+			if (stack.isV2()) {
+				const uint16_t size = contents.u16(o + 2);
+				if (!contents.has(o + 4, size)) {
+					warn(what + ": a text entry is damaged; the rest were skipped.");
+					break;
+				}
+				const Reader c = contents.sub(o + 4, size);
+				if (size > 0 && (c.u8(0) & 0x80)) {
+					const size_t runsLength = c.u16(0) & 0x7FFF;
+					if (runsLength < 2 || runsLength > size) {
+						warn(what + ": a text entry has damaged styles.");
+					} else {
+						for (size_t run = 2; run + 4 <= runsLength; run += 4) {
+							content.runs.push_back({ c.u16(run), c.u16(run + 2) });
+						}
+						content.text.assign(reinterpret_cast<const char *>(c.data()) + runsLength,
+							size - runsLength);
+					}
+				} else if (size > 0) {
+					content.text.assign(reinterpret_cast<const char *>(c.data()) + 1, size - 1);
+				}
+				o += 4 + size;
+				o = (o + 1) & ~size_t(1);
+			} else {
+				size_t next = 0;
+				if (!contents.has(o, 3)) {
+					warn(what + ": a text entry is damaged; the rest were skipped.");
+					break;
+				}
+				content.text = contents.cString(o + 2, &next);
+				o = next;
+			}
+			layer.contents.push_back(std::move(content));
+		}
+		size_t next = 0;
+		const size_t nameOffset = contentOffset + contentSize;
+		layer.name = r.cString(nameOffset, &next);
+		if (next < r.size()) {
+			layer.script = r.cString(next);
+		}
+		return true;
+	}
+
+	void parseLayerFlags(const Reader &r, Layer &layer) {
+		layer.id = r.s32(8);
+		layer.bitmapId = r.s32(0x10 + shift);
+		const uint16_t flags = r.u16(0x14 + shift);
+		layer.cantDelete = (flags >> 14) & 1;
+		layer.showPict = !((flags >> 13) & 1);
+		layer.dontSearch = (flags >> 11) & 1;
+	}
+
+	bool parseCard(int id, Card &card) {
+		Reader r;
+		if (!find(kCARD, id, r)) {
+			warn("Card ID " + std::to_string(id) + " is missing.");
+			return false;
+		}
+		parseLayerFlags(r, card);
+		card.backgroundId = r.s32(0x24 + shift);
+		return parseLayer(r, size_t(0x36 + shift), card, "Card ID " + std::to_string(id));
+	}
+
+	void parseBackgrounds() {
+		for (const auto &entry : stack.blocks) {
+			if (entry.first.first != kBKGD) {
+				continue;
+			}
+			const Reader r = file.sub(entry.second.offset, entry.second.size);
+			Background bg;
+			parseLayerFlags(r, bg);
+			bg.cardCount = int(r.u32(0x18 + shift));
+			parseLayer(r, size_t(0x32 + shift), bg, "Background ID " + std::to_string(bg.id));
+			stack.backgrounds.push_back(std::move(bg));
+		}
+		std::sort(stack.backgrounds.begin(), stack.backgrounds.end(),
+			[this](const Background &a, const Background &b) {
+				return stack.blocks[{ kBKGD, a.id }].offset < stack.blocks[{ kBKGD, b.id }].offset;
+			});
+	}
+
+	/* The card order, from the List Block and its pages. */
+	std::vector<std::pair<int, bool>> cardOrder(int listId) {
+		std::vector<std::pair<int, bool>> order;
+		Reader list;
+		if (!find(kLIST, listId, list)) {
+			warn("The card list is missing; cards are shown in file order.");
+			for (const auto &entry : stack.blocks) {
+				if (entry.first.first == kCARD) {
+					order.push_back({ entry.first.second, false });
+				}
+			}
+			std::sort(order.begin(), order.end(), [this](auto a, auto b) {
+				return stack.blocks[{ kCARD, a.first }].offset < stack.blocks[{ kCARD, b.first }].offset;
+			});
+			return order;
+		}
+		const uint32_t pageCount = list.u32(0x10 + shift);
+		const uint16_t refSize = list.u16(0x1C + shift);
+		if (refSize < 5 || refSize > 256) {
+			warn("The card list is damaged.");
+			return order;
+		}
+		std::set<int> seen;
+		for (uint32_t p = 0; p < pageCount; p++) {
+			const size_t pageRef = 0x30 + size_t(p) * 6;
+			if (!list.has(pageRef, 6)) {
+				warn("The card list is truncated.");
+				break;
+			}
+			const int pageId = list.s32(pageRef);
+			const uint16_t cardsInPage = list.u16(pageRef + 4);
+			Reader page;
+			if (!find(kPAGE, pageId, page)) {
+				warn("Card list page " + std::to_string(pageId) + " is missing.");
+				continue;
+			}
+			for (uint16_t c = 0; c < cardsInPage; c++) {
+				const size_t ref = 0x18 + size_t(c) * refSize;
+				if (!page.has(ref, refSize)) {
+					warn("Card list page " + std::to_string(pageId) + " is truncated.");
+					break;
+				}
+				const int cardId = page.s32(ref);
+				const bool marked = (page.u8(ref + 4) >> 4) & 1;
+				if (!seen.insert(cardId).second) {
+					warn("Card ID " + std::to_string(cardId) + " is listed twice.");
+					continue;
+				}
+				if (order.size() >= kMaxCards) {
+					return order;
+				}
+				order.push_back({ cardId, marked });
+			}
+		}
+		return order;
+	}
+
+	bool parse(std::string &error) {
+		const Reader r = file;
+		if (r.size() < 0x600 || r.u32(4) != kSTAK) {
+			error = "This isn't a HyperCard stack.";
+			return false;
+		}
+		const uint32_t stakSize = r.u32(0);
+		stack.formatVersion = int(r.u32(0x10));
+		if (stack.formatVersion < 1 || stack.formatVersion > 10) {
+			error = "This stack's format (version " + std::to_string(stack.formatVersion)
+				+ ") isn't one ZacCard knows.";
+			return false;
+		}
+		if (stack.formatVersion < 8) {
+			error = "This stack was made by a pre-release HyperCard 1.0 and can't be read.";
+			return false;
+		}
+		if (stakSize < 0x600 || !r.has(0, stakSize)) {
+			error = "The stack's header is damaged.";
+			return false;
+		}
+		shift = stack.isV2() ? 0 : -4;
+		const uint16_t protection = r.u16(0x4C);
+		stack.cantPeek = (protection >> 10) & 1;
+		stack.cantAbort = (protection >> 11) & 1;
+		stack.privateAccess = (protection >> 13) & 1;
+		stack.cantDelete = (protection >> 14) & 1;
+		stack.cantModify = (protection >> 15) & 1;
+		if (stack.privateAccess) {
+			error = "This stack has Private Access: it is encrypted, and ZacCard can't open "
+				"password-protected stacks yet.";
+			return false;
+		}
+		if (stack.isV2()) {
+			uint32_t sum = 0;
+			for (size_t o = 0; o < 0x600; o += 4) {
+				sum += r.u32(o);
+			}
+			if (sum != 0) {
+				stack.warnings.push_back("The stack header's checksum doesn't match.");
+			}
+		}
+		stack.fileSize = r.size();
+		stack.hasPassword = r.u32(0x44) != 0;
+		const uint16_t level = r.u16(0x48);
+		stack.userLevel = level == 0 || level > 5 ? 5 : level;
+		stack.freeSize = r.u32(0x3C);
+		stack.createdVersion = r.u32(0x60);
+		stack.compactedVersion = r.u32(0x64);
+		stack.modifiedSinceCompactVersion = r.u32(0x68);
+		stack.modifiedVersion = r.u32(0x6C);
+		const int height = r.s16(0x1B8), width = r.s16(0x1BA);
+		if (width > 0 && height > 0 && width <= kMaxBitmapSide && height <= kMaxBitmapSide) {
+			stack.width = width;
+			stack.height = height;
+		}
+		for (int p = 0; p < 40; p++) {
+			for (int row = 0; row < 8; row++) {
+				stack.patterns[size_t(p)][size_t(row)] = r.u8(0x2C0 + size_t(p) * 8 + size_t(row));
+			}
+		}
+		stack.script = r.cString(0x600);
+		const int bgCount = int(r.u32(0x24)), cardCount = int(r.u32(0x2C));
+		const int listId = r.s32(0x34);
+
+		scanBlocks(stakSize);
+		if (stack.isV2()) {
+			parseFonts(r.s32(0x1B0));
+			parseStyles(r.s32(0x1B4));
+		}
+		parseBackgrounds();
+		if (stack.backgrounds.empty()) {
+			error = "The stack has no backgrounds; it is damaged.";
+			return false;
+		}
+		if (int(stack.backgrounds.size()) != bgCount) {
+			warn("The stack says it has " + std::to_string(bgCount) + " backgrounds but "
+				+ std::to_string(stack.backgrounds.size()) + " were found.");
+		}
+		for (const auto &[id, marked] : cardOrder(listId)) {
+			Card card;
+			if (!parseCard(id, card)) {
+				continue;
+			}
+			card.marked = marked;
+			if (!stack.background(card.backgroundId)) {
+				warn("Card ID " + std::to_string(id) + " belongs to a missing background; it was skipped.");
+				continue;
+			}
+			stack.cards.push_back(std::move(card));
+		}
+		if (stack.cards.empty()) {
+			error = "No readable cards were found in the stack.";
+			return false;
+		}
+		if (int(stack.cards.size()) != cardCount) {
+			warn("The stack says it has " + std::to_string(cardCount) + " cards but "
+				+ std::to_string(stack.cards.size()) + " could be read.");
+		}
+		return true;
+	}
+};
+
+void blitLayer(const std::vector<uint8_t> &rows, int rowBytes, const Rect &rect32, const Rect &real,
+		std::vector<uint8_t> &plane, int width, int height) {
+	const int top = std::max({ real.top, 0, rect32.top });
+	const int bottom = std::min({ real.bottom, height, rect32.bottom });
+	const int left = std::max({ real.left, 0, rect32.left });
+	const int right = std::min({ real.right, width, rect32.right });
+	for (int y = top; y < bottom; y++) {
+		const size_t row = size_t(y - rect32.top) * size_t(rowBytes);
+		for (int x = left; x < right; x++) {
+			const int bx = x - rect32.left;
+			if ((rows[row + size_t(bx / 8)] >> (7 - bx % 8)) & 1) {
+				plane[size_t(y) * size_t(width) + size_t(x)] = 1;
+			}
+		}
+	}
+}
+
+void fillRect(const Rect &rect, std::vector<uint8_t> &plane, int width, int height) {
+	for (int y = std::max(rect.top, 0); y < std::min(rect.bottom, height); y++) {
+		for (int x = std::max(rect.left, 0); x < std::min(rect.right, width); x++) {
+			plane[size_t(y) * size_t(width) + size_t(x)] = 1;
+		}
+	}
+}
+
+Rect align32(Rect r) {
+	auto floorDiv = [](int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); };
+	r.left = floorDiv(r.left, 32) * 32;
+	r.right = floorDiv(r.right + 31, 32) * 32;
+	return r;
+}
+
+} // namespace
+
+const char *partStyleName(PartStyle style, bool button) {
+	switch (style) {
+	case PartStyle::Transparent: return "transparent";
+	case PartStyle::Opaque: return "opaque";
+	case PartStyle::Rectangle: return "rectangle";
+	case PartStyle::RoundRect: return "roundRect";
+	case PartStyle::Shadow: return "shadow";
+	case PartStyle::CheckBox: return "checkBox";
+	case PartStyle::Radio: return "radioButton";
+	case PartStyle::Scrolling: return button ? "transparent" : "scrolling";
+	case PartStyle::Standard: return "standard";
+	case PartStyle::Default: return "default";
+	case PartStyle::Oval: return "oval";
+	case PartStyle::Popup: return "popup";
+	}
+	return "transparent";
+}
+
+const Part *Layer::part(int partId) const {
+	for (const Part &p : parts) {
+		if (p.id == partId) {
+			return &p;
+		}
+	}
+	return nullptr;
+}
+
+const PartContent *Layer::content(bool cardPart, int partId) const {
+	for (const PartContent &c : contents) {
+		if (c.cardPart == cardPart && c.partId == partId) {
+			return &c;
+		}
+	}
+	return nullptr;
+}
+
+PartContent *Layer::content(bool cardPart, int partId) {
+	return const_cast<PartContent *>(static_cast<const Layer *>(this)->content(cardPart, partId));
+}
+
+const Background *Stack::background(int id) const {
+	for (const Background &bg : backgrounds) {
+		if (bg.id == id) {
+			return &bg;
+		}
+	}
+	return nullptr;
+}
+
+Background *Stack::background(int id) {
+	return const_cast<Background *>(static_cast<const Stack *>(this)->background(id));
+}
+
+int Stack::cardIndexById(int id) const {
+	for (size_t i = 0; i < cards.size(); i++) {
+		if (cards[i].id == id) {
+			return int(i);
+		}
+	}
+	return -1;
+}
+
+bool Stack::bitmap(int bitmapId, MaskedBitmap &out, std::string &error) const {
+	auto it = blocks.find({ fourCC("BMAP"), bitmapId });
+	if (it == blocks.end() || !data) {
+		error = "Picture ID " + std::to_string(bitmapId) + " is missing.";
+		return false;
+	}
+	const Reader block = Reader(*data).sub(it->second.offset, it->second.size);
+	return decodeBitmapBlock(block, isV2(), out, error);
+}
+
+const PartContent *partText(const Stack &stack, const Card &card, const Part &part, bool backgroundPart) {
+	if (!backgroundPart) {
+		return card.content(true, part.id);
+	}
+	if (part.isButton || part.sharedText) {
+		const Background *bg = stack.background(card.backgroundId);
+		return bg ? bg->content(false, part.id) : nullptr;
+	}
+	return card.content(false, part.id);
+}
+
+void setPartText(Stack &stack, Card &card, const Part &part, bool backgroundPart, const std::string &text) {
+	Layer *layer = &card;
+	if (backgroundPart && (part.isButton || part.sharedText)) {
+		layer = stack.background(card.backgroundId);
+		if (!layer) {
+			return;
+		}
+	}
+	PartContent *content = layer->content(!backgroundPart, part.id);
+	if (!content) {
+		layer->contents.push_back(PartContent{ !backgroundPart, part.id, {}, {} });
+		content = &layer->contents.back();
+	}
+	content->text = text;
+	content->runs.clear(); /* put into a field takes the field's own style */
+}
+
+bool partHilite(const Card &card, const Part &part, bool backgroundPart) {
+	if (backgroundPart && part.isButton && !part.sharedHilite) {
+		const PartContent *c = card.content(false, part.id);
+		return c && c->text == "1";
+	}
+	return part.hilite;
+}
+
+void setPartHilite(Card &card, Part &part, bool backgroundPart, bool hilite) {
+	if (backgroundPart && part.isButton && !part.sharedHilite) {
+		PartContent *c = card.content(false, part.id);
+		if (!c) {
+			card.contents.push_back(PartContent{ false, part.id, {}, {} });
+			c = &card.contents.back();
+		}
+		c->text = hilite ? "1" : "";
+		return;
+	}
+	part.hilite = hilite;
+}
+
+bool looksLikeStack(const Bytes &dataFork) {
+	const Reader r(dataFork);
+	const uint32_t version = r.u32(0x10);
+	return r.size() >= 0x600 && r.u32(4) == fourCC("STAK") && r.s32(8) == -1
+		&& version >= 1 && version <= 10;
+}
+
+std::string versionString(uint32_t v) {
+	if (v == 0) {
+		return {};
+	}
+	const int major = (v >> 24) & 0xFF, minor = (v >> 20) & 0xF, bugfix = (v >> 16) & 0xF;
+	const int stage = (v >> 8) & 0xFF, release = v & 0xFF;
+	std::string s = std::to_string(major) + "." + std::to_string(minor);
+	if (bugfix) {
+		s += "." + std::to_string(bugfix);
+	}
+	const char *tag = stage == 0x20 ? "d" : stage == 0x40 ? "a" : stage == 0x60 ? "b" : nullptr;
+	if (tag) {
+		char hex[8];
+		snprintf(hex, sizeof hex, "%x", release);
+		s += tag;
+		s += hex;
+	}
+	return s;
+}
+
+std::unique_ptr<Stack> parseStack(std::shared_ptr<const Bytes> dataFork, std::string &error) {
+	if (!dataFork) {
+		error = "No data.";
+		return nullptr;
+	}
+	auto stack = std::make_unique<Stack>();
+	stack->data = dataFork;
+	Parser parser{ dataFork, Reader(*dataFork), *stack };
+	if (!parser.parse(error)) {
+		return nullptr;
+	}
+	return stack;
+}
+
+bool decodeWobaLayer(const Reader &data, int rowBytes, int rows, std::vector<uint8_t> &out) {
+	out.assign(size_t(rowBytes) * size_t(rows), 0);
+	uint8_t patterns[8] = { 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 };
+	int dh = 0, dv = 0;
+	size_t pos = 0;
+	int y = 0;
+	auto row = [&](int r) { return out.data() + size_t(r) * size_t(rowBytes); };
+	auto put = [&](int r, int x, uint8_t v) {
+		if (x >= 0 && x < rowBytes) {
+			row(r)[x] = v;
+		}
+	};
+	while (y < rows) {
+		int x = 0;
+		int repeat = 1;
+		bool wholeRow = false;
+		while (x < rowBytes && !wholeRow) {
+			if (!data.has(pos, 1)) {
+				return false; /* truncated */
+			}
+			const uint8_t op = data.u8(pos++);
+			if (op <= 0x7F) {
+				const int zeros = op & 0xF, count = op >> 4;
+				if (!data.has(pos, size_t(count))) {
+					return false;
+				}
+				for (int i = 0; i < count; i++) {
+					const uint8_t v = data.u8(pos++);
+					for (int r = 0; r < repeat; r++) {
+						put(y, x + r * (zeros + count) + zeros + i, v);
+					}
+				}
+				x += (zeros + count) * repeat;
+				repeat = 1;
+			} else if (op <= 0x86) {
+				wholeRow = true;
+				uint8_t fill = 0;
+				if (op == 0x83) {
+					fill = data.u8(pos++);
+					patterns[y % 8] = fill;
+				}
+				if (op == 0x80 && !data.has(pos, size_t(rowBytes))) {
+					return false;
+				}
+				const size_t rowData = pos;
+				if (op == 0x80) {
+					pos += size_t(rowBytes);
+				}
+				for (int r = 0; r < repeat && y < rows; r++, y++) {
+					uint8_t *dst = row(y);
+					switch (op) {
+					case 0x80: std::copy_n(data.data() + rowData, rowBytes, dst); break;
+					case 0x81: break;
+					case 0x82: std::fill_n(dst, rowBytes, 0xFF); break;
+					case 0x83: std::fill_n(dst, rowBytes, fill); break;
+					case 0x84: std::fill_n(dst, rowBytes, patterns[y % 8]); break;
+					case 0x85: if (y >= 1) std::copy_n(row(y - 1), rowBytes, dst); break;
+					case 0x86: if (y >= 2) std::copy_n(row(y - 2), rowBytes, dst); break;
+					}
+				}
+			} else if (op >= 0x88 && op <= 0x8F) {
+				static const int kDh[8] = { 16, 0, 0, 0, 1, 1, 2, 8 };
+				static const int kDv[8] = { 0, 0, 1, 2, 0, 1, 2, 0 };
+				dh = kDh[op - 0x88];
+				dv = kDv[op - 0x88];
+			} else if (op >= 0xA0 && op <= 0xBF) {
+				repeat = op & 0x1F;
+			} else if (op >= 0xC0 && op <= 0xDF) {
+				const int count = (op & 0x1F) * 8;
+				if (!data.has(pos, size_t(count))) {
+					return false;
+				}
+				for (int i = 0; i < count; i++) {
+					const uint8_t v = data.u8(pos++);
+					for (int r = 0; r < repeat; r++) {
+						put(y, x + i + r * count, v);
+					}
+				}
+				x += count * repeat;
+				repeat = 1;
+			} else if (op >= 0xE0) {
+				x += (op & 0x1F) * 16 * repeat;
+				repeat = 1;
+			} else {
+				return true; /* 0x87, 0x90-0x9F: the data is over */
+			}
+		}
+		if (wholeRow) {
+			continue;
+		}
+		uint8_t *dst = row(y);
+		if (dh != 0) {
+			/* Each bit is XORed with the (already transformed) bit dh to its left. */
+			const int bits = rowBytes * 8;
+			for (int b = dh; b < bits; b++) {
+				const int src = b - dh;
+				const int bit = (dst[src / 8] >> (7 - src % 8)) & 1;
+				dst[b / 8] ^= uint8_t(bit << (7 - b % 8));
+			}
+		}
+		if (dv != 0 && y >= dv) {
+			const uint8_t *prev = row(y - dv);
+			for (int i = 0; i < rowBytes; i++) {
+				dst[i] ^= prev[i];
+			}
+		}
+		y++;
+	}
+	return true;
+}
+
+bool decodeBitmapBlock(const Reader &block, bool v2, MaskedBitmap &out, std::string &error) {
+	const int s = v2 ? 0 : -4;
+	const Rect card = readRect(block, size_t(0x18 + s));
+	const Rect maskRect = readRect(block, size_t(0x20 + s));
+	const Rect imageRect = readRect(block, size_t(0x28 + s));
+	const uint32_t maskLength = block.u32(size_t(0x38 + s));
+	const uint32_t imageLength = block.u32(size_t(0x3C + s));
+	const size_t dataOffset = size_t(0x40 + s);
+	/* The rectangles are in card coordinates; the planes cover the card
+	 * from its top-left corner to the bottom-right of `card`. */
+	if (!block.ok() || card.right <= 0 || card.bottom <= 0 || card.right > kMaxBitmapSide
+			|| card.bottom > kMaxBitmapSide) {
+		error = "A card picture has a damaged header.";
+		return false;
+	}
+	out.width = card.right;
+	out.height = card.bottom;
+	out.image.assign(size_t(out.width) * size_t(out.height), 0);
+	out.mask.assign(out.image.size(), 0);
+	bool complete = true;
+	auto layer = [&](const Rect &rect, size_t offset, uint32_t length, std::vector<uint8_t> &plane) {
+		if (rect.isEmpty()) {
+			return;
+		}
+		if (length == 0) {
+			fillRect(rect, plane, out.width, out.height);
+			return;
+		}
+		const Rect r32 = align32(rect);
+		if (r32.width() > kMaxBitmapSide || r32.height() > kMaxBitmapSide) {
+			complete = false;
+			return;
+		}
+		std::vector<uint8_t> rows;
+		const int rowBytes = r32.width() / 8;
+		if (!decodeWobaLayer(block.sub(offset, length), rowBytes, r32.height(), rows)) {
+			complete = false;
+		}
+		blitLayer(rows, rowBytes, r32, rect, plane, out.width, out.height);
+	};
+	if (!block.has(dataOffset, size_t(maskLength) + imageLength)) {
+		error = "A card picture is truncated.";
+		complete = false;
+	}
+	layer(maskRect, dataOffset, maskLength, out.mask);
+	layer(imageRect, dataOffset + maskLength, imageLength, out.image);
+	if (!complete && error.empty()) {
+		error = "A card picture is damaged; part of it couldn't be decoded.";
+	}
+	return complete;
+}
+
+std::unique_ptr<Stack> openStackFile(const std::string &path, MacFile &info, std::string &error) {
+	if (!loadMacFile(path, info, error)) {
+		return nullptr;
+	}
+	if (!looksLikeStack(info.dataFork)) {
+		error = info.type == fourCC("STAK") && info.dataFork.empty()
+			? "The stack's data fork is missing; only its resource fork was copied."
+			: "This isn't a HyperCard stack.";
+		return nullptr;
+	}
+	auto data = std::make_shared<const Bytes>(std::move(info.dataFork));
+	info.dataFork.clear();
+	auto stack = parseStack(data, error);
+	if (!stack) {
+		return nullptr;
+	}
+	if (!info.resourceFork.empty()) {
+		std::string rsrcError;
+		if (!stack->resources.parse(info.resourceFork, rsrcError)) {
+			stack->warnings.push_back("Resource fork: " + rsrcError);
+		}
+	}
+	return stack;
+}
+
+} // namespace zaccard
