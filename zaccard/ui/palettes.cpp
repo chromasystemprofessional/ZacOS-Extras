@@ -16,6 +16,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -260,7 +261,22 @@ void ToolsPalette::mousePressEvent(QMouseEvent *e) {
 
 /* ---- Info dialogs ---- */
 
-bool editPartDialog(QWidget *parent, const QString &title, zaccard::Part &part, QString &text) {
+static void addScriptCheck(QDialogButtonBox *buttons, QDialog *dialog, QPlainTextEdit *script,
+		const std::function<std::string(const QString &)> &check) {
+	if (!check) return;
+	QPushButton *button = buttons->addButton("Check Script", QDialogButtonBox::ActionRole);
+	QObject::connect(button, &QPushButton::clicked, dialog, [dialog, script, check] {
+		const std::string error = check(script->toPlainText());
+		if (error.empty()) {
+			QMessageBox::information(dialog, "Script", "No errors.");
+		} else {
+			QMessageBox::warning(dialog, "Script", QString::fromStdString(error));
+		}
+	});
+}
+
+bool editPartDialog(QWidget *parent, const QString &title, zaccard::Part &part, QString &text,
+		const std::function<std::string(const QString &)> &checkScript) {
 	using namespace zaccard;
 	QDialog dialog(parent);
 	dialog.setWindowTitle(title);
@@ -356,6 +372,7 @@ bool editPartDialog(QWidget *parent, const QString &title, zaccard::Part &part, 
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
 	QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
 	QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+	addScriptCheck(buttons, &dialog, script, checkScript);
 	layout->addWidget(buttons);
 	if (dialog.exec() != QDialog::Accepted) {
 		return false;
@@ -458,7 +475,8 @@ bool editTextStyleDialog(QWidget *parent, const QString &title, zaccard::Part &p
 }
 
 bool editInfoDialog(QWidget *parent, const QString &title, const QString &facts,
-		QString &name, QString &script, bool showName) {
+		QString &name, QString &script, bool showName,
+		const std::function<std::string(const QString &)> &checkScript) {
 	QDialog dialog(parent);
 	dialog.setWindowTitle(title);
 	auto *layout = new QVBoxLayout(&dialog);
@@ -488,6 +506,7 @@ bool editInfoDialog(QWidget *parent, const QString &title, const QString &facts,
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
 	QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
 	QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+	addScriptCheck(buttons, &dialog, scriptEdit, checkScript);
 	layout->addWidget(buttons);
 	if (dialog.exec() != QDialog::Accepted) {
 		return false;

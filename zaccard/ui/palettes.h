@@ -7,6 +7,7 @@
 #include <QDialog>
 #include <QString>
 #include <QWidget>
+#include <functional>
 #include <map>
 #include <string>
 #include <utility>
@@ -57,12 +58,15 @@ public:
 /* Edit a button or field: name, style, rectangle, flags, script and (for a
  * field) its text. Changes are written to `part` and `text` only when the
  * dialog is accepted. */
-bool editPartDialog(QWidget *parent, const QString &title, zaccard::Part &part, QString &text);
+bool editPartDialog(QWidget *parent, const QString &title, zaccard::Part &part, QString &text,
+	const std::function<std::string(const QString &)> &check = {});
 
 /* Edit a card's, background's or stack's name and script; `facts` is a
- * read-only summary shown above them. */
+ * read-only summary shown above them. `check` returns a compile error, or
+ * empty, for the Check Script button. */
 bool editInfoDialog(QWidget *parent, const QString &title, const QString &facts,
-	QString &name, QString &script, bool showName = true);
+	QString &name, QString &script, bool showName = true,
+	const std::function<std::string(const QString &)> &check = {});
 
 /* Edit a part's text font, size, style bits and alignment. */
 bool editTextStyleDialog(QWidget *parent, const QString &title, zaccard::Part &part,

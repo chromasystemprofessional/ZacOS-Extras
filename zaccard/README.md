@@ -90,7 +90,8 @@ at a local copy (test `zaccard-render`).
   - Printing the current card or every card in the stack.
   - Undo and Redo keep the last twenty changes.
 - Card, Background and Stack Info show their facts with an editable name
-  (card/background) and script.
+  (card/background) and script. The Info boxes' **Check Script** button
+  compiles the script and reports syntax errors.
 - HyperTalk:
   - Expressions, chunks, `the` properties and functions.
   - `if`/`repeat`, globals, `pass`, `send`, `do`, user handlers and functions.
@@ -105,7 +106,8 @@ at a local copy (test `zaccard-render`).
   selections move and clear, but Cut/Copy/Paste act on parts and cards, not
   on selected pixels.
 - Home and Help are windows, not HyperCard stacks.
-- No script editor/debugger. The remaining HyperTalk commands are
+- No script debugger, tracing or variable watcher (scripts are edited and
+  checked in the Info boxes). The remaining HyperTalk commands are
   `open`, `close`, `create`, `delete`, `doMenu`, `edit`, `choose`, `click`,
   `drag`, `type`, `select`, `dial`, `play`, `flash`, `reset`, `palette`,
   `picture`, `convert`, `export`, `import`, `debug`, `help`, `start`, `stop`,

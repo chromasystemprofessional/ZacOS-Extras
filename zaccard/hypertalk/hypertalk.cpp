@@ -1933,6 +1933,10 @@ struct Engine::Impl {
 Engine::Engine(Host &host) : m_host(host) {}
 Engine::~Engine() = default;
 
+std::string Engine::check(const std::string &script) const {
+	return compile(script).error;
+}
+
 static Result failure(const ScriptError &err) {
 	Result r;
 	r.ok = false;

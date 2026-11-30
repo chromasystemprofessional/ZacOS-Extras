@@ -148,6 +148,8 @@ public:
 	/* A line typed into the Message Box: a command, or an expression whose
 	 * value goes back into the box. Runs in the context of the current card. */
 	Result runMessageBox(const std::string &line);
+	/* Compile a script without running it; empty when it parses. */
+	std::string check(const std::string &script) const;
 	/* Evaluate an expression with no handler around it (for tests). */
 	Result evaluate(const std::string &expression);
 

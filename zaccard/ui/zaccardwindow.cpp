@@ -1550,7 +1550,8 @@ void ZacCardWindow::showInfo(bool background, int partId) {
 	if (const PartContent *content = partText(*m_stack, card(), *p, background)) {
 		text = toQString(content->text);
 	}
-	if (!editPartDialog(this, toQString(p->name) + " Info", edited, text)) {
+	if (!editPartDialog(this, toQString(p->name) + " Info", edited, text,
+			[this](const QString &source) { return m_engine.check(source.toStdString()); })) {
 		return;
 	}
 	beginUndo("Part Info");
@@ -1572,7 +1573,8 @@ void ZacCardWindow::showCardInfo() {
 		.arg(QString(c.marked ? "Marked  " : "") + (c.dontSearch ? "Don't Search  " : "")
 			+ (c.cantDelete ? "Can't Delete" : ""));
 	QString name = toQString(c.name), script = toQString(c.script);
-	if (editInfoDialog(this, "Card Info", facts, name, script)) {
+	if (editInfoDialog(this, "Card Info", facts, name, script, true,
+			[this](const QString &source) { return m_engine.check(source.toStdString()); })) {
 		beginUndo("Card Info");
 		c.name = fromQString(name);
 		c.script = fromQString(script);
@@ -1590,7 +1592,8 @@ void ZacCardWindow::showBackgroundInfo() {
 		.arg(QString::fromStdString(number)).arg(m_stack->backgrounds.size()).arg(bg.id)
 		.arg(count(ObjectSpec::Type::Card, ObjectSpec::Layer::Background)).arg(fields).arg(buttons);
 	QString name = toQString(bg.name), script = toQString(bg.script);
-	if (editInfoDialog(this, "Background Info", facts, name, script)) {
+	if (editInfoDialog(this, "Background Info", facts, name, script, true,
+			[this](const QString &source) { return m_engine.check(source.toStdString()); })) {
 		beginUndo("Background Info");
 		bg.name = fromQString(name);
 		bg.script = fromQString(script);
@@ -1636,7 +1639,8 @@ void ZacCardWindow::showStackInfo() {
 	}
 	QString name;
 	QString script = toQString(s.script);
-	if (editInfoDialog(this, "Stack Info", facts, name, script, false)) {
+	if (editInfoDialog(this, "Stack Info", facts, name, script, false,
+			[this](const QString &source) { return m_engine.check(source.toStdString()); })) {
 		beginUndo("Stack Info");
 		s.script = fromQString(script);
 		touch();

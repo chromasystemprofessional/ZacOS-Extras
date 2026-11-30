@@ -247,6 +247,8 @@ static void testChunks() {
 static void testExpressions() {
 	MockHost host;
 	Engine e(host);
+	CHECK(e.check("on mouseUp\r  beep\rend mouseUp").empty());
+	CHECK(!e.check("on mouseUp\r  if x then\r    beep\rend mouseUp").empty());
 	CHECK_EQ(eval(e, "1 + 2 * 3"), "7");
 	CHECK_EQ(eval(e, "(1 + 2) * 3"), "9");
 	CHECK_EQ(eval(e, "7 / 2"), "3.5");
