@@ -410,6 +410,8 @@ void ZacCardWindow::buildMenus() {
 		a->setShortcut(QKeySequence(i == 0 ? "Ctrl+Tab" : QString()));
 	}
 	tools->addSeparator();
+	tools->addAction("Select", this, [] { setTool(Tool::Select); });
+	tools->addAction("Lasso", this, [] { setTool(Tool::Lasso); });
 	tools->addAction("Pencil", this, [] { setTool(Tool::Pencil); });
 	tools->addAction("Brush", this, [] { setTool(Tool::Brush); });
 	tools->addAction("Eraser", this, [] { setTool(Tool::Eraser); });
@@ -423,9 +425,6 @@ void ZacCardWindow::buildMenus() {
 	tools->addAction("Text", this, [] { setTool(Tool::Text); });
 	tools->addAction("Regular Polygon", this, [] { setTool(Tool::RegularPolygon); });
 	tools->addAction("Polygon", this, [] { setTool(Tool::Polygon); });
-	for (const char *paint : { "Select", "Lasso" }) {
-		disabled(tools, paint);
-	}
 
 	QMenu *objects = menuBar()->addMenu("Objects");
 	objects->addAction("Button Info…", this, [this] {

@@ -63,6 +63,12 @@ private:
 	void polygonPress(QPoint pos);
 	void finishPolygon();
 	void regularPolygon(QPoint pos);
+	void selectionPress(QPoint pos, zaccard::Tool tool);
+	void selectionMove(QPoint pos);
+	void selectionRelease(QPoint pos);
+	void clearSelection();
+	void clearSelectedPixels();
+	bool selectionContains(QPoint pos) const;
 	void updateHover(QPoint pos);
 
 	/* Field text, edited in place while the Browse tool is chosen. */
@@ -100,6 +106,18 @@ private:
 	std::vector<QPoint> m_polygon;
 	bool m_polygonActive = false;
 	bool m_polygonBackground = false;
+
+	bool m_hasSelection = false;
+	bool m_selecting = false;
+	bool m_movingSelection = false;
+	bool m_selBackground = false;
+	int m_selectionCard = -1;
+	zaccard::Tool m_selectionTool = zaccard::Tool::Select;
+	QPoint m_selStart, m_selCurrent, m_moveOrigin;
+	QRect m_selectionRect;
+	std::vector<QPoint> m_selectionOutline, m_lassoPoints;
+	std::vector<uint8_t> m_selectionMask;
+	zaccard::MaskedBitmap m_moveBase, m_moveFloat;
 
 	/* mouseEnter/mouseWithin and idle messages. */
 	QTimer m_hover, m_idleTimer;

@@ -101,6 +101,27 @@ void CardView::paintEvent(QPaintEvent *) {
 		p.setPen(QPen(Qt::black, 1, Qt::DotLine));
 		for (size_t i = 1; i < m_polygon.size(); i++) p.drawLine(m_polygon[i - 1], m_polygon[i]);
 	}
+	if (m_hasSelection || m_selecting) {
+		p.setBrush(Qt::NoBrush);
+		const auto outline = [&] {
+			std::vector<QPoint> points;
+			if (m_selecting && m_selectionTool == Tool::Select) {
+				const QRect r = QRect(m_selStart, m_selCurrent).normalized();
+				points = { r.topLeft(), r.topRight(), r.bottomRight(), r.bottomLeft() };
+			} else if (m_selecting) {
+				points = m_lassoPoints;
+			} else {
+				points = m_selectionOutline;
+			}
+			return points;
+		}();
+		if (outline.size() >= 2) {
+			p.setPen(QPen(Qt::white, 1, Qt::DotLine));
+			for (size_t i = 1; i < outline.size(); i++) p.drawLine(outline[i - 1], outline[i]);
+			p.setPen(QPen(Qt::black, 1, Qt::DashLine));
+			for (size_t i = 1; i < outline.size(); i++) p.drawLine(outline[i - 1], outline[i]);
+		}
+	}
 }
 
 const Part *CardView::partAt(QPoint p, bool &background) const {
@@ -423,6 +444,7 @@ void CardView::bucket(int x, int y, bool erase) {
 
 bool CardView::paintPress(QPoint pos, Tool tool) {
 	if (!paintTool(tool)) return false;
+	if (m_hasSelection) clearSelection();
 	m_window->beginUndo("Paint");
 	RenderState &state = m_window->renderState();
 	m_paintTool = tool;
@@ -480,6 +502,7 @@ void CardView::paintRelease() {
 }
 
 bool CardView::partPress(QPoint pos, Tool tool) {
+	if (m_hasSelection) clearSelection();
 	RenderState &state = m_window->renderState();
 	Layer &layer = editLayer();
 	const bool button = tool == Tool::Button;
@@ -609,6 +632,10 @@ void CardView::mousePressEvent(QMouseEvent *e) {
 	}
 	if (tool == Tool::RegularPolygon) {
 		regularPolygon(pos);
+		return;
+	}
+	if (tool == Tool::Select || tool == Tool::Lasso) {
+		selectionPress(pos, tool);
 		return;
 	}
 	if (paintTool(tool)) {
@@ -835,6 +862,189 @@ bool CardView::eventFilter(QObject *object, QEvent *event) {
 	return QWidget::eventFilter(object, event);
 }
 
+bool CardView::selectionContains(QPoint pos) const {
+	if (!m_hasSelection || m_selectionCard != m_window->card().id ||
+			m_selBackground != m_window->renderState().editBackground) {
+		return false;
+	}
+	const int width = m_window->stack().width, height = m_window->stack().height;
+	if (pos.x() < 0 || pos.y() < 0 || pos.x() >= width || pos.y() >= height) return false;
+	const size_t at = size_t(pos.y()) * size_t(width) + size_t(pos.x());
+	return at < m_selectionMask.size() && m_selectionMask[at];
+}
+
+void CardView::clearSelection() {
+	m_hasSelection = false;
+	m_selecting = false;
+	m_movingSelection = false;
+	m_selectionCard = -1;
+	m_selectionMask.clear();
+	m_selectionOutline.clear();
+	m_lassoPoints.clear();
+	refresh();
+}
+
+void CardView::clearSelectedPixels() {
+if (!m_hasSelection || m_selectionCard != m_window->card().id) return;
+	MaskedBitmap *bitmap = paintBitmap();
+	if (!bitmap) return;
+	m_window->beginUndo("Clear Selection");
+	for (int y = 0; y < bitmap->height; y++) {
+		for (int x = 0; x < bitmap->width; x++) {
+			const size_t at = size_t(y) * size_t(bitmap->width) + size_t(x);
+			if (at >= m_selectionMask.size() || !m_selectionMask[at]) continue;
+			bitmap->image[at] = 0;
+			bitmap->mask[at] = m_selBackground ? 1 : 0;
+		}
+	}
+	m_window->renderer().invalidatePicture(editLayer().bitmapId);
+	m_window->touch();
+	refresh();
+}
+
+void CardView::selectionPress(QPoint pos, Tool tool) {
+	RenderState &state = m_window->renderState();
+	if (m_hasSelection && selectionContains(pos)) {
+		MaskedBitmap *bitmap = paintBitmap();
+		if (!bitmap) return;
+		m_window->beginUndo("Move Selection");
+		m_moveBase = *bitmap;
+		m_moveFloat = *bitmap;
+		for (int y = 0; y < m_moveBase.height; y++) {
+			for (int x = 0; x < m_moveBase.width; x++) {
+				const size_t at = size_t(y) * size_t(m_moveBase.width) + size_t(x);
+				if (at >= m_selectionMask.size() || !m_selectionMask[at]) continue;
+				m_moveBase.image[at] = 0;
+				m_moveBase.mask[at] = m_selBackground ? 1 : 0;
+			}
+		}
+		m_movingSelection = true;
+		m_moveOrigin = m_selCurrent = pos;
+		return;
+	}
+	if (m_hasSelection) {
+		clearSelection();
+	}
+	m_selectionTool = tool;
+	m_selBackground = state.editBackground;
+	m_selectionCard = m_window->card().id;
+	m_selecting = true;
+	m_selStart = m_selCurrent = pos;
+	m_lassoPoints = { pos };
+	m_selectionOutline.clear();
+	refresh();
+}
+
+void CardView::selectionMove(QPoint pos) {
+	if (m_selecting) {
+		m_selCurrent = pos;
+		if (m_selectionTool == Tool::Lasso &&
+				(m_lassoPoints.empty() || (m_lassoPoints.back() - pos).manhattanLength() > 3)) {
+			m_lassoPoints.push_back(pos);
+		}
+		refresh();
+		return;
+	}
+	if (!m_movingSelection) return;
+	MaskedBitmap *bitmap = paintBitmap();
+	if (!bitmap) return;
+	*bitmap = m_moveBase;
+	const int dx = pos.x() - m_moveOrigin.x(), dy = pos.y() - m_moveOrigin.y();
+	for (int y = 0; y < m_moveFloat.height; y++) {
+		for (int x = 0; x < m_moveFloat.width; x++) {
+			const size_t from = size_t(y) * size_t(m_moveFloat.width) + size_t(x);
+			if (from >= m_selectionMask.size() || !m_selectionMask[from]) continue;
+			const int nx = x + dx, ny = y + dy;
+			if (nx < 0 || ny < 0 || nx >= bitmap->width || ny >= bitmap->height) continue;
+			const size_t to = size_t(ny) * size_t(bitmap->width) + size_t(nx);
+			bitmap->image[to] = m_moveFloat.image[from];
+			bitmap->mask[to] = m_moveFloat.mask[from];
+		}
+	}
+	const int stepX = pos.x() - m_selCurrent.x(), stepY = pos.y() - m_selCurrent.y();
+	m_selectionRect.translate(stepX, stepY);
+	for (QPoint &point : m_selectionOutline) {
+		point += QPoint(stepX, stepY);
+	}
+	m_selCurrent = pos;
+	m_window->renderer().invalidatePicture(editLayer().bitmapId);
+	refresh();
+}
+
+void CardView::selectionRelease(QPoint pos) {
+	if (m_selecting) {
+		Stack &stack = m_window->stack();
+		m_selectionMask.assign(size_t(stack.width) * size_t(stack.height), 0);
+		QRect bounds;
+		if (m_selectionTool == Tool::Select) {
+			bounds = QRect(m_selStart, pos).normalized().intersected(
+				QRect(0, 0, stack.width, stack.height));
+			for (int y = bounds.top(); y <= bounds.bottom(); y++) {
+				for (int x = bounds.left(); x <= bounds.right(); x++) {
+					m_selectionMask[size_t(y) * size_t(stack.width) + size_t(x)] = 1;
+				}
+			}
+			m_selectionOutline = { bounds.topLeft(), bounds.topRight(), bounds.bottomRight(),
+				bounds.bottomLeft() };
+		} else {
+			if (m_lassoPoints.size() >= 3) {
+				m_lassoPoints.push_back(pos);
+				int left = stack.width, top = stack.height, right = 0, bottom = 0;
+				for (const QPoint &point : m_lassoPoints) {
+					left = std::min(left, point.x());
+					right = std::max(right, point.x());
+					top = std::min(top, point.y());
+					bottom = std::max(bottom, point.y());
+				}
+				bounds = QRect(left, top, right - left + 1, bottom - top + 1).intersected(
+					QRect(0, 0, stack.width, stack.height));
+				for (int y = bounds.top(); y <= bounds.bottom(); y++) {
+					for (int x = bounds.left(); x <= bounds.right(); x++) {
+						bool inside = false;
+						for (size_t i = 0, j = m_lassoPoints.size() - 1;
+								i < m_lassoPoints.size(); j = i++) {
+							const QPoint &a = m_lassoPoints[i], &b = m_lassoPoints[j];
+							if ((a.y() > y) != (b.y() > y) &&
+									x < (b.x() - a.x()) * (y - a.y()) /
+										std::max(b.y() - a.y(), 1) + a.x()) {
+								inside = !inside;
+							}
+						}
+						if (inside) {
+							m_selectionMask[size_t(y) * size_t(stack.width) + size_t(x)] = 1;
+						}
+					}
+				}
+				m_selectionOutline = m_lassoPoints;
+			}
+		}
+		m_selectionRect = bounds;
+		m_hasSelection = !bounds.isEmpty();
+		m_selecting = false;
+		refresh();
+		return;
+	}
+	if (!m_movingSelection) return;
+	m_movingSelection = false;
+	const int dx = pos.x() - m_moveOrigin.x(), dy = pos.y() - m_moveOrigin.y();
+	if (dx != 0 || dy != 0) {
+		Stack &stack = m_window->stack();
+		std::vector<uint8_t> moved(size_t(stack.width) * size_t(stack.height), 0);
+		for (int y = 0; y < stack.height; y++) {
+			for (int x = 0; x < stack.width; x++) {
+				const size_t from = size_t(y) * size_t(stack.width) + size_t(x);
+				if (from >= m_selectionMask.size() || !m_selectionMask[from]) continue;
+				const int nx = x + dx, ny = y + dy;
+				if (nx < 0 || ny < 0 || nx >= stack.width || ny >= stack.height) continue;
+				moved[size_t(ny) * size_t(stack.width) + size_t(nx)] = 1;
+			}
+		}
+		m_selectionMask = std::move(moved);
+	}
+	m_window->touch();
+	refresh();
+}
+
 void CardView::updateHover(QPoint pos) {
 	bool background = false;
 	const Part *part = partAt(pos, background);
@@ -857,6 +1067,10 @@ void CardView::leaveEvent(QEvent *) {
 void CardView::mouseMoveEvent(QMouseEvent *e) {
 	const QPoint pos = e->position().toPoint();
 	m_activity.restart();
+	if (m_selecting || m_movingSelection) {
+		selectionMove(pos);
+		return;
+	}
 	if (m_painting) {
 		paintMove(pos);
 		return;
@@ -882,6 +1096,10 @@ void CardView::mouseMoveEvent(QMouseEvent *e) {
 void CardView::mouseReleaseEvent(QMouseEvent *e) {
 	if (e->button() != Qt::LeftButton) return;
 	const QPoint pos = e->position().toPoint();
+	if (m_selecting || m_movingSelection) {
+		selectionRelease(pos);
+		return;
+	}
 	if (m_painting) {
 		paintRelease();
 		return;
@@ -962,6 +1180,15 @@ void CardView::wheelEvent(QWheelEvent *e) {
 
 void CardView::keyPressEvent(QKeyEvent *e) {
 	m_activity.restart();
+	if (e->key() == Qt::Key_Escape && m_hasSelection) {
+		clearSelection();
+		return;
+	}
+	if ((e->key() == Qt::Key_Delete || e->key() == Qt::Key_Backspace) && m_hasSelection &&
+			(ZacCardWindow::tool() == Tool::Select || ZacCardWindow::tool() == Tool::Lasso)) {
+		clearSelectedPixels();
+		return;
+	}
 	if (m_polygonActive) {
 		if (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) {
 			finishPolygon();

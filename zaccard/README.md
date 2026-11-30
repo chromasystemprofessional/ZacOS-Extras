@@ -75,7 +75,9 @@ at a local copy (test `zaccard-render`).
     original MacBinary or AppleSingle container and resource fork.
   - Painting with Pencil, Brush, Eraser, Line, Spray, Rectangle, Round
     Rectangle, Oval, Curve, Bucket, Text, Regular Polygon and Polygon, on
-    the card or (Edit > Background) the background.
+    the card or (Edit > Background) the background. Select and Lasso make a
+    pixel selection; drag it to move it, Delete to clear it, Escape to drop
+    it (pixel selections don't use the clipboard yet).
   - Button and Field tools: drag out a new part, move it, double-click for
     an editable Info box (name, style, rectangle, flags, script, field
     text), Delete to remove it, and Cut/Copy/Paste/Clear.
@@ -99,9 +101,9 @@ at a local copy (test `zaccard-render`).
 
 ## Known gaps
 
-- The Select and Lasso paint tools are still shown disabled: there is no
-  floating pixel selection yet. Painting has one-pixel lines and no
-  patterns or custom brushes.
+- Painting has one-pixel lines and no patterns or custom brushes. Pixel
+  selections move and clear, but Cut/Copy/Paste act on parts and cards, not
+  on selected pixels.
 - Home and Help are windows, not HyperCard stacks.
 - No script editor/debugger. The remaining HyperTalk commands are
   `open`, `close`, `create`, `delete`, `doMenu`, `edit`, `choose`, `click`,

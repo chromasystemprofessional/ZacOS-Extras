@@ -183,6 +183,13 @@ int main(int argc, char **argv) {
 		blank->deleteCard();
 		CHECK(int(blank->stack().cards.size()) == cardsBefore);
 
+		/* Select the painted pixels and delete them. */
+		blank->renderState().editBackground = false;
+		ZacCardWindow::setTool(Tool::Select);
+		drag(view2, QPoint(15, 15), QPoint(40, 40));
+		key(view2, Qt::Key_Delete);
+		CHECK(blank->stack().bitmaps[cardBitmap].image[20 * 320 + 20] == 0);
+
 		blank->renderState().editBackground = false;
 		ZacCardWindow::setTool(Tool::Browse);
 
