@@ -328,10 +328,25 @@ void ZacCardWindow::buildMenus() {
 	m_redoAction = edit->addAction("Redo", QKeySequence("Ctrl+Shift+Z"), this, [this] { redo(); });
 	m_redoAction->setEnabled(false);
 	edit->addSeparator();
-	edit->addAction("Cut", QKeySequence("Ctrl+X"), this, [this] { copyPart(true); });
-	edit->addAction("Copy", QKeySequence("Ctrl+C"), this, [this] { copyPart(false); });
-	edit->addAction("Paste", QKeySequence("Ctrl+V"), this, [this] { pastePart(); });
-	edit->addAction("Clear", QKeySequence("Delete"), this, [this] { clearPart(); });
+	auto pixelTool = [this] {
+		return s_tool == Tool::Select || s_tool == Tool::Lasso;
+	};
+	edit->addAction("Cut", QKeySequence("Ctrl+X"), this, [this, pixelTool] {
+		if (pixelTool() && m_view->hasPixelSelection()) m_view->copySelection(true);
+		else copyPart(true);
+	});
+	edit->addAction("Copy", QKeySequence("Ctrl+C"), this, [this, pixelTool] {
+		if (pixelTool() && m_view->hasPixelSelection()) m_view->copySelection(false);
+		else copyPart(false);
+	});
+	edit->addAction("Paste", QKeySequence("Ctrl+V"), this, [this, pixelTool] {
+		if (pixelTool() && m_view->hasPixelClipboard()) m_view->pasteSelection();
+		else pastePart();
+	});
+	edit->addAction("Clear", QKeySequence("Delete"), this, [this, pixelTool] {
+		if (pixelTool() && m_view->hasPixelSelection()) m_view->clearPixelSelection();
+		else clearPart();
+	});
 	edit->addSeparator();
 	edit->addAction("New Card", QKeySequence("Ctrl+N"), this, [this] { newCard(); });
 	edit->addAction("Delete Card", this, [this] { deleteCard(); });
@@ -1383,6 +1398,21 @@ void ZacCardWindow::showHome() {
 	QObject::connect(helpButton, &QPushButton::clicked, &dialog, [this] { showHelp(); });
 	QObject::connect(closeButton, &QPushButton::clicked, &dialog, &QDialog::accept);
 	dialog.exec();
+}
+
+void ZacCardWindow::closeStack() {
+	close();
+}
+
+bool ZacCardWindow::openStack(const std::string &name) {
+	QString path = QString::fromStdString(name);
+	if (!QFileInfo(path).isFile()) {
+		path = QFileInfo(m_path).absolutePath() + "/" + path;
+	}
+	if (!QFileInfo(path).isFile()) {
+		return false;
+	}
+	return open(path) != nullptr;
 }
 
 void ZacCardWindow::showHelp() {

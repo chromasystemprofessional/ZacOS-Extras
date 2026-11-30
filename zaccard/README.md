@@ -76,8 +76,8 @@ at a local copy (test `zaccard-render`).
   - Painting with Pencil, Brush, Eraser, Line, Spray, Rectangle, Round
     Rectangle, Oval, Curve, Bucket, Text, Regular Polygon and Polygon, on
     the card or (Edit > Background) the background. Select and Lasso make a
-    pixel selection; drag it to move it, Delete to clear it, Escape to drop
-    it (pixel selections don't use the clipboard yet).
+    pixel selection; drag it to move it, Cut/Copy/Paste it, Delete to clear
+    it, or Escape to drop it.
   - Button and Field tools: drag out a new part, move it, double-click for
     an editable Info box (name, style, rectangle, flags, script, field
     text), Delete to remove it, and Cut/Copy/Paste/Clear.
@@ -97,22 +97,23 @@ at a local copy (test `zaccard-render`).
   - `if`/`repeat`, globals, `pass`, `send`, `do`, user handlers and functions.
   - `go`, `answer`, `ask`, `put`, `get`, `add`/`subtract`/`multiply`/`divide`,
     `show`/`hide`, `set` (common part properties), `wait`, `beep`,
-    `push`/`pop`, `find`, `sort`, `save`, `mark`/`unmark`.
-  - `go home` and `go help` open the Home and Help windows.
+    `push`/`pop`, `find`, `sort`, `save`, `mark`/`unmark`, `help`, `reset`,
+    `close`.
+  - `go home` and `go help` open the Home and Help windows; `go stack
+    "file"` opens another stack file in its own window.
 
 ## Known gaps
 
-- Painting has one-pixel lines and no patterns or custom brushes. Pixel
-  selections move and clear, but Cut/Copy/Paste act on parts and cards, not
-  on selected pixels.
+- Painting has one-pixel lines and no patterns or custom brushes.
 - Home and Help are windows, not HyperCard stacks.
 - No script debugger, tracing or variable watcher (scripts are edited and
   checked in the Info boxes). The remaining HyperTalk commands are
-  `open`, `close`, `create`, `delete`, `doMenu`, `edit`, `choose`, `click`,
-  `drag`, `type`, `select`, `dial`, `play`, `flash`, `reset`, `palette`,
-  `picture`, `convert`, `export`, `import`, `debug`, `help`, `start`, `stop`,
-  `read` and `write`; some of those are deliberately not file or network
-  access. References to other stacks are not implemented.
+  `open`, `create`, `delete`, `doMenu`, `edit`, `choose`, `click`, `drag`,
+  `type`, `select`, `dial`, `play`, `flash`, `palette`, `picture`, `convert`,
+  `export`, `import`, `debug`, `start`, `stop`, `read` and `write`; some of
+  those are deliberately not file or network access. `go stack "file"` opens
+  a stack by file name; HyperCard's separate stack-name property is not
+  implemented.
 - Sounds (`snd `), PICT resources and color are not drawn; the target is
   HyperCard 2.x's black-and-white stacks.
 - Saved pictures are written uncompressed, so an edited stack can be larger

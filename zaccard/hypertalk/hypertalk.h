@@ -125,6 +125,9 @@ public:
 	/* `go home` and `go help`. */
 	virtual void showHome() {}
 	virtual void showHelp() {}
+	virtual void closeStack() {}
+	/* `go stack "name"` to another stack file. */
+	virtual bool openStack(const std::string &name) { (void)name; return false; }
 };
 
 struct Result {

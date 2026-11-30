@@ -44,7 +44,9 @@ struct MockHost : Host {
 	std::string foundText, foundField;
 	std::string sortField;
 	bool sortAscending = true;
-	int saves = 0, homes = 0, helps = 0;
+	int saves = 0, homes = 0, helps = 0, closes = 0;
+	std::string openedStack;
+	bool openStackResult = false;
 	bool marked = false;
 	Engine *engine = nullptr;
 	std::vector<std::string> log;
@@ -90,6 +92,8 @@ struct MockHost : Host {
 	void markCard(bool value) override { marked = value; }
 	void showHome() override { homes++; }
 	void showHelp() override { helps++; }
+	void closeStack() override { closes++; }
+	bool openStack(const std::string &name) override { openedStack = name; return openStackResult; }
 	bool resolve(const ObjectSpec &s, ObjectRef &out) override {
 		if (s.type == ObjectSpec::Type::Stack) { out = stack(); return true; }
 		if (s.type == ObjectSpec::Type::Field) {
@@ -419,9 +423,17 @@ static void testHandlers() {
 	r = e.send(host.button(), "mouseUp");
 	CHECK(r.ok && host.sortField == "Notes" && !host.sortAscending);
 
-	host.buttonScript = "on mouseUp\r  save\r  mark card\r  go home\r  go help\rend mouseUp";
+	host.buttonScript = "on mouseUp\r  save\r  mark card\r  go home\r  go help\r  help\r  reset\r  close\rend mouseUp";
 	r = e.send(host.button(), "mouseUp");
-	CHECK(r.ok && host.saves == 1 && host.marked && host.homes == 1 && host.helps == 1);
+	CHECK(r.ok && host.saves == 1 && host.marked && host.homes == 1 && host.helps == 2 && host.closes == 1);
+
+	host.buttonScript = "on mouseUp\r  go stack \"Other\"\rend mouseUp";
+	host.openStackResult = true;
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.openedStack == "Other");
+	host.openStackResult = false;
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.openedStack == "Other");
 
 	host.buttonScript = "on mouseUp\r  print\rend mouseUp";
 	r = e.send(host.button(), "mouseUp");

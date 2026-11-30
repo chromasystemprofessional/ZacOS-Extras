@@ -580,9 +580,9 @@ bool chunkTypeWord(const std::string &w, ChunkType &type, bool plural) {
 /* Commands HyperCard had that ZacCard doesn't do yet: an honest error,
  * not "Can't understand". */
 const std::set<std::string> kUnsupportedCommands = {
-	"print", "open", "close", "create", "delete", "domenu", "edit", "choose",
-	"click", "drag", "type", "select", "dial", "play", "flash", "reset",
-	"palette", "picture", "convert", "export", "import", "debug", "help", "start",
+	"print", "open", "create", "delete", "domenu", "edit", "choose",
+	"click", "drag", "type", "select", "dial", "play", "flash",
+	"palette", "picture", "convert", "export", "import", "debug", "start",
 	"stop", "enterinfield", "returninfield", "tabkey", "arrowkey", "enterkey", "returnkey",
 	"functionkey", "commandkeydown", "controlkey", "read", "write", "request", "reply",
 };
@@ -591,6 +591,7 @@ const std::set<std::string> kBuiltinCommands = {
 	"put", "get", "go", "answer", "ask", "beep", "add", "subtract", "multiply", "divide",
 	"visual", "wait", "show", "hide", "set", "send", "push", "pop", "lock", "unlock", "do",
 	"global", "exit", "pass", "return", "next", "save", "mark", "unmark",
+	"help", "reset", "close",
 };
 
 const std::set<std::string> kOneArgFunctions = {
@@ -1660,6 +1661,20 @@ struct Engine::Impl {
 			host.markCard(marked);
 			return Flow::Normal;
 		}
+		if (name == "help") {
+			endOfCommand(c, name);
+			host.showHelp();
+			return Flow::Normal;
+		}
+		if (name == "reset") {
+			c.pos = c.t.size(); /* menus have nothing to reset */
+			return Flow::Normal;
+		}
+		if (name == "close") {
+			c.pos = c.t.size();
+			host.closeStack();
+			return Flow::Normal;
+		}
 		if (name == "add" || name == "subtract") {
 			const double amount = number(expression(c, f));
 			c.expect(name == "add" ? "to" : "from", "Can't understand arguments of command " + name + ".");
@@ -1824,7 +1839,7 @@ struct Engine::Impl {
 				: w == "any" ? ObjectSpec::By::Any : ObjectSpec::By::Middle;
 			found = host.resolve(spec, card);
 		} else if (c.is("stack") || (c.is("this") && c.is("stack", 1))) {
-			c.accept("this");
+			const bool thisStack = c.accept("this");
 			c.pos++;
 			if (!c.atEnd()) {
 				const std::string name = expression(c, f);
@@ -1834,11 +1849,15 @@ struct Engine::Impl {
 				spec.type = ObjectSpec::Type::Stack;
 				host.resolve(spec, stack);
 				host.property(stack, "short name", current);
-				if (!equalNoCase(name, current)) {
+				if (!equalNoCase(name, current) && !host.openStack(name)) {
 					endOfCommand(c, "go");
 					e.m_result = "No such stack.";
 					return;
 				}
+			} else if (!thisStack) {
+				endOfCommand(c, "go");
+				e.m_result = "No such stack.";
+				return;
 			}
 			endOfCommand(c, "go");
 			e.m_result = "";

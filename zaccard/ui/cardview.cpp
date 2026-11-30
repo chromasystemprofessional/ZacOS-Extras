@@ -884,6 +884,87 @@ void CardView::clearSelection() {
 	refresh();
 }
 
+bool CardView::copySelection(bool cut) {
+	if (!m_hasSelection || m_selectionCard != m_window->card().id) {
+		return false;
+	}
+	MaskedBitmap *bitmap = paintBitmap();
+	if (!bitmap) return false;
+	m_pixelRect = m_selectionRect.intersected(QRect(0, 0, bitmap->width, bitmap->height));
+	if (m_pixelRect.isEmpty()) return false;
+	m_pixelClipboard.width = m_pixelRect.width();
+	m_pixelClipboard.height = m_pixelRect.height();
+	m_pixelClipboard.image.assign(size_t(m_pixelClipboard.width) * size_t(m_pixelClipboard.height), 0);
+	m_pixelClipboard.mask.assign(m_pixelClipboard.image.size(), 1);
+	m_pixelSelected.assign(m_pixelClipboard.image.size(), 0);
+	for (int y = 0; y < m_pixelClipboard.height; y++) {
+		for (int x = 0; x < m_pixelClipboard.width; x++) {
+			const int sx = m_pixelRect.left() + x, sy = m_pixelRect.top() + y;
+			const size_t from = size_t(sy) * size_t(bitmap->width) + size_t(sx);
+			if (from >= m_selectionMask.size() || !m_selectionMask[from]) continue;
+			const size_t to = size_t(y) * size_t(m_pixelClipboard.width) + size_t(x);
+			m_pixelClipboard.image[to] = bitmap->image[from];
+			m_pixelClipboard.mask[to] = bitmap->mask[from];
+			m_pixelSelected[to] = 1;
+		}
+	}
+	m_hasPixelClipboard = true;
+	if (cut) {
+		m_window->beginUndo("Cut Selection");
+		for (int y = 0; y < bitmap->height; y++) {
+			for (int x = 0; x < bitmap->width; x++) {
+				const size_t at = size_t(y) * size_t(bitmap->width) + size_t(x);
+				if (at >= m_selectionMask.size() || !m_selectionMask[at]) continue;
+				bitmap->image[at] = 0;
+				bitmap->mask[at] = m_selBackground ? 1 : 0;
+			}
+		}
+		m_window->renderer().invalidatePicture(editLayer().bitmapId);
+		m_window->touch();
+		refresh();
+	}
+	return true;
+}
+
+void CardView::pasteSelection() {
+	if (!m_hasPixelClipboard) return;
+	MaskedBitmap *bitmap = paintBitmap();
+	if (!bitmap) return;
+	m_window->beginUndo("Paste Selection");
+	const int dx = m_hasSelection ? m_selectionRect.left() : 10;
+	const int dy = m_hasSelection ? m_selectionRect.top() : 10;
+	for (int y = 0; y < m_pixelClipboard.height; y++) {
+		for (int x = 0; x < m_pixelClipboard.width; x++) {
+			const size_t from = size_t(y) * size_t(m_pixelClipboard.width) + size_t(x);
+			if (from >= m_pixelSelected.size() || !m_pixelSelected[from]) continue;
+			const int nx = dx + x, ny = dy + y;
+			if (nx < 0 || ny < 0 || nx >= bitmap->width || ny >= bitmap->height) continue;
+			const size_t to = size_t(ny) * size_t(bitmap->width) + size_t(nx);
+			bitmap->image[to] = m_pixelClipboard.image[from];
+			bitmap->mask[to] = m_pixelClipboard.mask[from];
+		}
+	}
+	m_selectionCard = m_window->card().id;
+	m_selBackground = m_window->renderState().editBackground;
+	m_selectionMask.assign(size_t(bitmap->width) * size_t(bitmap->height), 0);
+	for (int y = 0; y < m_pixelClipboard.height; y++) {
+		for (int x = 0; x < m_pixelClipboard.width; x++) {
+			const size_t from = size_t(y) * size_t(m_pixelClipboard.width) + size_t(x);
+			if (from >= m_pixelSelected.size() || !m_pixelSelected[from]) continue;
+			const int nx = dx + x, ny = dy + y;
+			if (nx < 0 || ny < 0 || nx >= bitmap->width || ny >= bitmap->height) continue;
+			m_selectionMask[size_t(ny) * size_t(bitmap->width) + size_t(nx)] = 1;
+		}
+	}
+	m_selectionRect = QRect(dx, dy, m_pixelClipboard.width, m_pixelClipboard.height);
+	m_selectionOutline = { m_selectionRect.topLeft(), m_selectionRect.topRight(),
+		m_selectionRect.bottomRight(), m_selectionRect.bottomLeft() };
+	m_hasSelection = true;
+	m_window->renderer().invalidatePicture(editLayer().bitmapId);
+	m_window->touch();
+	refresh();
+}
+
 void CardView::clearSelectedPixels() {
 if (!m_hasSelection || m_selectionCard != m_window->card().id) return;
 	MaskedBitmap *bitmap = paintBitmap();

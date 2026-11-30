@@ -25,6 +25,11 @@ public:
 	bool applyTextStyle(const zaccard::Part &style);
 	bool editingField() const { return m_editor != nullptr; }
 	void commitFieldEdit() { finishFieldEdit(true); }
+	bool hasPixelSelection() const { return m_hasSelection; }
+	bool hasPixelClipboard() const { return m_hasPixelClipboard; }
+	bool copySelection(bool cut);
+	void pasteSelection();
+	void clearPixelSelection() { clearSelectedPixels(); }
 
 protected:
 	void paintEvent(QPaintEvent *) override;
@@ -118,6 +123,10 @@ private:
 	std::vector<QPoint> m_selectionOutline, m_lassoPoints;
 	std::vector<uint8_t> m_selectionMask;
 	zaccard::MaskedBitmap m_moveBase, m_moveFloat;
+	zaccard::MaskedBitmap m_pixelClipboard;
+	std::vector<uint8_t> m_pixelSelected;
+	QRect m_pixelRect;
+	bool m_hasPixelClipboard = false;
 
 	/* mouseEnter/mouseWithin and idle messages. */
 	QTimer m_hover, m_idleTimer;

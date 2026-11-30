@@ -112,6 +112,8 @@ public:
 	void markCard(bool marked) override;
 	void showHome() override;
 	void showHelp() override;
+	void closeStack() override;
+	bool openStack(const std::string &name) override;
 
 protected:
 	void closeEvent(QCloseEvent *event) override;
