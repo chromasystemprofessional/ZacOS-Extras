@@ -5,12 +5,13 @@
 
 #include "cardrenderer.h"
 
+#include <QElapsedTimer>
 #include <QImage>
 #include <QTimer>
 #include <QWidget>
 
 class ZacCardWindow;
-class QPlainTextEdit;
+class QTextEdit;
 
 class CardView : public QWidget {
 public:
@@ -19,6 +20,11 @@ public:
 	QSize sizeHint() const override;
 	/* The topmost visible part under p: card parts above background ones. */
 	const zaccard::Part *partAt(QPoint p, bool &background) const;
+	/* Apply a font/size/style to the field editor's selection, if one is
+	 * open and has a selection. False means apply to the whole part. */
+	bool applyTextStyle(const zaccard::Part &style);
+	bool editingField() const { return m_editor != nullptr; }
+	void commitFieldEdit() { finishFieldEdit(true); }
 
 protected:
 	void paintEvent(QPaintEvent *) override;
@@ -28,6 +34,7 @@ protected:
 	void mouseDoubleClickEvent(QMouseEvent *) override;
 	void wheelEvent(QWheelEvent *) override;
 	void keyPressEvent(QKeyEvent *) override;
+	void leaveEvent(QEvent *) override;
 	bool eventFilter(QObject *, QEvent *) override;
 
 private:
@@ -51,11 +58,18 @@ private:
 	void line(int x0, int y0, int x1, int y1, bool erase);
 	void shape(int x0, int y0, int x1, int y1, zaccard::Tool tool, bool erase);
 	void bucket(int x, int y, bool erase);
+	void spray(int x, int y, bool erase);
+	void paintText(int x, int y);
+	void polygonPress(QPoint pos);
+	void finishPolygon();
+	void regularPolygon(QPoint pos);
+	void updateHover(QPoint pos);
 
 	/* Field text, edited in place while the Browse tool is chosen. */
 	void beginFieldEdit(const zaccard::Part &part, bool background);
 	void finishFieldEdit(bool commit);
-	QPlainTextEdit *m_editor = nullptr;
+	std::vector<zaccard::StyleRun> editorRuns() const;
+	QTextEdit *m_editor = nullptr;
 	bool m_editBackground = false;
 	bool m_editMultiple = false;
 	int m_editPart = 0;
@@ -83,4 +97,13 @@ private:
 	int m_movePart = 0;
 	QRect m_preview; /* a new part's outline, before it exists */
 	bool m_showPreview = false;
+	std::vector<QPoint> m_polygon;
+	bool m_polygonActive = false;
+	bool m_polygonBackground = false;
+
+	/* mouseEnter/mouseWithin and idle messages. */
+	QTimer m_hover, m_idleTimer;
+	QElapsedTimer m_activity;
+	int m_hoverPart = 0;
+	bool m_hoverBackground = false;
 };

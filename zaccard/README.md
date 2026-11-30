@@ -66,21 +66,26 @@ at a local copy (test `zaccard-render`).
     scrolling fields, and auto-select lists.
   - Icons from the stack's resource fork.
 - Messages: `mouseDown`/`mouseUp` (with autoHilite, check-box and radio
-  families, pop-ups), `arrowKey`, and open/close for stack, background and
-  card.
+  families, pop-ups), `arrowKey`, `mouseEnter`/`mouseWithin`, `idle`, and
+  open/close for stack, background and card.
 - Go menu, Back, arrow keys and the Message Box.
 - Authoring:
   - **File > New Stack…** and a blank untitled stack when ZacCard starts with
-    no document; **Save** and **Save As…** write it back.
-  - Painting with Pencil, Brush, Eraser, Line, Rectangle, Oval and Bucket,
-    on the card or (Edit > Background) the background.
+    no document; **Save** and **Save As…** write it back, keeping the
+    original MacBinary or AppleSingle container and resource fork.
+  - Painting with Pencil, Brush, Eraser, Line, Spray, Rectangle, Round
+    Rectangle, Oval, Curve, Bucket, Text, Regular Polygon and Polygon, on
+    the card or (Edit > Background) the background.
   - Button and Field tools: drag out a new part, move it, double-click for
-    an editable Info box (name, style, rectangle, text size, flags, script,
-    field text), Delete to remove it, and Cut/Copy/Paste/Clear.
+    an editable Info box (name, style, rectangle, flags, script, field
+    text), Delete to remove it, and Cut/Copy/Paste/Clear.
   - Clicking an unlocked field with the Browse tool edits its text in place;
     Return commits a single-line field, Control-Return a multi-line one,
-    Escape cancels.
-  - Edit > New Card, Delete Card and Objects > New Background.
+    Escape cancels. Text Style applies font, size, style and alignment to
+    the selected text (or the whole field when nothing is selected).
+  - Edit > New Card, Delete Card, Cut/Copy/Paste Card and Text Style;
+    Objects > New Background; File > Compact, Protect and Delete Stack.
+  - Printing the current card or every card in the stack.
   - Undo and Redo keep the last twenty changes.
 - Card, Background and Stack Info show their facts with an editable name
   (card/background) and script.
@@ -89,17 +94,23 @@ at a local copy (test `zaccard-render`).
   - `if`/`repeat`, globals, `pass`, `send`, `do`, user handlers and functions.
   - `go`, `answer`, `ask`, `put`, `get`, `add`/`subtract`/`multiply`/`divide`,
     `show`/`hide`, `set` (common part properties), `wait`, `beep`,
-    `push`/`pop`.
+    `push`/`pop`, `find`, `sort`, `save`, `mark`/`unmark`.
+  - `go home` and `go help` open the Home and Help windows.
 
 ## Known gaps
 
-- Not full HyperCard 2.4.1 parity yet: the Select, Lasso, Spray, Round
-  Rectangle, Curve, Text and Polygon paint tools are shown disabled; painting
-  has one-pixel lines and no patterns or custom brushes.
-- Text style runs can be read and saved, but there is no Text Style editor;
-  fields are edited as plain text with the part's own font and size.
-- No Cut/Copy/Paste of cards, no Compact/Protect/Delete Stack, no printing,
-  no Home stack and no script editor or debugger.
+- The Select and Lasso paint tools are still shown disabled: there is no
+  floating pixel selection yet. Painting has one-pixel lines and no
+  patterns or custom brushes.
+- Home and Help are windows, not HyperCard stacks.
+- No script editor/debugger. The remaining HyperTalk commands are
+  `open`, `close`, `create`, `delete`, `doMenu`, `edit`, `choose`, `click`,
+  `drag`, `type`, `select`, `dial`, `play`, `flash`, `reset`, `palette`,
+  `picture`, `convert`, `export`, `import`, `debug`, `help`, `start`, `stop`,
+  `read` and `write`; some of those are deliberately not file or network
+  access. References to other stacks are not implemented.
+- Sounds (`snd `), PICT resources and color are not drawn; the target is
+  HyperCard 2.x's black-and-white stacks.
 - Saved pictures are written uncompressed, so an edited stack can be larger
   than HyperCard's own. Round-trip through ZacCard is tested; opening a
   saved stack in HyperCard 2.4.1 itself has not been checked here.
@@ -110,9 +121,8 @@ at a local copy (test `zaccard-render`).
   - Geneva: ZacOS 9 Views (9/10 px).
   - Otherwise Nimbus fonts; metrics differ slightly from the originals.
 - HyperTalk gaps:
-  - Not implemented: `find`, `sort`, `visual` effects (accepted, not shown),
-    `idle`/`mouseEnter`/`mouseWithin`, references to objects on other cards,
-    other stacks, and Home.
+  - `visual` effects are accepted but not shown; references to objects on
+    other cards and other stacks are not implemented.
   - Built-in commands can't be intercepted by handlers.
   - Unsupported commands say so in an error.
 - Not supported: AddColor, sounds (`snd `), `PICT` resources, Private Access

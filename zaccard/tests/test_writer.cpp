@@ -1,6 +1,7 @@
 /* Writing what the reader read: parts, text, scripts, pictures, styles
  * and fonts survive a write and parse; a new blank stack is readable. */
 
+#include "macfile.h"
 #include "stackbuilder.h"
 #include "stackwriter.h"
 
@@ -113,6 +114,17 @@ int main() {
 		CHECK(px.width == 320 && px.height == 200);
 		CHECK(px.image[10 * 320 + 20] == 1);
 		CHECK(px.image[10 * 320 + 21] == 0);
+	}
+
+	/* MacBinary and AppleSingle saves keep both forks and the type. */
+	const Bytes dataFork = { 1, 2, 3, 4, 5 };
+	const Bytes resourceFork = { 9, 8, 7 };
+	MacFile unwrapped;
+	for (const Bytes &container : { wrapMacBinary(dataFork, resourceFork, "Test"),
+			wrapAppleSingle(dataFork, resourceFork) }) {
+		CHECK(unwrapMacFile(container, unwrapped, error));
+		CHECK(unwrapped.dataFork == dataFork && unwrapped.resourceFork == resourceFork);
+		CHECK(unwrapped.type == fourCC("STAK") && unwrapped.creator == fourCC("WILD"));
 	}
 
 	if (failures) {

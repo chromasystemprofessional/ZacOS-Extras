@@ -40,6 +40,12 @@ struct MockHost : Host {
 	std::string answerReply;
 	int beeps = 0;
 	bool buttonVisible = true;
+	bool findResult = false;
+	std::string foundText, foundField;
+	std::string sortField;
+	bool sortAscending = true;
+	int saves = 0, homes = 0, helps = 0;
+	bool marked = false;
 	Engine *engine = nullptr;
 	std::vector<std::string> log;
 
@@ -70,6 +76,20 @@ struct MockHost : Host {
 		}
 	}
 	ObjectRef thisCard() override { return card(current); }
+	bool findText(const std::string &text, const std::string &field, bool whole) override {
+		(void)whole;
+		foundText = text;
+		foundField = field;
+		return findResult;
+	}
+	void sortCards(const std::string &field, bool ascending) override {
+		sortField = field;
+		sortAscending = ascending;
+	}
+	bool saveStack() override { saves++; return true; }
+	void markCard(bool value) override { marked = value; }
+	void showHome() override { homes++; }
+	void showHelp() override { helps++; }
 	bool resolve(const ObjectSpec &s, ObjectRef &out) override {
 		if (s.type == ObjectSpec::Type::Stack) { out = stack(); return true; }
 		if (s.type == ObjectSpec::Type::Field) {
@@ -385,7 +405,23 @@ static void testHandlers() {
 	CHECK(r.errorLine == 3);
 	CHECK_EQ(r.errorObject, "card button \"Go\"");
 
-	host.buttonScript = "on mouseUp\r  find \"x\"\rend mouseUp";
+	host.buttonScript = "on mouseUp\r  find \"x\" in field \"Notes\"\rend mouseUp";
+	host.findResult = false;
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.foundText == "x" && host.foundField == "Notes");
+	host.findResult = true;
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+
+	host.buttonScript = "on mouseUp\r  sort cards by field \"Notes\" descending\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.sortField == "Notes" && !host.sortAscending);
+
+	host.buttonScript = "on mouseUp\r  save\r  mark card\r  go home\r  go help\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.saves == 1 && host.marked && host.homes == 1 && host.helps == 1);
+
+	host.buttonScript = "on mouseUp\r  print\rend mouseUp";
 	r = e.send(host.button(), "mouseUp");
 	CHECK(!r.ok && r.error.find("can't do") != std::string::npos);
 

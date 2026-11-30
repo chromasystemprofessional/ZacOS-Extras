@@ -601,6 +601,22 @@ int Stack::nextBitmapId() const {
 	return id;
 }
 
+int Stack::textStyleId(const TextStyle &style) {
+	for (const auto &[id, existing] : styles) {
+		if (existing.fontId == style.fontId && existing.style == style.style &&
+				existing.size == style.size) {
+			return id;
+		}
+	}
+	int id = 1;
+	for (const auto &[existing, value] : styles) {
+		(void)value;
+		id = std::max(id, existing + 1);
+	}
+	styles[id] = style;
+	return id;
+}
+
 MaskedBitmap *Stack::editableBitmap(int bitmapId, std::string &error) {
 	auto edited = bitmaps.find(bitmapId);
 	if (edited != bitmaps.end()) {

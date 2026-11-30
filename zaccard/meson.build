@@ -1,5 +1,7 @@
 # ZacCard: HyperCard stacks, read-only. The stack reader and HyperTalk
 # core use no Qt, so other front ends can use them too.
+qt6_print = dependency('qt6', modules: ['PrintSupport'])
+
 zaccard_core = static_library('zaccard-core',
   'core/bytes.cpp', 'core/macfile.cpp', 'core/resources.cpp',
   'core/stack.cpp', 'core/stackwriter.cpp', 'hypertalk/hypertalk.cpp',
@@ -13,7 +15,7 @@ zaccard_exe = executable('zacos9-zaccard',
   'render/cardrenderer.cpp',
   link_with: zaccard_core,
   include_directories: zaccard_inc,
-  dependencies: qt6,
+  dependencies: [qt6, qt6_print],
   cpp_args: ['-std=c++17'],
   install: true,
   install_tag: 'zaccard',
@@ -64,7 +66,7 @@ test('zaccard',
     'ui/zaccardwindow.cpp', 'ui/cardview.cpp', 'ui/palettes.cpp',
     'render/cardrenderer.cpp', 'alert.cpp',
     link_with: zaccard_core, include_directories: zaccard_inc,
-    dependencies: qt6, cpp_args: ['-std=c++17']),
+    dependencies: [qt6, qt6_print], cpp_args: ['-std=c++17']),
   env: ['QT_QPA_PLATFORM=offscreen'],
   timeout: 60,
 )

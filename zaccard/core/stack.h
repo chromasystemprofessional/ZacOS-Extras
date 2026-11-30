@@ -85,6 +85,7 @@ struct Part {
 struct StyleRun {
 	int offset = 0;
 	int styleId = 0;
+	bool operator==(const StyleRun &o) const { return offset == o.offset && styleId == o.styleId; }
 };
 
 /* The text of a part, stored in a card or a background. */
@@ -178,6 +179,8 @@ struct Stack {
 	std::map<int, MaskedBitmap> bitmaps;
 	/* The next picture ID not used by a block or an edited bitmap. */
 	int nextBitmapId() const;
+	/* A style table entry for these decorations, adding one when needed. */
+	int textStyleId(const TextStyle &style);
 	/* The bitmap to paint into: the edited one, else decoded from the
 	 * file. A layer without a picture (bitmapId 0) gets a white one. */
 	MaskedBitmap *editableBitmap(int bitmapId, std::string &error);

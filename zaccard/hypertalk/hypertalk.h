@@ -108,6 +108,23 @@ public:
 	virtual void setMessageBox(const std::string &text) = 0;
 	virtual void showMessageBox(bool show) = 0;
 	virtual void wait(int ticks) = 0;
+	/* Search fields for text and go to the first card; `field` is a field
+	 * name, or empty for every field. False when there is no match. */
+	virtual bool findText(const std::string &text, const std::string &field, bool whole) {
+		(void)text; (void)field; (void)whole;
+		return false;
+	}
+	/* Sort cards by a field's text (or by card name when `field` is empty). */
+	virtual void sortCards(const std::string &field, bool ascending) {
+		(void)field; (void)ascending;
+	}
+	/* The HyperTalk `save` command. */
+	virtual bool saveStack() { return false; }
+	/* `mark card` and `unmark card`. */
+	virtual void markCard(bool marked) { (void)marked; }
+	/* `go home` and `go help`. */
+	virtual void showHome() {}
+	virtual void showHelp() {}
 };
 
 struct Result {

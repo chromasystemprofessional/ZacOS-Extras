@@ -198,7 +198,11 @@ bool toolAvailable(int index) {
 	switch (index) {
 	case 0: case 1: case 2: /* Browse, Button, Field */
 	case 5: case 6: case 7: case 8: /* Pencil, Brush, Eraser, Line */
-	case 10: case 12: case 13: /* Rectangle, Bucket, Oval */
+	case 9: /* Spray */
+	case 10: case 11: /* Rectangle, Round Rectangle */
+	case 12: case 13: /* Bucket, Oval */
+	case 14: case 15: /* Curve, Text */
+	case 16: case 17: /* Regular Polygon, Polygon */
 		return true;
 	default:
 		return false;
@@ -383,6 +387,71 @@ bool editPartDialog(QWidget *parent, const QString &title, zaccard::Part &part, 
 		QString fieldText = contents->toPlainText();
 		fieldText.replace('\n', '\r');
 		text = fieldText;
+	}
+	return true;
+}
+
+bool editTextStyleDialog(QWidget *parent, const QString &title, zaccard::Part &part,
+		const std::map<int, std::string> &fonts) {
+	using namespace zaccard;
+	QDialog dialog(parent);
+	dialog.setWindowTitle(title);
+	auto *layout = new QVBoxLayout(&dialog);
+	auto *form = new QFormLayout();
+	auto *font = new QComboBox(&dialog);
+	std::map<int, std::string> choices = {
+		{ 0, "Chicago" }, { 1, "Geneva" }, { 2, "New York" }, { 3, "Geneva" },
+		{ 4, "Monaco" }, { 16, "Palatino" }, { 20, "Times" }, { 21, "Helvetica" },
+		{ 22, "Courier" }, { 23, "Symbol" },
+	};
+	for (const auto &[id, name] : fonts) {
+		choices[id] = name;
+	}
+	int selected = 0;
+	for (const auto &[id, name] : choices) {
+		font->addItem(QString("%1 (%2)").arg(QString::fromStdString(name)).arg(id), id);
+		if (id == part.fontId) {
+			selected = font->count() - 1;
+		}
+	}
+	font->setCurrentIndex(selected);
+	form->addRow("Font:", font);
+	auto *size = new QSpinBox(&dialog);
+	size->setRange(4, 127);
+	size->setValue(part.textSize);
+	form->addRow("Size:", size);
+	auto *align = new QComboBox(&dialog);
+	align->addItems({ "Left", "Center", "Right" });
+	align->setCurrentIndex(int(part.textAlign));
+	form->addRow("Align:", align);
+	layout->addLayout(form);
+	auto *styles = new QGroupBox("Style", &dialog);
+	auto *grid = new QGridLayout(styles);
+	const char *names[8] = { "Bold", "Italic", "Underline", "Outline", "Shadow",
+		"Condense", "Extend", "Group" };
+	std::vector<QCheckBox *> boxes;
+	for (int i = 0; i < 8; i++) {
+		auto *box = new QCheckBox(names[i], styles);
+		box->setChecked(part.textStyle & (1 << i));
+		grid->addWidget(box, i / 4, i % 4);
+		boxes.push_back(box);
+	}
+	layout->addWidget(styles);
+	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+	QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+	QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+	layout->addWidget(buttons);
+	if (dialog.exec() != QDialog::Accepted) {
+		return false;
+	}
+	part.fontId = font->currentData().toInt();
+	part.textSize = size->value();
+	part.textAlign = Align(align->currentIndex());
+	part.textStyle = 0;
+	for (int i = 0; i < 8; i++) {
+		if (boxes[size_t(i)]->isChecked()) {
+			part.textStyle |= uint8_t(1 << i);
+		}
 	}
 	return true;
 }

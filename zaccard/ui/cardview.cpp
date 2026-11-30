@@ -2,11 +2,17 @@
 
 #include "zaccardwindow.h"
 
+#include <QInputDialog>
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
-#include <QPlainTextEdit>
+#include <QRandomGenerator>
+#include <QTextBlock>
+#include <QTextCharFormat>
+#include <QTextCursor>
+#include <QTextDocument>
+#include <QTextEdit>
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
@@ -19,7 +25,9 @@ namespace {
 bool paintTool(Tool tool) {
 	switch (tool) {
 	case Tool::Pencil: case Tool::Brush: case Tool::Eraser: case Tool::Line:
-	case Tool::Rectangle: case Tool::Bucket: case Tool::Oval:
+	case Tool::Rectangle: case Tool::Bucket: case Tool::Oval: case Tool::Spray:
+	case Tool::RoundRect: case Tool::Text: case Tool::Curve:
+	case Tool::RegularPolygon: case Tool::Polygon:
 		return true;
 	default:
 		return false;
@@ -39,9 +47,31 @@ int partNextId(const Layer &layer) {
 CardView::CardView(ZacCardWindow *window) : QWidget(window), m_window(window) {
 	setFixedSize(window->stack().width, window->stack().height);
 	setFocusPolicy(Qt::StrongFocus);
-	setMouseTracking(false);
+	setMouseTracking(true);
 	m_repeat.setInterval(80);
 	m_repeat.callOnTimeout(this, [this] { scrollStep(); });
+	m_activity.start();
+	m_hover.setInterval(150);
+	m_hover.callOnTimeout(this, [this] {
+		if (!m_hoverPart || m_editor || m_painting) return;
+		const Layer &layer = m_hoverBackground
+			? static_cast<const Layer &>(m_window->background())
+			: static_cast<const Layer &>(m_window->card());
+		const Part *part = layer.part(m_hoverPart);
+		if (!part) {
+			m_hoverPart = 0;
+			return;
+		}
+		m_window->sendMessage(m_window->partRef(*part, m_hoverBackground), "mouseWithin");
+	});
+	m_hover.start();
+	m_idleTimer.setInterval(1000);
+	m_idleTimer.callOnTimeout(this, [this] {
+		if (m_activity.elapsed() > 2000 && !m_editor && !m_painting && isActiveWindow()) {
+			m_window->sendMessage(m_window->thisCard(), "idle");
+		}
+	});
+	m_idleTimer.start();
 	refresh();
 }
 
@@ -63,6 +93,13 @@ void CardView::paintEvent(QPaintEvent *) {
 		p.drawRect(m_preview.adjusted(-1, -1, 1, 1));
 		p.setPen(QPen(Qt::black, 1, Qt::DotLine));
 		p.drawRect(m_preview);
+	}
+	if (m_polygonActive && !m_polygon.empty()) {
+		p.setBrush(Qt::NoBrush);
+		p.setPen(QPen(Qt::white, 1, Qt::DotLine));
+		for (size_t i = 1; i < m_polygon.size(); i++) p.drawLine(m_polygon[i - 1], m_polygon[i]);
+		p.setPen(QPen(Qt::black, 1, Qt::DotLine));
+		for (size_t i = 1; i < m_polygon.size(); i++) p.drawLine(m_polygon[i - 1], m_polygon[i]);
 	}
 }
 
@@ -206,6 +243,38 @@ void CardView::shape(int x0, int y0, int x1, int y1, Tool tool, bool erase) {
 		line(x0, y1, x0, y0, erase);
 		return;
 	}
+	if (tool == Tool::RoundRect) {
+		const int left = std::min(x0, x1), right = std::max(x0, x1);
+		const int top = std::min(y0, y1), bottom = std::max(y0, y1);
+		const int radius = std::max(1, std::min({ 10, (right - left) / 2, (bottom - top) / 2 }));
+		line(left + radius, top, right - radius, top, erase);
+		line(left + radius, bottom, right - radius, bottom, erase);
+		line(left, top + radius, left, bottom - radius, erase);
+		line(right, top + radius, right, bottom - radius, erase);
+		const int corners[4][2] = { { left + radius, top + radius }, { right - radius, top + radius },
+			{ right - radius, bottom - radius }, { left + radius, bottom - radius } };
+		for (int c = 0; c < 4; c++) {
+			for (int a = 0; a <= 90; a += 3) {
+				const double rad = a * 3.141592653589793 / 180.0;
+				const int x = corners[c][0] + int(std::lround((c % 2 ? 1 : -1) * radius * std::cos(rad)));
+				const int y = corners[c][1] + int(std::lround((c / 2 ? 1 : -1) * radius * std::sin(rad)));
+				plot(x, y, erase);
+			}
+		}
+		return;
+	}
+	if (tool == Tool::Curve) {
+		const double cx = (x0 + x1) / 2.0 + (y1 - y0) / 4.0;
+		const double cy = (y0 + y1) / 2.0 - (x1 - x0) / 4.0;
+		for (int i = 0; i <= 100; i++) {
+			const double t = i / 100.0;
+			const double u = 1.0 - t;
+			const int x = int(std::lround(u * u * x0 + 2 * u * t * cx + t * t * x1));
+			const int y = int(std::lround(u * u * y0 + 2 * u * t * cy + t * t * y1));
+			plot(x, y, erase);
+		}
+		return;
+	}
 	if (tool == Tool::Oval) {
 		const int left = std::min(x0, x1), right = std::max(x0, x1);
 		const int top = std::min(y0, y1), bottom = std::max(y0, y1);
@@ -225,6 +294,99 @@ void CardView::shape(int x0, int y0, int x1, int y1, Tool tool, bool erase) {
 			plot(int(std::lround(2 * cx - x)), y, erase);
 		}
 	}
+}
+
+void CardView::spray(int x, int y, bool erase) {
+	for (int i = 0; i < 18; i++) {
+		const int dx = QRandomGenerator::global()->bounded(-6, 7);
+		const int dy = QRandomGenerator::global()->bounded(-6, 7);
+		plot(x + dx, y + dy, erase);
+	}
+}
+
+void CardView::paintText(int x, int y) {
+	const QString text = QInputDialog::getText(this, "Text", "Text to paint:");
+	if (text.isEmpty()) {
+		return;
+	}
+	MaskedBitmap *bitmap = paintBitmap();
+	if (!bitmap) return;
+	QImage image(bitmap->width, bitmap->height, QImage::Format_ARGB32);
+	image.fill(Qt::transparent);
+	QPainter painter(&image);
+	const QFont font = m_window->renderer().font(3, 12, 0);
+	painter.setFont(font);
+	painter.setPen(Qt::black);
+	painter.drawText(x, y + QFontMetrics(font).ascent(), text);
+	for (int py = 0; py < bitmap->height; py++) {
+		for (int px = 0; px < bitmap->width; px++) {
+			const QRgb pixel = image.pixel(px, py);
+			if (qAlpha(pixel) < 64 || qGray(pixel) > 127) continue;
+			const size_t at = size_t(py) * size_t(bitmap->width) + size_t(px);
+			bitmap->image[at] = 1;
+			bitmap->mask[at] = 1;
+		}
+	}
+	m_window->renderer().invalidatePicture(editLayer().bitmapId);
+	m_window->touch();
+	refresh();
+}
+
+void CardView::polygonPress(QPoint pos) {
+	if (!m_polygonActive) {
+		m_window->beginUndo("Polygon");
+		m_polygonActive = true;
+		m_polygonBackground = m_window->renderState().editBackground;
+		m_polygon.clear();
+	}
+	if (m_polygon.empty() || m_polygon.back() != pos) {
+		m_polygon.push_back(pos);
+	}
+	refresh();
+}
+
+void CardView::finishPolygon() {
+	if (!m_polygonActive) return;
+	m_polygonActive = false;
+	if (m_polygon.size() >= 2) {
+		m_paintBackground = m_polygonBackground;
+		m_paintTool = Tool::Line;
+		m_paintErase = false;
+		for (size_t i = 1; i < m_polygon.size(); i++) {
+			line(m_polygon[i - 1].x(), m_polygon[i - 1].y(), m_polygon[i].x(), m_polygon[i].y(), false);
+		}
+		if (m_polygon.size() > 2) {
+			line(m_polygon.back().x(), m_polygon.back().y(), m_polygon.front().x(),
+				m_polygon.front().y(), false);
+		}
+		m_window->renderer().invalidatePicture(editLayer().bitmapId);
+		m_window->touch();
+	}
+	m_polygon.clear();
+	refresh();
+}
+
+void CardView::regularPolygon(QPoint pos) {
+	bool ok = false;
+	const int sides = QInputDialog::getInt(this, "Regular Polygon", "Sides:", 6, 3, 20, 1, &ok);
+	if (!ok) return;
+	m_window->beginUndo("Regular Polygon");
+	m_paintBackground = m_window->renderState().editBackground;
+	m_paintTool = Tool::Line;
+	m_paintErase = false;
+	if (!paintBitmap()) return;
+	int px = pos.x() + 40, py = pos.y();
+	for (int i = 1; i <= sides; i++) {
+		const double angle = 2.0 * 3.141592653589793 * i / sides;
+		const int nx = pos.x() + int(std::lround(40 * std::cos(angle)));
+		const int ny = pos.y() + int(std::lround(40 * std::sin(angle)));
+		line(px, py, nx, ny, false);
+		px = nx;
+		py = ny;
+	}
+	m_window->renderer().invalidatePicture(editLayer().bitmapId);
+	m_window->touch();
+	refresh();
 }
 
 void CardView::bucket(int x, int y, bool erase) {
@@ -274,12 +436,19 @@ bool CardView::paintPress(QPoint pos, Tool tool) {
 		return true;
 	}
 	m_snapshot = *bitmap;
+	if (tool == Tool::Text) {
+		m_painting = false;
+		paintText(pos.x(), pos.y());
+		return true;
+	}
 	if (tool == Tool::Bucket) {
 		bucket(pos.x(), pos.y(), m_paintErase);
 		paintRelease();
 		return true;
 	}
-	if (tool == Tool::Pencil || tool == Tool::Brush || tool == Tool::Eraser) {
+	if (tool == Tool::Spray) {
+		spray(pos.x(), pos.y(), m_paintErase);
+	} else if (tool == Tool::Pencil || tool == Tool::Brush || tool == Tool::Eraser) {
 		plot(pos.x(), pos.y(), m_paintErase);
 	}
 	refresh();
@@ -288,7 +457,10 @@ bool CardView::paintPress(QPoint pos, Tool tool) {
 
 void CardView::paintMove(QPoint pos) {
 	if (!m_painting) return;
-	if (m_paintTool == Tool::Pencil || m_paintTool == Tool::Brush || m_paintTool == Tool::Eraser) {
+	if (m_paintTool == Tool::Spray) {
+		spray(pos.x(), pos.y(), m_paintErase);
+	} else if (m_paintTool == Tool::Pencil || m_paintTool == Tool::Brush ||
+			m_paintTool == Tool::Eraser) {
 		line(m_paintLast.x(), m_paintLast.y(), pos.x(), pos.y(), m_paintErase);
 		m_paintLast = pos;
 	} else {
@@ -418,13 +590,25 @@ void CardView::deleteSelectedPart() {
 
 void CardView::mousePressEvent(QMouseEvent *e) {
 	if (e->button() != Qt::LeftButton) return;
+	m_activity.restart();
 	const QPoint pos = e->position().toPoint();
 	bool background = false;
 	const Part *part = partAt(pos, background);
 	RenderState &state = m_window->renderState();
 	const Tool tool = ZacCardWindow::tool();
+	if (m_polygonActive && tool != Tool::Polygon) {
+		finishPolygon();
+	}
 	if (tool == Tool::Button || tool == Tool::Field) {
 		partPress(pos, tool);
+		return;
+	}
+	if (tool == Tool::Polygon) {
+		polygonPress(pos);
+		return;
+	}
+	if (tool == Tool::RegularPolygon) {
+		regularPolygon(pos);
 		return;
 	}
 	if (paintTool(tool)) {
@@ -489,18 +673,33 @@ void CardView::mousePressEvent(QMouseEvent *e) {
 	}
 }
 
+static QTextCharFormat styleFormat(const Stack &stack, const CardRenderer &renderer, int styleId,
+		const Part &part) {
+	QTextCharFormat format;
+	auto it = stack.styles.find(styleId);
+	const int fontId = it != stack.styles.end() && it->second.fontId >= 0
+		? it->second.fontId : part.fontId;
+	const int size = it != stack.styles.end() && it->second.size > 0
+		? it->second.size : part.textSize;
+	const int bits = it != stack.styles.end() && it->second.style >= 0
+		? it->second.style : part.textStyle;
+	format.setFont(renderer.font(fontId, size, bits));
+	format.setProperty(QTextFormat::UserProperty, styleId);
+	return format;
+}
+
 void CardView::beginFieldEdit(const Part &part, bool background) {
 	finishFieldEdit(true);
 	m_editPart = part.id;
 	m_editBackground = background;
 	m_editMultiple = part.multipleLines || part.style == PartStyle::Scrolling;
-	m_editor = new QPlainTextEdit(this);
+	m_editor = new QTextEdit(this);
 	m_editor->setGeometry(CardRenderer::fieldTextRect(part));
 	m_editor->setFont(m_window->renderer().font(part.fontId, part.textSize, part.textStyle));
 	m_editor->setFrameShape(QFrame::NoFrame);
 	m_editor->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	m_editor->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-	m_editor->setLineWrapMode(part.dontWrap ? QPlainTextEdit::NoWrap : QPlainTextEdit::WidgetWidth);
+	m_editor->setLineWrapMode(part.dontWrap ? QTextEdit::NoWrap : QTextEdit::WidgetWidth);
 	QPalette palette = m_editor->palette();
 	palette.setColor(QPalette::Base, Qt::white);
 	palette.setColor(QPalette::Text, Qt::black);
@@ -509,15 +708,50 @@ void CardView::beginFieldEdit(const Part &part, bool background) {
 	QString text = content ? toQString(content->text) : QString();
 	text.replace('\r', '\n');
 	m_editor->setPlainText(text);
+	if (content) {
+		for (size_t i = 0; i < content->runs.size(); i++) {
+			const StyleRun &run = content->runs[i];
+			const int end = i + 1 < content->runs.size() ? content->runs[i + 1].offset
+				: int(text.size());
+			if (run.offset < 0 || end <= run.offset || !m_window->stack().styles.count(run.styleId)) {
+				continue;
+			}
+			QTextCursor cursor(m_editor->document());
+			cursor.setPosition(std::min(run.offset, int(text.size())));
+			cursor.setPosition(std::min(end, int(text.size())), QTextCursor::KeepAnchor);
+			cursor.mergeCharFormat(styleFormat(m_window->stack(), m_window->renderer(), run.styleId, part));
+		}
+	}
 	m_editor->selectAll();
 	m_editor->installEventFilter(this);
 	m_editor->show();
 	m_editor->setFocus();
 }
 
+std::vector<StyleRun> CardView::editorRuns() const {
+	std::vector<StyleRun> runs;
+	if (!m_editor) return runs;
+	const QTextDocument *document = m_editor->document();
+	for (QTextBlock block = document->begin(); block.isValid(); block = block.next()) {
+		for (auto it = block.begin(); !it.atEnd(); ++it) {
+			const QTextFragment fragment = it.fragment();
+			if (!fragment.isValid()) continue;
+			const QTextCharFormat format = fragment.charFormat();
+			const int styleId = format.hasProperty(QTextFormat::UserProperty)
+				? format.intProperty(QTextFormat::UserProperty) : 0;
+			if (styleId < 0) continue;
+			if (runs.empty() || runs.back().styleId != styleId) {
+				runs.push_back({ fragment.position(), styleId });
+			}
+		}
+	}
+	return runs;
+}
+
 void CardView::finishFieldEdit(bool commit) {
 	if (!m_editor) return;
-	QPlainTextEdit *editor = m_editor;
+	QTextEdit *editor = m_editor;
+	const std::vector<StyleRun> runs = editorRuns();
 	m_editor = nullptr;
 	QString text = editor->toPlainText();
 	text.replace('\n', '\r');
@@ -525,22 +759,57 @@ void CardView::finishFieldEdit(bool commit) {
 	editor->hide();
 	editor->deleteLater();
 	if (commit) {
-		Layer &layer = m_editBackground
-			? static_cast<Layer &>(*m_window->stack().background(m_window->card().backgroundId))
-			: static_cast<Layer &>(m_window->card());
-		Part *part = const_cast<Part *>(layer.part(m_editPart));
+		Stack &stack = m_window->stack();
+		Layer *partLayer = m_editBackground
+			? static_cast<Layer *>(stack.background(m_window->card().backgroundId))
+			: static_cast<Layer *>(&m_window->card());
+		Part *part = partLayer ? const_cast<Part *>(partLayer->part(m_editPart)) : nullptr;
 		if (part) {
-			const PartContent *current = partText(m_window->stack(), m_window->card(), *part,
-				m_editBackground);
-			if (!current || current->text != fromQString(text)) {
+			Layer *contentLayer = nullptr;
+			bool cardPart = false;
+			if (!m_editBackground) {
+				contentLayer = &m_window->card();
+				cardPart = true;
+			} else if (part->isButton || part->sharedText) {
+				contentLayer = partLayer;
+				cardPart = false;
+			} else {
+				contentLayer = &m_window->card();
+				cardPart = false;
+			}
+			PartContent *content = contentLayer->content(cardPart, m_editPart);
+			if (!content) {
+				contentLayer->contents.push_back(PartContent{ cardPart, m_editPart, {}, {} });
+				content = &contentLayer->contents.back();
+			}
+			const std::string mac = fromQString(text);
+			if (content->text != mac || content->runs != runs) {
 				m_window->beginUndo("Edit Text");
-				setPartText(m_window->stack(), m_window->card(), *part, m_editBackground,
-					fromQString(text));
+				content->text = mac;
+				content->runs = runs;
 				m_window->touch();
 			}
 		}
 	}
 	refresh();
+}
+
+bool CardView::applyTextStyle(const Part &style) {
+	if (!m_editor) {
+		return false;
+	}
+	TextStyle textStyle;
+	textStyle.fontId = style.fontId;
+	textStyle.style = style.textStyle;
+	textStyle.size = style.textSize;
+	const int id = m_window->stack().textStyleId(textStyle);
+	QTextCursor cursor = m_editor->textCursor();
+	if (!cursor.hasSelection()) {
+		cursor.select(QTextCursor::Document);
+	}
+	cursor.mergeCharFormat(styleFormat(m_window->stack(), m_window->renderer(), id, style));
+	m_editor->setTextCursor(cursor);
+	return true;
 }
 
 bool CardView::eventFilter(QObject *object, QEvent *event) {
@@ -566,8 +835,28 @@ bool CardView::eventFilter(QObject *object, QEvent *event) {
 	return QWidget::eventFilter(object, event);
 }
 
+void CardView::updateHover(QPoint pos) {
+	bool background = false;
+	const Part *part = partAt(pos, background);
+	if (!part) {
+		m_hoverPart = 0;
+		return;
+	}
+	if (part->id == m_hoverPart && background == m_hoverBackground) {
+		return;
+	}
+	m_hoverPart = part->id;
+	m_hoverBackground = background;
+	m_window->sendMessage(m_window->partRef(*part, background), "mouseEnter");
+}
+
+void CardView::leaveEvent(QEvent *) {
+	m_hoverPart = 0;
+}
+
 void CardView::mouseMoveEvent(QMouseEvent *e) {
 	const QPoint pos = e->position().toPoint();
+	m_activity.restart();
 	if (m_painting) {
 		paintMove(pos);
 		return;
@@ -576,6 +865,7 @@ void CardView::mouseMoveEvent(QMouseEvent *e) {
 		partMove(pos);
 		return;
 	}
+	updateHover(pos);
 	if (m_track == Track::None || m_trackCard != m_window->currentCard()) return;
 	const Layer &layer = m_trackBackground ? static_cast<const Layer &>(m_window->background())
 		: static_cast<const Layer &>(m_window->card());
@@ -642,7 +932,12 @@ void CardView::mouseReleaseEvent(QMouseEvent *e) {
 }
 
 void CardView::mouseDoubleClickEvent(QMouseEvent *e) {
+	m_activity.restart();
 	const Tool tool = ZacCardWindow::tool();
+	if (tool == Tool::Polygon) {
+		finishPolygon();
+		return;
+	}
 	if (tool == Tool::Browse) {
 		mousePressEvent(e);
 		return;
@@ -657,6 +952,7 @@ void CardView::mouseDoubleClickEvent(QMouseEvent *e) {
 }
 
 void CardView::wheelEvent(QWheelEvent *e) {
+	m_activity.restart();
 	bool background = false;
 	const Part *part = partAt(e->position().toPoint(), background);
 	if (!part || part->isButton || part->style != PartStyle::Scrolling) return;
@@ -665,6 +961,19 @@ void CardView::wheelEvent(QWheelEvent *e) {
 }
 
 void CardView::keyPressEvent(QKeyEvent *e) {
+	m_activity.restart();
+	if (m_polygonActive) {
+		if (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) {
+			finishPolygon();
+			return;
+		}
+		if (e->key() == Qt::Key_Escape) {
+			m_polygonActive = false;
+			m_polygon.clear();
+			refresh();
+			return;
+		}
+	}
 	if (e->key() == Qt::Key_Escape) {
 		if (m_painting) {
 			MaskedBitmap *bitmap = paintBitmap();

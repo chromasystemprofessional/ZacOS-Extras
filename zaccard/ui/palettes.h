@@ -7,6 +7,8 @@
 #include <QDialog>
 #include <QString>
 #include <QWidget>
+#include <map>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -61,3 +63,7 @@ bool editPartDialog(QWidget *parent, const QString &title, zaccard::Part &part, 
  * read-only summary shown above them. */
 bool editInfoDialog(QWidget *parent, const QString &title, const QString &facts,
 	QString &name, QString &script, bool showName = true);
+
+/* Edit a part's text font, size, style bits and alignment. */
+bool editTextStyleDialog(QWidget *parent, const QString &title, zaccard::Part &part,
+	const std::map<int, std::string> &fonts);

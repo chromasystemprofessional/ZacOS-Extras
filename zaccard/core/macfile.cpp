@@ -1,5 +1,6 @@
 #include "macfile.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <sys/stat.h>
 
@@ -135,6 +136,70 @@ bool parseAppleDouble(const Bytes &file, MacFile &out) {
 		}
 	}
 	return true;
+}
+
+static void put32(Bytes &b, size_t at, uint32_t v) {
+	for (int i = 0; i < 4; i++) b[at + size_t(i)] = uint8_t(v >> (24 - 8 * i));
+}
+
+Bytes wrapMacBinary(const Bytes &dataFork, const Bytes &resourceFork, const std::string &name,
+		uint32_t type, uint32_t creator) {
+	Bytes out(128, 0);
+	std::string macName = name;
+	if (macName.size() > 63) {
+		macName.resize(63);
+	}
+	out[1] = uint8_t(macName.size());
+	std::copy(macName.begin(), macName.end(), out.begin() + 2);
+	put32(out, 65, type);
+	put32(out, 69, creator);
+	put32(out, 83, uint32_t(dataFork.size()));
+	put32(out, 87, uint32_t(resourceFork.size()));
+	out.insert(out.end(), dataFork.begin(), dataFork.end());
+	out.resize(roundUp128(out.size()), 0);
+	out.insert(out.end(), resourceFork.begin(), resourceFork.end());
+	return out;
+}
+
+Bytes wrapAppleSingle(const Bytes &dataFork, const Bytes &resourceFork, uint32_t type,
+		uint32_t creator) {
+	const bool haveRsrc = !resourceFork.empty();
+	const uint16_t entries = haveRsrc ? 3 : 2; /* data, resource, Finder info */
+	size_t offset = 26 + size_t(entries) * 12;
+	const size_t dataOffset = offset;
+	offset += dataFork.size();
+	offset = (offset + 3) & ~size_t(3);
+	const size_t rsrcOffset = offset;
+	if (haveRsrc) {
+		offset += resourceFork.size();
+		offset = (offset + 3) & ~size_t(3);
+	}
+	const size_t finderOffset = offset;
+	offset += 8;
+	Bytes out(offset, 0);
+	put32(out, 0, 0x00051600);
+	put32(out, 4, 0x00020000);
+	out[24] = uint8_t(entries >> 8);
+	out[25] = uint8_t(entries);
+	size_t e = 26;
+	auto entry = [&](uint32_t id, size_t at, size_t length) {
+		put32(out, e, id);
+		put32(out, e + 4, uint32_t(at));
+		put32(out, e + 8, uint32_t(length));
+		e += 12;
+	};
+	entry(1, dataOffset, dataFork.size());
+	if (haveRsrc) {
+		entry(2, rsrcOffset, resourceFork.size());
+	}
+	entry(9, finderOffset, 8);
+	std::copy(dataFork.begin(), dataFork.end(), out.begin() + ptrdiff_t(dataOffset));
+	if (haveRsrc) {
+		std::copy(resourceFork.begin(), resourceFork.end(), out.begin() + ptrdiff_t(rsrcOffset));
+	}
+	put32(out, finderOffset, type);
+	put32(out, finderOffset + 4, creator);
+	return out;
 }
 
 bool readFileLimited(const std::string &path, size_t limit, Bytes &out, std::string &error) {

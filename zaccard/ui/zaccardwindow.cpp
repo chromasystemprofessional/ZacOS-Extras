@@ -5,6 +5,7 @@
 #include "palettes.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QCloseEvent>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -14,10 +15,16 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QInputDialog>
+#include <QLabel>
 #include <QLayout>
 #include <QMenuBar>
+#include <QPainter>
+#include <QPrintDialog>
+#include <QPrinter>
+#include <QPushButton>
 #include <QSaveFile>
 #include <QSpinBox>
+#include <QVBoxLayout>
 #include <algorithm>
 #include <random>
 
@@ -227,21 +234,34 @@ bool ZacCardWindow::save() {
 }
 
 bool ZacCardWindow::saveTo(const QString &path) {
+	if (m_view) {
+		m_view->commitFieldEdit();
+	}
 	std::string error;
 	const Bytes data = writeStack(*m_stack, error);
 	if (data.empty()) {
 		Alert::ask(QString("The stack couldn’t be written. %1").arg(toQString(error)), "OK", QString());
 		return false;
 	}
+	const QFileInfo info(path);
+	const bool macBinary = m_info.container == "MacBinary";
+	const bool appleSingle = m_info.container == "AppleSingle" || m_info.container == "AppleDouble";
+	Bytes fileBytes = data;
+	if (macBinary) {
+		fileBytes = wrapMacBinary(data, m_info.resourceFork,
+			info.fileName().toStdString(), fourCC("STAK"), fourCC("WILD"));
+	} else if (appleSingle) {
+		fileBytes = wrapAppleSingle(data, m_info.resourceFork, fourCC("STAK"), fourCC("WILD"));
+	}
 	QSaveFile file(path);
 	if (!file.open(QIODevice::WriteOnly) ||
-			file.write(reinterpret_cast<const char *>(data.data()), qint64(data.size())) != qint64(data.size()) ||
+			file.write(reinterpret_cast<const char *>(fileBytes.data()), qint64(fileBytes.size())) !=
+				qint64(fileBytes.size()) ||
 			!file.commit()) {
-		Alert::ask(QString("“%1” couldn’t be saved.").arg(QFileInfo(path).fileName()), "OK", QString());
+		Alert::ask(QString("“%1” couldn’t be saved.").arg(info.fileName()), "OK", QString());
 		return false;
 	}
-	if (!m_info.resourceFork.empty()) {
-		const QFileInfo info(path);
+	if (!macBinary && !appleSingle && !m_info.resourceFork.empty()) {
 		const QString stem = info.completeBaseName();
 		const QString sidecar = info.absolutePath() + "/" + stem + ".rsrc";
 		QSaveFile rsrc(sidecar);
@@ -283,9 +303,9 @@ void ZacCardWindow::buildMenus() {
 	file->addAction("Save", QKeySequence("Ctrl+S"), this, [this] { save(); });
 	file->addAction("Save As…", QKeySequence("Ctrl+Shift+S"), this, [this] { saveAs(); });
 	file->addSeparator();
-	disabled(file, "Compact Stack");
-	disabled(file, "Protect Stack…");
-	disabled(file, "Delete Stack…");
+	file->addAction("Compact Stack", this, [this] { compactStack(); });
+	file->addAction("Protect Stack…", this, [this] { protectStack(); });
+	file->addAction("Delete Stack…", this, [this] { deleteStack(); });
 	file->addSeparator();
 	QAction *scripts = file->addAction("Run Stack Scripts");
 	scripts->setCheckable(true);
@@ -293,8 +313,8 @@ void ZacCardWindow::buildMenus() {
 	connect(scripts, &QAction::toggled, this, [](bool on) { scriptsEnabled = on; });
 	file->addSeparator();
 	disabled(file, "Page Setup…");
-	disabled(file, "Print Card", QKeySequence("Ctrl+P"));
-	disabled(file, "Print Stack…");
+	file->addAction("Print Card", QKeySequence("Ctrl+P"), this, [this] { printCards(false); });
+	file->addAction("Print Stack…", this, [this] { printCards(true); });
 	disabled(file, "Print Report…");
 	file->addSeparator();
 	file->addAction("Quit ZacCard", QKeySequence("Ctrl+Q"), qApp, [] {
@@ -315,10 +335,42 @@ void ZacCardWindow::buildMenus() {
 	edit->addSeparator();
 	edit->addAction("New Card", QKeySequence("Ctrl+N"), this, [this] { newCard(); });
 	edit->addAction("Delete Card", this, [this] { deleteCard(); });
-	disabled(edit, "Cut Card");
-	disabled(edit, "Copy Card");
+	edit->addAction("Cut Card", this, [this] { copyCard(true); });
+	edit->addAction("Copy Card", this, [this] { copyCard(false); });
+	edit->addAction("Paste Card", this, [this] { pasteCard(); });
 	edit->addSeparator();
-	disabled(edit, "Text Style…", QKeySequence("Ctrl+T"));
+	edit->addAction("Text Style…", QKeySequence("Ctrl+T"), this, [this] {
+		const bool background = m_state.selectedOnBackground;
+		if (!m_state.selectedPart) {
+			QApplication::beep();
+			return;
+		}
+		Layer &layer = background
+			? static_cast<Layer &>(*m_stack->background(card().backgroundId))
+			: static_cast<Layer &>(card());
+		Part *part = const_cast<Part *>(layer.part(m_state.selectedPart));
+		if (!part) return;
+		Part edited = *part;
+		if (!editTextStyleDialog(this, (edited.isButton ? "Button" : "Field") + QString(" Text Style"),
+				edited, m_stack->fonts)) {
+			return;
+		}
+		if (m_view->applyTextStyle(edited)) {
+			touch();
+			return;
+		}
+		beginUndo("Text Style");
+		*part = edited;
+		if (!part->isButton) {
+			if (const PartContent *content = partText(*m_stack, card(), *part, background)) {
+				/* The whole part's style replaces any imported character runs. */
+				const std::string text = content->text;
+				setPartText(*m_stack, card(), *part, background, text);
+			}
+		}
+		touch();
+		refresh();
+	});
 	QAction *background = edit->addAction("Background", QKeySequence("Ctrl+B"));
 	background->setCheckable(true);
 	background->setChecked(m_state.editBackground);
@@ -330,8 +382,8 @@ void ZacCardWindow::buildMenus() {
 
 	QMenu *go = menuBar()->addMenu("Go");
 	m_back = go->addAction("Back", QKeySequence("Ctrl+`"), this, [this] { goBack(); });
-	disabled(go, "Home", QKeySequence("Ctrl+H"));
-	disabled(go, "Help", QKeySequence("Ctrl+?"));
+	go->addAction("Home", QKeySequence("Ctrl+H"), this, [this] { showHome(); });
+	go->addAction("Help", QKeySequence("Ctrl+?"), this, [this] { showHelp(); });
 	disabled(go, "Recent", QKeySequence("Ctrl+R"));
 	go->addSeparator();
 	const int n = int(m_stack->cards.size());
@@ -362,11 +414,16 @@ void ZacCardWindow::buildMenus() {
 	tools->addAction("Brush", this, [] { setTool(Tool::Brush); });
 	tools->addAction("Eraser", this, [] { setTool(Tool::Eraser); });
 	tools->addAction("Line", this, [] { setTool(Tool::Line); });
+	tools->addAction("Spray", this, [] { setTool(Tool::Spray); });
 	tools->addAction("Rectangle", this, [] { setTool(Tool::Rectangle); });
+	tools->addAction("Round Rectangle", this, [] { setTool(Tool::RoundRect); });
 	tools->addAction("Bucket", this, [] { setTool(Tool::Bucket); });
 	tools->addAction("Oval", this, [] { setTool(Tool::Oval); });
-	for (const char *paint : { "Select", "Lasso", "Spray", "Round Rectangle", "Curve", "Text",
-			"Regular Polygon", "Polygon" }) {
+	tools->addAction("Curve", this, [] { setTool(Tool::Curve); });
+	tools->addAction("Text", this, [] { setTool(Tool::Text); });
+	tools->addAction("Regular Polygon", this, [] { setTool(Tool::RegularPolygon); });
+	tools->addAction("Polygon", this, [] { setTool(Tool::Polygon); });
+	for (const char *paint : { "Select", "Lasso" }) {
 		disabled(tools, paint);
 	}
 
@@ -659,6 +716,138 @@ void ZacCardWindow::clearPart() {
 	refresh();
 }
 
+void ZacCardWindow::copyCard(bool cut) {
+	m_cardClipboard = std::make_unique<Card>(card());
+	if (!cut) {
+		return;
+	}
+	if (m_stack->cards.size() <= 1) {
+		Alert::ask("A stack needs at least one card.", "OK", QString());
+		return;
+	}
+	beginUndo("Cut Card");
+	m_stack->cards.erase(m_stack->cards.begin() + m_current);
+	if (m_current >= int(m_stack->cards.size())) {
+		m_current = int(m_stack->cards.size()) - 1;
+	}
+	touch();
+	updateMenus();
+	refresh();
+}
+
+void ZacCardWindow::pasteCard() {
+	if (!m_cardClipboard) {
+		QApplication::beep();
+		return;
+	}
+	beginUndo("Paste Card");
+	Card fresh = *m_cardClipboard;
+	int maxId = 0;
+	for (const Card &card : m_stack->cards) {
+		maxId = std::max(maxId, card.id);
+	}
+	fresh.id = maxId + 1;
+	if (fresh.bitmapId) {
+		MaskedBitmap bitmap;
+		std::string error;
+		if (m_stack->bitmap(fresh.bitmapId, bitmap, error)) {
+			const int id = m_stack->nextBitmapId();
+			m_stack->bitmaps[id] = std::move(bitmap);
+			fresh.bitmapId = id;
+		} else {
+			fresh.bitmapId = 0;
+		}
+	}
+	m_stack->cards.insert(m_stack->cards.begin() + m_current + 1, std::move(fresh));
+	m_current++;
+	touch();
+	updateMenus();
+	refresh();
+}
+
+void ZacCardWindow::compactStack() {
+	if (!save()) {
+		return;
+	}
+	m_stack->freeSize = 0;
+	m_stack->freeBlockCount = 0;
+	Alert::ask(QString("“%1” was compacted and saved.").arg(stackName()), "OK", QString());
+}
+
+void ZacCardWindow::protectStack() {
+	QDialog dialog(this);
+	dialog.setWindowTitle("Protect Stack");
+	auto *layout = new QVBoxLayout(&dialog);
+	layout->addWidget(new QLabel("Protection is saved with the stack.", &dialog));
+	auto *modify = new QCheckBox("Can't modify", &dialog);
+	auto *remove = new QCheckBox("Can't delete", &dialog);
+	auto *abort = new QCheckBox("Can't abort", &dialog);
+	auto *peek = new QCheckBox("Can't peek", &dialog);
+	modify->setChecked(m_stack->cantModify);
+	remove->setChecked(m_stack->cantDelete);
+	abort->setChecked(m_stack->cantAbort);
+	peek->setChecked(m_stack->cantPeek);
+	layout->addWidget(modify);
+	layout->addWidget(remove);
+	layout->addWidget(abort);
+	layout->addWidget(peek);
+	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+	QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+	QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+	layout->addWidget(buttons);
+	if (dialog.exec() != QDialog::Accepted) {
+		return;
+	}
+	beginUndo("Protect Stack");
+	m_stack->cantModify = modify->isChecked();
+	m_stack->cantDelete = remove->isChecked();
+	m_stack->cantAbort = abort->isChecked();
+	m_stack->cantPeek = peek->isChecked();
+	touch();
+}
+
+void ZacCardWindow::deleteStack() {
+	if (!Alert::ask(QString("Delete “%1”? This removes the stack file.").arg(stackName()),
+			"Delete", "Cancel")) {
+		return;
+	}
+	if (!m_path.isEmpty()) {
+		QFile::remove(m_path);
+		const QFileInfo info(m_path);
+		QFile::remove(info.absolutePath() + "/" + info.completeBaseName() + ".rsrc");
+	}
+	m_modified = false;
+	close();
+}
+
+void ZacCardWindow::printCards(bool all) {
+	QPrinter printer(QPrinter::HighResolution);
+	printer.setColorMode(QPrinter::GrayScale);
+	QPrintDialog dialog(&printer, this);
+	dialog.setWindowTitle(all ? "Print Stack" : "Print Card");
+	if (dialog.exec() != QDialog::Accepted) {
+		return;
+	}
+	QPainter painter(&printer);
+	if (!painter.isActive()) {
+		Alert::ask("The printer couldn’t be opened.", "OK", QString());
+		return;
+	}
+	const int first = all ? 0 : m_current;
+	const int last = all ? int(m_stack->cards.size()) - 1 : m_current;
+	RenderState state;
+	const QRect page = printer.pageLayout().paintRectPixels(printer.resolution());
+	for (int i = first; i <= last; i++) {
+		if (i > first) {
+			printer.newPage();
+		}
+		const QImage image = m_renderer.render(i, state);
+		const QSize size = image.size().scaled(page.size(), Qt::KeepAspectRatio);
+		const QRect target(page.center() - QPoint(size.width() / 2, size.height() / 2), size);
+		painter.drawImage(target, image);
+	}
+}
+
 void ZacCardWindow::refresh() {
 	m_view->refresh();
 }
@@ -666,6 +855,9 @@ void ZacCardWindow::refresh() {
 void ZacCardWindow::goToCard(int index, bool remember) {
 	if (index < 0 || index >= int(m_stack->cards.size()) || index == m_current) {
 		return;
+	}
+	if (m_view) {
+		m_view->commitFieldEdit();
 	}
 	const bool messages = !m_engine.messagesLocked();
 	const int fromBg = card().backgroundId;
@@ -1084,6 +1276,125 @@ void ZacCardWindow::setText(const ObjectRef &o, const std::string &t) {
 	setPartText(*m_stack, card(), *p, o.backgroundPart, t);
 	touch();
 	refresh();
+}
+
+bool ZacCardWindow::findText(const std::string &text, const std::string &fieldName, bool whole) {
+	(void)whole;
+	const std::string needle = lowerAscii(text);
+	const std::string wanted = lowerAscii(fieldName);
+	if (needle.empty()) return false;
+	for (int i = 0; i < int(m_stack->cards.size()); i++) {
+		Card &candidate = m_stack->cards[size_t(i)];
+		const Background *bg = m_stack->background(candidate.backgroundId);
+		if (bg) {
+			for (const Part &part : bg->parts) {
+				if (part.isButton) continue;
+				if (!wanted.empty() && lowerAscii(part.name) != wanted) continue;
+				const PartContent *content = partText(*m_stack, candidate, part, true);
+				if (content && lowerAscii(content->text).find(needle) != std::string::npos) {
+					goToCard(i);
+					return true;
+				}
+			}
+		}
+		for (const Part &part : candidate.parts) {
+			if (part.isButton) continue;
+			if (!wanted.empty() && lowerAscii(part.name) != wanted) continue;
+			const PartContent *content = partText(*m_stack, candidate, part, false);
+			if (content && lowerAscii(content->text).find(needle) != std::string::npos) {
+				goToCard(i);
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+void ZacCardWindow::sortCards(const std::string &fieldName, bool ascending) {
+	const std::string wanted = lowerAscii(fieldName);
+	auto value = [this, &wanted](const Card &card) {
+		if (wanted.empty()) return lowerAscii(card.name);
+		const Background *bg = m_stack->background(card.backgroundId);
+		if (bg) {
+			for (const Part &part : bg->parts) {
+				if (part.isButton || lowerAscii(part.name) != wanted) continue;
+				if (const PartContent *content = partText(*m_stack, card, part, true)) {
+					return lowerAscii(content->text);
+				}
+			}
+		}
+		for (const Part &part : card.parts) {
+			if (part.isButton || lowerAscii(part.name) != wanted) continue;
+			if (const PartContent *content = partText(*m_stack, card, part, false)) {
+				return lowerAscii(content->text);
+			}
+		}
+		return std::string();
+	};
+	const int currentId = card().id;
+	beginUndo("Sort Cards");
+	std::stable_sort(m_stack->cards.begin(), m_stack->cards.end(),
+		[&value, ascending](const Card &a, const Card &b) {
+			const int order = value(a).compare(value(b));
+			return ascending ? order < 0 : order > 0;
+		});
+	const int index = m_stack->cardIndexById(currentId);
+	if (index >= 0) {
+		m_current = index;
+	}
+	touch();
+	updateMenus();
+	refresh();
+}
+
+bool ZacCardWindow::saveStack() {
+	return save();
+}
+
+void ZacCardWindow::markCard(bool marked) {
+	beginUndo(marked ? "Mark Card" : "Unmark Card");
+	card().marked = marked;
+	touch();
+	refresh();
+}
+
+void ZacCardWindow::showHome() {
+	QDialog dialog(this);
+	dialog.setWindowTitle("Home");
+	auto *layout = new QVBoxLayout(&dialog);
+	auto *welcome = new QLabel("ZacCard\n\nOpen a stack, make a new one, or read a short help card.", &dialog);
+	welcome->setAlignment(Qt::AlignCenter);
+	layout->addWidget(welcome);
+	auto *newButton = new QPushButton("New Stack…", &dialog);
+	auto *openButton = new QPushButton("Open Stack…", &dialog);
+	auto *helpButton = new QPushButton("ZacCard Help", &dialog);
+	auto *closeButton = new QPushButton("Close", &dialog);
+	layout->addWidget(newButton);
+	layout->addWidget(openButton);
+	layout->addWidget(helpButton);
+	layout->addWidget(closeButton);
+	QObject::connect(newButton, &QPushButton::clicked, &dialog, [this, &dialog] {
+		dialog.accept();
+		newStackDialog(this);
+	});
+	QObject::connect(openButton, &QPushButton::clicked, &dialog, [this, &dialog] {
+		dialog.accept();
+		openDialog(this);
+	});
+	QObject::connect(helpButton, &QPushButton::clicked, &dialog, [this] { showHelp(); });
+	QObject::connect(closeButton, &QPushButton::clicked, &dialog, &QDialog::accept);
+	dialog.exec();
+}
+
+void ZacCardWindow::showHelp() {
+	Alert::ask("ZacCard opens, edits and saves HyperCard stacks.\n\n"
+		"Browse: click buttons and edit unlocked fields.\n"
+		"Button/Field tools: drag out a part, double-click it for Info.\n"
+		"Paint tools: draw on the card, or turn on Edit > Background.\n"
+		"File: New Stack, Open, Save, Print.\n"
+		"Edit: Undo, Cut/Copy/Paste, New/Delete Card, Text Style.\n"
+		"Go > Home returns here; Go > Message opens the Message Box.",
+		"OK", QString());
 }
 
 bool ZacCardWindow::goTo(const ObjectRef &target) {

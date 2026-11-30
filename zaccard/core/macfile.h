@@ -41,4 +41,11 @@ bool loadMacFile(const std::string &path, MacFile &out, std::string &error);
 
 bool readFileLimited(const std::string &path, size_t limit, Bytes &out, std::string &error);
 
+/* Wrap two forks the way MacBinary and AppleSingle do, so a stack saved
+ * from one of those containers keeps its shape. */
+Bytes wrapMacBinary(const Bytes &dataFork, const Bytes &resourceFork, const std::string &name,
+	uint32_t type = fourCC("STAK"), uint32_t creator = fourCC("WILD"));
+Bytes wrapAppleSingle(const Bytes &dataFork, const Bytes &resourceFork,
+	uint32_t type = fourCC("STAK"), uint32_t creator = fourCC("WILD"));
+
 } // namespace zaccard

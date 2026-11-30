@@ -73,6 +73,12 @@ public:
 	void copyPart(bool cut);
 	void pastePart();
 	void clearPart();
+	void copyCard(bool cut);
+	void pasteCard();
+	void compactStack();
+	void protectStack();
+	void deleteStack();
+	void printCards(bool all);
 	/* One snapshot of the stack before an authoring change. Painting and
 	 * part edits keep the last twenty. */
 	void beginUndo(const QString &label);
@@ -100,6 +106,12 @@ public:
 	void setMessageBox(const std::string &text) override;
 	void showMessageBox(bool show) override;
 	void wait(int ticks) override;
+	bool findText(const std::string &text, const std::string &field, bool whole) override;
+	void sortCards(const std::string &field, bool ascending) override;
+	bool saveStack() override;
+	void markCard(bool marked) override;
+	void showHome() override;
+	void showHelp() override;
 
 protected:
 	void closeEvent(QCloseEvent *event) override;
@@ -129,5 +141,6 @@ private:
 	bool m_restoring = false;
 	std::unique_ptr<zaccard::Part> m_clipboard;
 	std::string m_clipboardText;
+	std::unique_ptr<zaccard::Card> m_cardClipboard;
 	int m_errorsShown = 0;
 };

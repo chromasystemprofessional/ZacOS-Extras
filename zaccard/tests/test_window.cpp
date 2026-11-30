@@ -9,7 +9,7 @@
 #include <QApplication>
 #include <QKeyEvent>
 #include <QMouseEvent>
-#include <QPlainTextEdit>
+#include <QTextEdit>
 #include <QTemporaryDir>
 #include <cstdio>
 
@@ -174,12 +174,21 @@ int main(int argc, char **argv) {
 		if (blank->stack().backgrounds[0].parts.size() == 1) {
 			CHECK(!blank->stack().backgrounds[0].parts[0].isButton);
 		}
+		/* Copy and paste the card. */
+		const int cardsBefore = int(blank->stack().cards.size());
+		blank->copyCard(false);
+		blank->pasteCard();
+		CHECK(int(blank->stack().cards.size()) == cardsBefore + 1);
+		CHECK(blank->currentCard() == cardsBefore);
+		blank->deleteCard();
+		CHECK(int(blank->stack().cards.size()) == cardsBefore);
+
 		blank->renderState().editBackground = false;
 		ZacCardWindow::setTool(Tool::Browse);
 
 		/* Clicking the field edits it in place; Return commits. */
 		click(view2, QPoint(30, 130));
-		auto *editor = view2->findChild<QPlainTextEdit *>();
+		auto *editor = view2->findChild<QTextEdit *>();
 		CHECK(editor != nullptr);
 		if (editor) {
 			editor->setPlainText("Hello");

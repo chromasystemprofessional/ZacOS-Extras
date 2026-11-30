@@ -580,9 +580,9 @@ bool chunkTypeWord(const std::string &w, ChunkType &type, bool plural) {
 /* Commands HyperCard had that ZacCard doesn't do yet: an honest error,
  * not "Can't understand". */
 const std::set<std::string> kUnsupportedCommands = {
-	"find", "sort", "print", "open", "close", "create", "delete", "domenu", "edit", "choose",
-	"click", "drag", "type", "select", "dial", "play", "flash", "mark", "unmark", "reset",
-	"save", "palette", "picture", "convert", "export", "import", "debug", "help", "start",
+	"print", "open", "close", "create", "delete", "domenu", "edit", "choose",
+	"click", "drag", "type", "select", "dial", "play", "flash", "reset",
+	"palette", "picture", "convert", "export", "import", "debug", "help", "start",
 	"stop", "enterinfield", "returninfield", "tabkey", "arrowkey", "enterkey", "returnkey",
 	"functionkey", "commandkeydown", "controlkey", "read", "write", "request", "reply",
 };
@@ -590,7 +590,7 @@ const std::set<std::string> kUnsupportedCommands = {
 const std::set<std::string> kBuiltinCommands = {
 	"put", "get", "go", "answer", "ask", "beep", "add", "subtract", "multiply", "divide",
 	"visual", "wait", "show", "hide", "set", "send", "push", "pop", "lock", "unlock", "do",
-	"global", "exit", "pass", "return", "next",
+	"global", "exit", "pass", "return", "next", "save", "mark", "unmark",
 };
 
 const std::set<std::string> kOneArgFunctions = {
@@ -1608,6 +1608,58 @@ struct Engine::Impl {
 			for (int i = 0; i < std::min(times, 10); i++) host.beep();
 			return Flow::Normal;
 		}
+		if (name == "find") {
+			bool whole = false;
+			if (c.accept("whole")) {
+				whole = true;
+			} else {
+				c.accept("chars") || c.accept("characters") || c.accept("words")
+					|| c.accept("string") || c.accept("text");
+			}
+			const std::string text = expression(c, f);
+			std::string field;
+			if (c.accept("in")) {
+				c.accept("field");
+				field = expression(c, f);
+			}
+			endOfCommand(c, name);
+			if (!host.findText(text, field, whole)) {
+				e.m_result = "Not found";
+				host.beep();
+			} else {
+				e.m_result = text;
+			}
+			return Flow::Normal;
+		}
+		if (name == "sort") {
+			c.accept("cards") || c.accept("card");
+			std::string field;
+			if (c.accept("by")) {
+				c.accept("field");
+				field = expression(c, f);
+			}
+			bool ascending = true;
+			if (c.accept("descending")) {
+				ascending = false;
+			} else {
+				c.accept("ascending");
+			}
+			endOfCommand(c, name);
+			host.sortCards(field, ascending);
+			return Flow::Normal;
+		}
+		if (name == "save") {
+			endOfCommand(c, name);
+			if (!host.saveStack()) fail("The stack couldn't be saved.");
+			return Flow::Normal;
+		}
+		if (name == "mark" || name == "unmark") {
+			const bool marked = name == "mark";
+			c.accept("card") || c.accept("cd");
+			endOfCommand(c, name);
+			host.markCard(marked);
+			return Flow::Normal;
+		}
 		if (name == "add" || name == "subtract") {
 			const double amount = number(expression(c, f));
 			c.expect(name == "add" ? "to" : "from", "Can't understand arguments of command " + name + ".");
@@ -1746,8 +1798,15 @@ struct Engine::Impl {
 			host.goBack();
 			return;
 		}
-		if (c.isAny({ "home", "help" })) {
-			fail("ZacCard can't go " + c.peek()->text + ": there is no " + c.peek()->text + " stack yet.");
+		if (c.accept("home")) {
+			endOfCommand(c, "go");
+			host.showHome();
+			return;
+		}
+		if (c.accept("help")) {
+			endOfCommand(c, "go");
+			host.showHelp();
+			return;
 		}
 		if (c.isAny({ "forth", "recent" })) {
 			fail("ZacCard can't go " + c.peek()->text + " yet.");
