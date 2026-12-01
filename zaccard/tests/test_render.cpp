@@ -99,6 +99,11 @@ static void testSamples() {
 		auto stack = openStackFile(QFile::encodeName(path).toStdString(), info, error);
 		if (!stack) {
 			printf("%s: not opened: %s\n", qPrintable(name), error.c_str());
+			/* HyperCard 2.4's "Stack Templates" has a damaged master
+			 * block size; a linear scan must not hide it. */
+			if (name == "TestStrangeFlags.stack") {
+				CHECK(false);
+			}
 			continue;
 		}
 		CardRenderer renderer(*stack);
