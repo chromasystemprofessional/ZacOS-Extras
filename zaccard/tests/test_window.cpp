@@ -121,6 +121,11 @@ int main(int argc, char **argv) {
 			CHECK(!ToolsPalette::instance()->isVisible());
 			for (QAction *action : blank->menuBar()->actions()) {
 				if (action->text() != "Tools" || !action->menu()) continue;
+				action->menu()->popup(blank->mapToGlobal(QPoint(100, 100)));
+				QApplication::processEvents();
+				CHECK(grid->isVisible());
+				CHECK(action->menu()->size().height() >= 145);
+				action->menu()->hide();
 				const QRect r = blank->menuBar()->actionGeometry(action);
 				const QPoint local = r.center();
 				const QPoint global = blank->menuBar()->mapToGlobal(local);

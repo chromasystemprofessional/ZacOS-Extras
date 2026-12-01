@@ -145,6 +145,7 @@ private:
 	QMenu *m_toolsMenu = nullptr;
 	QPoint m_toolsPress, m_toolsStart;
 	bool m_toolsPressed = false, m_toolsDragging = false;
+	bool m_toolsMenuShowsGrid = false;
 	std::vector<std::pair<QString, zaccard::Stack>> m_undo, m_redo;
 	bool m_restoring = false;
 	std::unique_ptr<zaccard::Part> m_clipboard;

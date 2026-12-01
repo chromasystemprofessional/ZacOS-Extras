@@ -417,7 +417,12 @@ void ZacCardWindow::buildMenus() {
 	disabled(go, "Next Window", QKeySequence("Ctrl+L"));
 
 	m_toolsMenu = menuBar()->addMenu("Tools");
-	connect(m_toolsMenu, &QMenu::aboutToShow, this, [this] { rebuildToolsMenu(m_toolsMenu); });
+	connect(m_toolsMenu, &QMenu::aboutToShow, this, [this] {
+		const bool showGrid = !ToolsPalette::instance()->isVisible();
+		if (showGrid != m_toolsMenuShowsGrid) {
+			rebuildToolsMenu(m_toolsMenu);
+		}
+	});
 	rebuildToolsMenu(m_toolsMenu);
 	auto *browseShortcut = new QAction(this);
 	browseShortcut->setShortcut(QKeySequence("Ctrl+Tab"));
@@ -447,7 +452,8 @@ void ZacCardWindow::buildMenus() {
 void ZacCardWindow::rebuildToolsMenu(QMenu *tools) {
 	tools->clear();
 	ToolsPalette *palette = ToolsPalette::instance();
-	if (!palette->isVisible()) {
+	m_toolsMenuShowsGrid = !palette->isVisible();
+	if (m_toolsMenuShowsGrid) {
 		/* The same grid, with the same size, as the floating palette. */
 		tools->setStyleSheet("QMenu { background: white; border: 1px solid black; padding: 0px; }"
 			"QMenu::item { padding: 0px; }");
