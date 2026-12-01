@@ -7,7 +7,6 @@
 #include "zaccardwindow.h"
 
 #include <QApplication>
-#include <QCursor>
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMenuBar>
@@ -108,47 +107,25 @@ int main(int argc, char **argv) {
 	CHECK(now == QByteArray(reinterpret_cast<const char *>(bytes.data()), qsizetype(bytes.size())));
 
 	/* A new blank stack: one white card, and it can be saved and opened. */
-	ToolsPalette::instance()->hide();
 	ZacCardWindow *blank = ZacCardWindow::createBlank(320, 200);
 	CHECK(blank != nullptr);
 	if (blank) {
 		CHECK(blank->windowTitle() == "Untitled");
-		QWidget *barWidget = blank->findChild<QWidget *>("toolsBar");
-		auto *bar = static_cast<ToolsBar *>(barWidget);
-		QWidget *panel = blank->findChild<QWidget *>("toolsPanel");
-		CHECK(bar != nullptr && panel != nullptr && !panel->isVisible());
-		if (bar && panel) {
-			const QPoint local(10, 5);
-			const QPoint global = bar->mapToGlobal(local);
+		CHECK(ToolsPalette::instance()->isVisible());
+		auto *grid = static_cast<ToolGrid *>(ToolsPalette::instance());
+		CHECK(grid != nullptr);
+		if (grid) {
+			const QPoint local(2 * 30 + 15, 1 * 24 + 12); /* Pencil */
+			const QPoint global = grid->mapToGlobal(local);
 			QMouseEvent press(QEvent::MouseButtonPress, local, global, Qt::LeftButton,
 				Qt::LeftButton, Qt::NoModifier);
-			QApplication::sendEvent(bar, &press);
-			CHECK(panel->isVisible());
-			QWidget *gridWidget = panel->findChild<QWidget *>("toolGrid");
-			auto *grid = static_cast<ToolGrid *>(gridWidget);
-			CHECK(grid != nullptr);
-			if (grid) {
-				const QPoint local(2 * 30 + 15, 1 * 24 + 12);
-				const QPoint global = grid->mapToGlobal(local);
-				QMouseEvent gp(QEvent::MouseButtonPress, local, global, Qt::LeftButton,
-					Qt::LeftButton, Qt::NoModifier);
-				QApplication::sendEvent(grid, &gp);
-				QMouseEvent gr(QEvent::MouseButtonRelease, local, global, Qt::LeftButton,
-					Qt::NoButton, Qt::NoModifier);
-				QApplication::sendEvent(grid, &gr);
-				CHECK(ZacCardWindow::tool() == Tool::Pencil);
-				CHECK(!panel->isVisible());
-			}
-			/* Dropping below the panel detaches it into the floating palette. */
-			QApplication::sendEvent(bar, &press);
-			CHECK(panel->isVisible());
-			const QPoint below = panel->mapToGlobal(QPoint(0, panel->height() + 20));
-			QCursor::setPos(below);
-			panel->hide();
-			CHECK(ToolsPalette::instance()->isVisible());
-			ToolsPalette::instance()->hide();
-			ZacCardWindow::setTool(Tool::Browse);
+			QApplication::sendEvent(grid, &press);
+			QMouseEvent release(QEvent::MouseButtonRelease, local, global, Qt::LeftButton,
+				Qt::NoButton, Qt::NoModifier);
+			QApplication::sendEvent(grid, &release);
+			CHECK(ZacCardWindow::tool() == Tool::Pencil);
 		}
+		ZacCardWindow::setTool(Tool::Browse);
 		CHECK(blank->stack().cards.size() == 1 && blank->stack().backgrounds.size() == 1);
 		CHECK(blank->stack().width == 320 && blank->stack().height == 200);
 		const QImage card = blank->renderer().render(0, blank->renderState());

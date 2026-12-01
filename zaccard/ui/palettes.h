@@ -83,24 +83,6 @@ private:
 /* The in-window Tools title. Press it to drop the icon panel down; drag to
  * a tool and release to choose it, or drag below the panel to detach it into
  * the floating ToolsPalette. */
-class QMenu;
-
-class ToolsBar : public QWidget {
-public:
-	explicit ToolsBar(QWidget *parent = nullptr);
-
-protected:
-	void paintEvent(QPaintEvent *) override;
-	void mousePressEvent(QMouseEvent *) override;
-
-private:
-	QRect titleRect() const;
-
-	QMenu *m_menu = nullptr;
-	ToolGrid *m_grid = nullptr;
-	bool m_picked = false;
-};
-
 /* A Get Info box: properties as label/value rows, and the script, read-only. */
 class InfoDialog : public QDialog {
 public:

@@ -14,6 +14,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QGuiApplication>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLayout>
@@ -23,6 +24,7 @@
 #include <QPrinter>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QScreen>
 #include <QSpinBox>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -167,13 +169,7 @@ ZacCardWindow::ZacCardWindow(const QString &path, std::unique_ptr<Stack> stack, 
 	updateTitle();
 	m_view = new CardView(this);
 	m_view->setObjectName("cardView");
-	QWidget *central = new QWidget(this);
-	auto *centralLayout = new QVBoxLayout(central);
-	centralLayout->setContentsMargins(0, 0, 0, 0);
-	centralLayout->setSpacing(0);
-	centralLayout->addWidget(new ToolsBar(central));
-	centralLayout->addWidget(m_view);
-	setCentralWidget(central);
+	setCentralWidget(m_view);
 	buildMenus();
 	updateMenus();
 	/* HyperCard's card window is exactly the card: no resizing, no zooming past it */
@@ -181,6 +177,15 @@ ZacCardWindow::ZacCardWindow(const QString &path, std::unique_ptr<Stack> stack, 
 	m_view->setFocus();
 	s_windows.push_back(this);
 	s_active = this;
+	if (s_windows.size() == 1) {
+		ToolsPalette *palette = ToolsPalette::instance();
+		if (QScreen *screen = QGuiApplication::primaryScreen()) {
+			const QRect area = screen->availableGeometry();
+			palette->move(area.right() - palette->width() - 20, area.top() + 40);
+		}
+		palette->show();
+		palette->raise();
+	}
 }
 
 ZacCardWindow::~ZacCardWindow() {
@@ -423,6 +428,18 @@ void ZacCardWindow::buildMenus() {
 	browseShortcut->setShortcut(QKeySequence("Ctrl+Tab"));
 	connect(browseShortcut, &QAction::triggered, this, [] { setTool(Tool::Browse); });
 	addAction(browseShortcut);
+	auto *toolsShortcut = new QAction(this);
+	toolsShortcut->setShortcut(QKeySequence("Ctrl+Shift+T"));
+	connect(toolsShortcut, &QAction::triggered, this, [] {
+		ToolsPalette *palette = ToolsPalette::instance();
+		if (palette->isVisible()) {
+			palette->hide();
+		} else {
+			palette->show();
+			palette->raise();
+		}
+	});
+	addAction(toolsShortcut);
 
 	QMenu *objects = menuBar()->addMenu("Objects");
 	objects->addAction("Button Info…", this, [this] {

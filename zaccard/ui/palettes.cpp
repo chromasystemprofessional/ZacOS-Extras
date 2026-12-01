@@ -12,11 +12,9 @@
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
-#include <QCursor>
 #include <QHideEvent>
 #include <QKeyEvent>
 #include <QLabel>
-#include <QMenu>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
@@ -28,7 +26,6 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QVBoxLayout>
-#include <QWidgetAction>
 
 using namespace zaccard;
 
@@ -352,84 +349,6 @@ ToolsPalette::ToolsPalette() : ToolGrid(false) {
 	setWindowFlags(Qt::Tool);
 	setWindowTitle("Tools");
 	setFixedSize(sizeHint());
-}
-
-/* ---- the in-window Tools title ------------------------------------------- */
-
-ToolsBar::ToolsBar(QWidget *parent) : QWidget(parent) {
-	setObjectName("toolsBar");
-	setFixedHeight(18);
-	setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-	m_menu = new QMenu(this);
-	m_menu->setObjectName("toolsPanel");
-	m_menu->setWindowFlags(m_menu->windowFlags() | Qt::FramelessWindowHint);
-	m_menu->setStyleSheet("QMenu { background: white; border: 1px solid black; padding: 0px; }"
-		"QMenu::item { padding: 0px; }");
-	m_grid = new ToolGrid(false, m_menu);
-	m_grid->picked = [this] {
-		m_picked = true;
-		m_menu->hide();
-	};
-	auto *action = new QWidgetAction(m_menu);
-	action->setDefaultWidget(m_grid);
-	m_menu->addAction(action);
-	connect(m_menu, &QMenu::aboutToShow, this, [this] { update(); });
-	connect(m_menu, &QMenu::aboutToHide, this, [this] {
-		const QPoint cursor = QCursor::pos();
-		if (!m_picked && cursor.y() > m_menu->geometry().bottom() + 2) {
-			/* Dragged below the panel: leave it floating under the pointer. */
-			ToolsPalette *palette = ToolsPalette::instance();
-			palette->move(cursor - QPoint(palette->width() / 2, 4));
-			palette->show();
-			palette->raise();
-			palette->activateWindow();
-		}
-		m_picked = false;
-		update();
-	});
-}
-
-QRect ToolsBar::titleRect() const {
-	QFont font("ZacOS 9 System");
-	font.setPixelSize(12);
-	font.setStyleStrategy(QFont::NoAntialias);
-	const int width = QFontMetrics(font).horizontalAdvance("Tools") + 18;
-	return QRect(0, 0, width, height());
-}
-
-void ToolsBar::paintEvent(QPaintEvent *) {
-	QPainter p(this);
-	p.fillRect(rect(), QColor(0xDD, 0xDD, 0xDD));
-	p.setPen(QColor(0x80, 0x80, 0x80));
-	p.drawLine(0, height() - 1, width(), height() - 1);
-	const bool open = m_menu && m_menu->isVisible();
-	const QRect title = titleRect();
-	if (open) {
-		p.fillRect(title, Qt::black);
-	}
-	QFont font("ZacOS 9 System");
-	font.setPixelSize(12);
-	font.setStyleStrategy(QFont::NoAntialias);
-	p.setFont(font);
-	p.setPen(open ? Qt::white : Qt::black);
-	p.drawText(title.adjusted(8, 0, 0, 0), Qt::AlignVCenter | Qt::AlignLeft, "Tools");
-}
-
-void ToolsBar::mousePressEvent(QMouseEvent *e) {
-	if (e->button() != Qt::LeftButton || !titleRect().contains(e->position().toPoint())) {
-		return;
-	}
-	if (m_menu->isVisible()) {
-		m_menu->hide();
-		return;
-	}
-	if (ToolsPalette::instance()->isVisible()) {
-		ToolsPalette::instance()->hide();
-	}
-	m_picked = false;
-	m_menu->popup(mapToGlobal(QPoint(0, height())));
-	m_grid->arm();
-	update();
 }
 
 /* ---- Info dialogs ---- */
