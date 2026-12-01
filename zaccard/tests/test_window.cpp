@@ -105,6 +105,7 @@ int main(int argc, char **argv) {
 	CHECK(now == QByteArray(reinterpret_cast<const char *>(bytes.data()), qsizetype(bytes.size())));
 
 	/* A new blank stack: one white card, and it can be saved and opened. */
+	ToolsPalette::instance()->hide();
 	ZacCardWindow *blank = ZacCardWindow::createBlank(320, 200);
 	CHECK(blank != nullptr);
 	if (blank) {

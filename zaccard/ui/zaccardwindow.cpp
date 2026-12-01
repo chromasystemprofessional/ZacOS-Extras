@@ -7,6 +7,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QCloseEvent>
+#include <QCursor>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QElapsedTimer>
@@ -175,6 +176,11 @@ ZacCardWindow::ZacCardWindow(const QString &path, std::unique_ptr<Stack> stack, 
 	m_view->setFocus();
 	s_windows.push_back(this);
 	s_active = this;
+	if (s_windows.size() == 1) {
+		ToolsPalette *palette = ToolsPalette::instance();
+		palette->show();
+		palette->raise();
+	}
 }
 
 ZacCardWindow::~ZacCardWindow() {
@@ -414,25 +420,8 @@ void ZacCardWindow::buildMenus() {
 	disabled(go, "Next Window", QKeySequence("Ctrl+L"));
 
 	QMenu *tools = menuBar()->addMenu("Tools");
-	auto *toolGrid = new ToolGrid(true, tools);
-	toolGrid->detachRequested = [this, tools](QPoint at) {
-		tools->hide();
-		ToolsPalette *palette = ToolsPalette::instance();
-		palette->move(at);
-		palette->show();
-		palette->raise();
-		palette->activateWindow();
-	};
-	auto *toolGridAction = new QWidgetAction(tools);
-	toolGridAction->setDefaultWidget(toolGrid);
-	tools->addAction(toolGridAction);
-	tools->addSeparator();
-	tools->addAction("Floating Tools", this, [] {
-		ToolsPalette *palette = ToolsPalette::instance();
-		palette->show();
-		palette->raise();
-		palette->activateWindow();
-	});
+	connect(tools, &QMenu::aboutToShow, this, [this, tools] { rebuildToolsMenu(tools); });
+	rebuildToolsMenu(tools);
 	auto *browseShortcut = new QAction(this);
 	browseShortcut->setShortcut(QKeySequence("Ctrl+Tab"));
 	connect(browseShortcut, &QAction::triggered, this, [] { setTool(Tool::Browse); });
@@ -456,6 +445,36 @@ void ZacCardWindow::buildMenus() {
 	objects->addAction("New Button", this, [this] { newPart(true); });
 	objects->addAction("New Field", this, [this] { newPart(false); });
 	objects->addAction("New Background", this, [this] { newBackground(); });
+}
+
+void ZacCardWindow::rebuildToolsMenu(QMenu *tools) {
+	tools->clear();
+	ToolsPalette *palette = ToolsPalette::instance();
+	if (!palette->isVisible()) {
+		auto *grid = new ToolGrid(true, tools);
+		grid->detachRequested = [this, tools](QPoint at) {
+			tools->hide();
+			ToolsPalette *floating = ToolsPalette::instance();
+			floating->move(at);
+			floating->show();
+			floating->raise();
+			floating->activateWindow();
+		};
+		auto *gridAction = new QWidgetAction(tools);
+		gridAction->setDefaultWidget(grid);
+		tools->addAction(gridAction);
+		tools->addSeparator();
+		tools->addAction("Detach Tools", this, [palette] {
+			palette->move(QCursor::pos());
+			palette->show();
+			palette->raise();
+			palette->activateWindow();
+		});
+	} else {
+		tools->addAction("Hide Tools Palette", this, [palette] { palette->hide(); });
+	}
+	tools->addSeparator();
+	tools->addAction("Browse Tool", this, [] { setTool(Tool::Browse); });
 }
 
 void ZacCardWindow::updateMenus() {

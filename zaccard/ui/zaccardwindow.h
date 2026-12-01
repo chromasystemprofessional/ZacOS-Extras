@@ -18,6 +18,7 @@
 #include <vector>
 
 class QAction;
+class QMenu;
 class CardView;
 
 class ZacCardWindow : public QMainWindow, public zaccard::hypertalk::Host {
@@ -121,6 +122,7 @@ protected:
 
 private:
 	void buildMenus();
+	void rebuildToolsMenu(QMenu *tools);
 	void updateMenus();
 	void updateTitle();
 	zaccard::Part *findPart(const zaccard::hypertalk::ObjectRef &ref, zaccard::Layer **layer = nullptr);
