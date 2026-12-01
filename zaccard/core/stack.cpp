@@ -9,7 +9,7 @@ namespace zaccard {
 
 namespace {
 
-constexpr uint32_t kSTAK = fourCC("STAK"), kMAST = fourCC("MAST"), kLIST = fourCC("LIST"),
+constexpr uint32_t kSTAK = fourCC("STAK"), kLIST = fourCC("LIST"),
 	kPAGE = fourCC("PAGE"), kCARD = fourCC("CARD"), kBKGD = fourCC("BKGD"),
 	kBMAP = fourCC("BMAP"), kSTBL = fourCC("STBL"), kFTBL = fourCC("FTBL"),
 	kFREE = fourCC("FREE"), kTAIL = fourCC("TAIL");
@@ -39,15 +39,6 @@ struct Parser {
 		if (stack.warnings.size() < 200) {
 			stack.warnings.push_back(w);
 		}
-	}
-
-	bool block(uint32_t type, int id, Reader &out) const {
-		auto it = stack.blocks.find({ type, id });
-		if (it == stack.blocks.end()) {
-			return false;
-		}
-		out = file.sub(it->second.offset, it->second.size);
-		return true;
 	}
 
 	void scanBlocks(size_t start) {
@@ -83,37 +74,17 @@ struct Parser {
 		}
 	}
 
-	/* The Master Block maps IDs to offsets; it is used only for blocks the
-	 * sequential scan missed (a damaged size field earlier in the file). */
-	bool findViaMaster(uint32_t type, int id, Reader &out) {
-		Reader master;
-		if (!block(kMAST, -1, master)) {
-			return false;
-		}
-		const uint32_t u = uint32_t(id);
-		const size_t slot = size_t(u >> 15) * 0x200 + size_t((u >> 8) & 0x7F) * 4;
-		if (slot < 0x20 || !master.has(slot, 4)) {
-			return false;
-		}
-		const uint32_t entry = master.u32(slot);
-		if ((entry & 0xFF) != (u & 0xFF)) {
-			return false;
-		}
-		const size_t offset = size_t(entry >> 8) * 0x20;
-		if (!file.has(offset, 12) || file.u32(offset + 4) != type || file.s32(offset + 8) != id) {
-			return false;
-		}
-		const uint32_t size = file.u32(offset);
-		if (size < 12 || !file.has(offset, size)) {
-			return false;
-		}
-		stack.blocks[{ type, id }] = Stack::BlockRef{ offset, size };
-		out = file.sub(offset, size);
-		return true;
-	}
-
+	/* The master block is the stack's own index. It is the source of truth
+	 * for every block: HyperCard's "Stack Templates" (and stacks compacted
+	 * by it) can carry a damaged size field that stops a linear scan. */
 	bool find(uint32_t type, int id, Reader &out) {
-		return block(type, id, out) || findViaMaster(type, id, out);
+		Stack::BlockRef ref;
+		if (!stack.findBlock(type, id, ref)) {
+			return false;
+		}
+		stack.blocks[{ type, id }] = ref;
+		out = file.sub(ref.offset, ref.size);
+		return true;
 	}
 
 	void parseStyles(int id) {
@@ -292,21 +263,48 @@ struct Parser {
 	}
 
 	void parseBackgrounds() {
-		for (const auto &entry : stack.blocks) {
-			if (entry.first.first != kBKGD) {
-				continue;
+		/* HyperCard orders backgrounds by a linked list, not by where the
+		 * blocks happen to sit in the file. Following it also finds
+		 * backgrounds after a block whose size field is damaged. */
+		const int first = int(file.s32(0x28));
+		std::set<int> seen;
+		int id = first;
+		while (id != 0 && seen.insert(id).second) {
+			Reader r;
+			if (!find(kBKGD, id, r)) {
+				warn("Background ID " + std::to_string(id) + " is missing.");
+				break;
 			}
-			const Reader r = file.sub(entry.second.offset, entry.second.size);
 			Background bg;
 			parseLayerFlags(r, bg);
 			bg.cardCount = int(r.u32(0x18 + shift));
 			parseLayer(r, size_t(0x32 + shift), bg, "Background ID " + std::to_string(bg.id));
+			const int next = r.s32(0x1C + shift);
 			stack.backgrounds.push_back(std::move(bg));
+			if (next == first || next == id) {
+				break;
+			}
+			id = next;
 		}
-		std::sort(stack.backgrounds.begin(), stack.backgrounds.end(),
-			[this](const Background &a, const Background &b) {
-				return stack.blocks[{ kBKGD, a.id }].offset < stack.blocks[{ kBKGD, b.id }].offset;
-			});
+		/* A stack with no usable chain (or an old/corrupt one) still gets
+		 * its scanned backgrounds, in file order, as before. */
+		if (stack.backgrounds.empty()) {
+			for (const auto &entry : stack.blocks) {
+				if (entry.first.first != kBKGD) {
+					continue;
+				}
+				const Reader r = file.sub(entry.second.offset, entry.second.size);
+				Background bg;
+				parseLayerFlags(r, bg);
+				bg.cardCount = int(r.u32(0x18 + shift));
+				parseLayer(r, size_t(0x32 + shift), bg, "Background ID " + std::to_string(bg.id));
+				stack.backgrounds.push_back(std::move(bg));
+			}
+			std::sort(stack.backgrounds.begin(), stack.backgrounds.end(),
+				[this](const Background &a, const Background &b) {
+					return stack.blocks[{ kBKGD, a.id }].offset < stack.blocks[{ kBKGD, b.id }].offset;
+				});
+		}
 	}
 
 	/* The card order, from the List Block and its pages. */
@@ -388,6 +386,15 @@ struct Parser {
 			return false;
 		}
 		shift = stack.isV2() ? 0 : -4;
+		/* The master block offset is in the stack header, so it is known
+		 * even when the master block's own size field is damaged. */
+		const size_t master = size_t(r.u32(0x18));
+		if (master == 0 || !r.has(master, 12)) {
+			warn("The master block offset is damaged; blocks are read in file order.");
+			stack.masterOffset = 0;
+		} else {
+			stack.masterOffset = master;
+		}
 		const uint16_t protection = r.u16(0x4C);
 		stack.cantPeek = (protection >> 10) & 1;
 		stack.cantAbort = (protection >> 11) & 1;
@@ -565,18 +572,50 @@ int Stack::cardIndexById(int id) const {
 	return -1;
 }
 
+bool Stack::findBlock(uint32_t type, int id, BlockRef &out) const {
+	const auto it = blocks.find({ type, id });
+	if (it != blocks.end()) {
+		out = it->second;
+		return true;
+	}
+	if (!data || masterOffset == 0) {
+		return false;
+	}
+	const Reader master(*data);
+	const uint32_t u = uint32_t(id);
+	const size_t slot = size_t(u >> 15) * 0x200 + size_t((u >> 8) & 0x7F) * 4;
+	if (slot < 0x20 || !master.has(masterOffset + slot, 4)) {
+		return false;
+	}
+	const uint32_t entry = master.u32(masterOffset + slot);
+	if ((entry & 0xFF) != (u & 0xFF)) {
+		return false;
+	}
+	const size_t offset = size_t(entry >> 8) * 0x20;
+	if (!master.has(offset, 12) || master.u32(offset + 4) != type
+			|| master.s32(offset + 8) != id) {
+		return false;
+	}
+	const uint32_t size = master.u32(offset);
+	if (size < 12 || !master.has(offset, size)) {
+		return false;
+	}
+	out = BlockRef{ offset, size };
+	return true;
+}
+
 bool Stack::bitmap(int bitmapId, MaskedBitmap &out, std::string &error) const {
 	const auto edited = bitmaps.find(bitmapId);
 	if (edited != bitmaps.end()) {
 		out = edited->second;
 		return true;
 	}
-	auto it = blocks.find({ fourCC("BMAP"), bitmapId });
-	if (it == blocks.end() || !data) {
+	BlockRef ref;
+	if (!data || !findBlock(fourCC("BMAP"), bitmapId, ref)) {
 		error = "Picture ID " + std::to_string(bitmapId) + " is missing.";
 		return false;
 	}
-	const Reader block = Reader(*data).sub(it->second.offset, it->second.size);
+	const Reader block = Reader(*data).sub(ref.offset, ref.size);
 	return decodeBitmapBlock(block, isV2(), out, error);
 }
 
