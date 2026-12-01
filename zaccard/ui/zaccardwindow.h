@@ -119,6 +119,7 @@ public:
 protected:
 	void closeEvent(QCloseEvent *event) override;
 	void changeEvent(QEvent *event) override;
+	bool eventFilter(QObject *object, QEvent *event) override;
 
 private:
 	void buildMenus();
@@ -141,6 +142,9 @@ private:
 	QAction *m_prev = nullptr, *m_next = nullptr, *m_first = nullptr, *m_last = nullptr;
 	QAction *m_back = nullptr;
 	QAction *m_undoAction = nullptr, *m_redoAction = nullptr;
+	QMenu *m_toolsMenu = nullptr;
+	QPoint m_toolsPress, m_toolsStart;
+	bool m_toolsPressed = false, m_toolsDragging = false;
 	std::vector<std::pair<QString, zaccard::Stack>> m_undo, m_redo;
 	bool m_restoring = false;
 	std::unique_ptr<zaccard::Part> m_clipboard;

@@ -70,11 +70,11 @@ at a local copy (test `zaccard-render`).
   open/close for stack, background and card.
 - Go menu, Back, arrow keys and the Message Box.
 - Authoring:
-  - The floating **Tools** palette opens with the first stack window. While
-    it is open, the **Tools** menu has only **Hide Tools Palette** and
-    **Browse Tool**; the tool icons are in the palette, not the menu. Close
-    the palette and the Tools menu shows the 3 × 6 icon grid again; its
-    dotted top grip detaches it back into the floating palette.
+  - Clicking **Tools** in the menu bar shows the same 3 × 6 icon panel as
+    the floating palette. Press on **Tools** and drag down and away from the
+    menu bar to detach it; the panel follows the pointer. While it floats,
+    the Tools menu has **Hide Tools Palette** and **Browse Tool**, not the
+    tool grid. Close the palette and the icon panel returns to the menu.
   - **File > New Stack…** and a blank untitled stack when ZacCard starts with
     no document; **Save** and **Save As…** write it back, keeping the
     original MacBinary or AppleSingle container and resource fork.

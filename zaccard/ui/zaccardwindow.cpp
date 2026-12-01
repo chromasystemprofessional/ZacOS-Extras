@@ -7,7 +7,6 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QCloseEvent>
-#include <QCursor>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QElapsedTimer>
@@ -19,6 +18,7 @@
 #include <QLabel>
 #include <QLayout>
 #include <QMenuBar>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPrintDialog>
 #include <QPrinter>
@@ -176,14 +176,11 @@ ZacCardWindow::ZacCardWindow(const QString &path, std::unique_ptr<Stack> stack, 
 	m_view->setFocus();
 	s_windows.push_back(this);
 	s_active = this;
-	if (s_windows.size() == 1) {
-		ToolsPalette *palette = ToolsPalette::instance();
-		palette->show();
-		palette->raise();
-	}
+	qApp->installEventFilter(this);
 }
 
 ZacCardWindow::~ZacCardWindow() {
+	qApp->removeEventFilter(this);
 	s_windows.erase(std::remove(s_windows.begin(), s_windows.end(), this), s_windows.end());
 }
 
@@ -419,9 +416,9 @@ void ZacCardWindow::buildMenus() {
 	disabled(go, "Scroll", QKeySequence("Ctrl+E"));
 	disabled(go, "Next Window", QKeySequence("Ctrl+L"));
 
-	QMenu *tools = menuBar()->addMenu("Tools");
-	connect(tools, &QMenu::aboutToShow, this, [this, tools] { rebuildToolsMenu(tools); });
-	rebuildToolsMenu(tools);
+	m_toolsMenu = menuBar()->addMenu("Tools");
+	connect(m_toolsMenu, &QMenu::aboutToShow, this, [this] { rebuildToolsMenu(m_toolsMenu); });
+	rebuildToolsMenu(m_toolsMenu);
 	auto *browseShortcut = new QAction(this);
 	browseShortcut->setShortcut(QKeySequence("Ctrl+Tab"));
 	connect(browseShortcut, &QAction::triggered, this, [] { setTool(Tool::Browse); });
@@ -451,30 +448,18 @@ void ZacCardWindow::rebuildToolsMenu(QMenu *tools) {
 	tools->clear();
 	ToolsPalette *palette = ToolsPalette::instance();
 	if (!palette->isVisible()) {
-		auto *grid = new ToolGrid(true, tools);
-		grid->detachRequested = [this, tools](QPoint at) {
-			tools->hide();
-			ToolsPalette *floating = ToolsPalette::instance();
-			floating->move(at);
-			floating->show();
-			floating->raise();
-			floating->activateWindow();
-		};
+		/* The same grid, with the same size, as the floating palette. */
+		tools->setStyleSheet("QMenu { background: white; border: 1px solid black; padding: 0px; }"
+			"QMenu::item { padding: 0px; }");
+		auto *grid = new ToolGrid(false, tools);
 		auto *gridAction = new QWidgetAction(tools);
 		gridAction->setDefaultWidget(grid);
 		tools->addAction(gridAction);
-		tools->addSeparator();
-		tools->addAction("Detach Tools", this, [palette] {
-			palette->move(QCursor::pos());
-			palette->show();
-			palette->raise();
-			palette->activateWindow();
-		});
 	} else {
+		tools->setStyleSheet(QString());
 		tools->addAction("Hide Tools Palette", this, [palette] { palette->hide(); });
+		tools->addAction("Browse Tool", this, [] { setTool(Tool::Browse); });
 	}
-	tools->addSeparator();
-	tools->addAction("Browse Tool", this, [] { setTool(Tool::Browse); });
 }
 
 void ZacCardWindow::updateMenus() {
@@ -1583,6 +1568,49 @@ void ZacCardWindow::changeEvent(QEvent *event) {
 		s_active = this;
 	}
 	QMainWindow::changeEvent(event);
+}
+
+/* A press on the Tools title followed by a drag detaches the icon panel:
+ * the menu bar's menu becomes the floating Tools palette, which follows
+ * the pointer until the button is released. */
+bool ZacCardWindow::eventFilter(QObject *object, QEvent *event) {
+	if (!m_toolsMenu) {
+		return QMainWindow::eventFilter(object, event);
+	}
+	if (event->type() == QEvent::MouseButtonPress) {
+		auto *mouse = static_cast<QMouseEvent *>(event);
+		if (mouse->button() == Qt::LeftButton &&
+				menuBar()->actionAt(menuBar()->mapFromGlobal(mouse->globalPosition().toPoint()))
+					== m_toolsMenu->menuAction()) {
+			m_toolsPress = mouse->globalPosition().toPoint();
+			m_toolsPressed = true;
+			m_toolsDragging = false;
+		}
+	} else if (event->type() == QEvent::MouseMove && m_toolsPressed) {
+		auto *mouse = static_cast<QMouseEvent *>(event);
+		if (!(mouse->buttons() & Qt::LeftButton)) {
+			m_toolsPressed = m_toolsDragging = false;
+		} else {
+			const QPoint global = mouse->globalPosition().toPoint();
+			const QPoint delta = global - m_toolsPress;
+			if (!m_toolsDragging && delta.manhattanLength() > 8) {
+				m_toolsDragging = true;
+				m_toolsStart = m_toolsMenu->isVisible() ? m_toolsMenu->pos()
+					: m_toolsPress + QPoint(-45, 24);
+				m_toolsMenu->hide();
+				ToolsPalette *palette = ToolsPalette::instance();
+				palette->move(m_toolsStart);
+				palette->show();
+				palette->raise();
+				palette->activateWindow();
+			} else if (m_toolsDragging) {
+				ToolsPalette::instance()->move(m_toolsStart + delta);
+			}
+		}
+	} else if (event->type() == QEvent::MouseButtonRelease) {
+		m_toolsPressed = m_toolsDragging = false;
+	}
+	return QMainWindow::eventFilter(object, event);
 }
 
 /* ---- Info ---- */

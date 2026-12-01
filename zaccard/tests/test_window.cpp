@@ -8,6 +8,8 @@
 
 #include <QApplication>
 #include <QKeyEvent>
+#include <QMenu>
+#include <QMenuBar>
 #include <QMouseEvent>
 #include <QTextEdit>
 #include <QTemporaryDir>
@@ -115,10 +117,26 @@ int main(int argc, char **argv) {
 		CHECK(grid != nullptr);
 		if (grid) {
 			CHECK(grid->sizeHint().width() == 3 * 30 + 1);
-			CHECK(grid->sizeHint().height() == 9 + 6 * 24 + 1);
-			grid->detachRequested(grid->mapToGlobal(QPoint(0, 0)));
-			CHECK(ToolsPalette::instance()->isVisible());
-			ToolsPalette::instance()->hide();
+			CHECK(grid->sizeHint().height() == 6 * 24 + 1);
+			CHECK(!ToolsPalette::instance()->isVisible());
+			for (QAction *action : blank->menuBar()->actions()) {
+				if (action->text() != "Tools" || !action->menu()) continue;
+				const QRect r = blank->menuBar()->actionGeometry(action);
+				const QPoint local = r.center();
+				const QPoint global = blank->menuBar()->mapToGlobal(local);
+				QMouseEvent press(QEvent::MouseButtonPress, local, global, Qt::LeftButton,
+					Qt::LeftButton, Qt::NoModifier);
+				QApplication::sendEvent(blank->menuBar(), &press);
+				QMouseEvent move(QEvent::MouseMove, local + QPoint(0, 20),
+					global + QPoint(0, 20), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+				QApplication::sendEvent(blank->menuBar(), &move);
+				CHECK(ToolsPalette::instance()->isVisible());
+				QMouseEvent release(QEvent::MouseButtonRelease, local + QPoint(0, 20),
+					global + QPoint(0, 20), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+				QApplication::sendEvent(blank->menuBar(), &release);
+				ToolsPalette::instance()->hide();
+				break;
+			}
 		}
 		CHECK(blank->stack().cards.size() == 1 && blank->stack().backgrounds.size() == 1);
 		CHECK(blank->stack().width == 320 && blank->stack().height == 200);
