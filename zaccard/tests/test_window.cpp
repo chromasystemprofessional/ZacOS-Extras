@@ -7,6 +7,7 @@
 #include "zaccardwindow.h"
 
 #include <QApplication>
+#include <QCursor>
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMenuBar>
@@ -53,7 +54,6 @@ static void drag(QWidget *w, QPoint from, QPoint to) {
 
 int main(int argc, char **argv) {
 	QApplication app(argc, argv);
-	qputenv("ZACOS9_NO_GLOBAL_MENU", "1");
 	QTemporaryDir dir;
 	const QString path = dir.path() + "/Navigation";
 	const Bytes bytes = buildStack();
@@ -67,7 +67,7 @@ int main(int argc, char **argv) {
 	if (!w) return 1;
 	CHECK(w->windowTitle() == "Navigation");
 	CHECK(w->currentCard() == 0);
-	auto *view = static_cast<CardView *>(w->centralWidget());
+	auto *view = w->cardView();
 	CHECK(view->size() == QSize(512, 342));
 
 	/* the background button "Next" runs "go next" through HyperTalk */
@@ -113,36 +113,41 @@ int main(int argc, char **argv) {
 	CHECK(blank != nullptr);
 	if (blank) {
 		CHECK(blank->windowTitle() == "Untitled");
-		QWidget *gridWidget = blank->findChild<QWidget *>("toolGrid");
-		auto *grid = static_cast<ToolGrid *>(gridWidget);
-		CHECK(grid != nullptr);
-		if (grid) {
-			CHECK(grid->sizeHint().width() == 3 * 30 + 1);
-			CHECK(grid->sizeHint().height() == 6 * 24 + 1);
-			CHECK(!ToolsPalette::instance()->isVisible());
-			for (QAction *action : blank->menuBar()->actions()) {
-				if (action->text() != "Tools" || !action->menu()) continue;
-				action->menu()->popup(blank->mapToGlobal(QPoint(100, 100)));
-				QApplication::processEvents();
-				CHECK(grid->isVisible());
-				CHECK(action->menu()->size().height() >= 145);
-				action->menu()->hide();
-				const QRect r = blank->menuBar()->actionGeometry(action);
-				const QPoint local = r.center();
-				const QPoint global = blank->menuBar()->mapToGlobal(local);
-				QMouseEvent press(QEvent::MouseButtonPress, local, global, Qt::LeftButton,
+		QWidget *barWidget = blank->findChild<QWidget *>("toolsBar");
+		auto *bar = static_cast<ToolsBar *>(barWidget);
+		QWidget *panel = blank->findChild<QWidget *>("toolsPanel");
+		CHECK(bar != nullptr && panel != nullptr && !panel->isVisible());
+		if (bar && panel) {
+			const QPoint local(10, 5);
+			const QPoint global = bar->mapToGlobal(local);
+			QMouseEvent press(QEvent::MouseButtonPress, local, global, Qt::LeftButton,
+				Qt::LeftButton, Qt::NoModifier);
+			QApplication::sendEvent(bar, &press);
+			CHECK(panel->isVisible());
+			QWidget *gridWidget = panel->findChild<QWidget *>("toolGrid");
+			auto *grid = static_cast<ToolGrid *>(gridWidget);
+			CHECK(grid != nullptr);
+			if (grid) {
+				const QPoint local(2 * 30 + 15, 1 * 24 + 12);
+				const QPoint global = grid->mapToGlobal(local);
+				QMouseEvent gp(QEvent::MouseButtonPress, local, global, Qt::LeftButton,
 					Qt::LeftButton, Qt::NoModifier);
-				QApplication::sendEvent(blank->menuBar(), &press);
-				QMouseEvent move(QEvent::MouseMove, local + QPoint(0, 20),
-					global + QPoint(0, 20), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
-				QApplication::sendEvent(blank->menuBar(), &move);
-				CHECK(ToolsPalette::instance()->isVisible());
-				QMouseEvent release(QEvent::MouseButtonRelease, local + QPoint(0, 20),
-					global + QPoint(0, 20), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-				QApplication::sendEvent(blank->menuBar(), &release);
-				ToolsPalette::instance()->hide();
-				break;
+				QApplication::sendEvent(grid, &gp);
+				QMouseEvent gr(QEvent::MouseButtonRelease, local, global, Qt::LeftButton,
+					Qt::NoButton, Qt::NoModifier);
+				QApplication::sendEvent(grid, &gr);
+				CHECK(ZacCardWindow::tool() == Tool::Pencil);
+				CHECK(!panel->isVisible());
 			}
+			/* Dropping below the panel detaches it into the floating palette. */
+			QApplication::sendEvent(bar, &press);
+			CHECK(panel->isVisible());
+			const QPoint below = panel->mapToGlobal(QPoint(0, panel->height() + 20));
+			QCursor::setPos(below);
+			panel->hide();
+			CHECK(ToolsPalette::instance()->isVisible());
+			ToolsPalette::instance()->hide();
+			ZacCardWindow::setTool(Tool::Browse);
 		}
 		CHECK(blank->stack().cards.size() == 1 && blank->stack().backgrounds.size() == 1);
 		CHECK(blank->stack().width == 320 && blank->stack().height == 200);
@@ -165,7 +170,7 @@ int main(int argc, char **argv) {
 		}
 
 		/* Paint on the card picture with the pencil. */
-		CardView *view2 = static_cast<CardView *>(blank->centralWidget());
+		CardView *view2 = blank->cardView();
 		ZacCardWindow::setTool(Tool::Pencil);
 		drag(view2, QPoint(20, 20), QPoint(30, 20));
 		const int cardBitmap = blank->stack().cards[0].bitmapId;

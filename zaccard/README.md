@@ -70,12 +70,11 @@ at a local copy (test `zaccard-render`).
   open/close for stack, background and card.
 - Go menu, Back, arrow keys and the Message Box.
 - Authoring:
-  - The tools are the floating 3 × 6 icon palette. In a ZacOS session the
-    menu bar is a separate process that can only draw text menus, so the
-    palette opens with the first stack and **Tools > Show/Hide Tools
-    Palette** toggles it. On a desktop without that global menu bar, the
-    Tools menu shows the same icon panel inline and dragging from the
-    Tools title detaches it.
+  - The **Tools** title at the top of the card window drops down the 3 × 6
+    icon panel. Press it, drag to a tool and release to choose it; drag
+    below the panel to detach it into the floating Tools palette. It stays
+    in the window rather than going through ZacOS's global menu, which can
+    only carry text items.
   - **File > New Stack…** and a blank untitled stack when ZacCard starts with
     no document; **Save** and **Save As…** write it back, keeping the
     original MacBinary or AppleSingle container and resource fork.

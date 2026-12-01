@@ -7,8 +7,6 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QCloseEvent>
-#include <QDBusConnection>
-#include <QDBusConnectionInterface>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QElapsedTimer>
@@ -16,21 +14,17 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
-#include <QGuiApplication>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLayout>
 #include <QMenuBar>
-#include <QMouseEvent>
 #include <QPainter>
 #include <QPrintDialog>
 #include <QPrinter>
 #include <QPushButton>
 #include <QSaveFile>
-#include <QScreen>
 #include <QSpinBox>
 #include <QVBoxLayout>
-#include <QWidgetAction>
 #include <algorithm>
 #include <random>
 
@@ -44,20 +38,6 @@ namespace {
 std::vector<ZacCardWindow *> s_windows;
 QPointer<ZacCardWindow> s_active;
 Tool s_tool = Tool::Browse;
-
-/* The ZacOS menu bar owns com.canonical.AppMenu.Registrar and draws other
- * programs' menus itself; it has no way to show a widget/icon menu. */
-bool globalMenuActive() {
-	if (qEnvironmentVariableIsSet("ZACOS9_GLOBAL_MENU")) {
-		return true;
-	}
-	if (qEnvironmentVariableIsSet("ZACOS9_NO_GLOBAL_MENU")) {
-		return false;
-	}
-	QDBusConnection bus = QDBusConnection::sessionBus();
-	return bus.isConnected() && bus.interface() &&
-		bus.interface()->isServiceRegistered(QStringLiteral("com.canonical.AppMenu.Registrar"));
-}
 
 std::string lowerAscii(std::string s) {
 	for (char &c : s) c = char(std::tolower(uint8_t(c)));
@@ -184,10 +164,16 @@ void ZacCardWindow::openDialog(QWidget *parent) {
 ZacCardWindow::ZacCardWindow(const QString &path, std::unique_ptr<Stack> stack, const MacFile &info)
 	: m_path(path), m_stack(std::move(stack)), m_info(info), m_renderer(*m_stack), m_engine(*this) {
 	setAttribute(Qt::WA_DeleteOnClose);
-	m_globalMenu = globalMenuActive();
 	updateTitle();
 	m_view = new CardView(this);
-	setCentralWidget(m_view);
+	m_view->setObjectName("cardView");
+	QWidget *central = new QWidget(this);
+	auto *centralLayout = new QVBoxLayout(central);
+	centralLayout->setContentsMargins(0, 0, 0, 0);
+	centralLayout->setSpacing(0);
+	centralLayout->addWidget(new ToolsBar(central));
+	centralLayout->addWidget(m_view);
+	setCentralWidget(central);
 	buildMenus();
 	updateMenus();
 	/* HyperCard's card window is exactly the card: no resizing, no zooming past it */
@@ -195,21 +181,9 @@ ZacCardWindow::ZacCardWindow(const QString &path, std::unique_ptr<Stack> stack, 
 	m_view->setFocus();
 	s_windows.push_back(this);
 	s_active = this;
-	if (!m_globalMenu) {
-		qApp->installEventFilter(this);
-	} else if (s_windows.size() == 1) {
-		ToolsPalette *palette = ToolsPalette::instance();
-		if (QScreen *screen = QGuiApplication::primaryScreen()) {
-			const QRect area = screen->availableGeometry();
-			palette->move(area.right() - palette->width() - 20, area.top() + 40);
-		}
-		palette->show();
-		palette->raise();
-	}
 }
 
 ZacCardWindow::~ZacCardWindow() {
-	qApp->removeEventFilter(this);
 	s_windows.erase(std::remove(s_windows.begin(), s_windows.end(), this), s_windows.end());
 }
 
@@ -445,28 +419,6 @@ void ZacCardWindow::buildMenus() {
 	disabled(go, "Scroll", QKeySequence("Ctrl+E"));
 	disabled(go, "Next Window", QKeySequence("Ctrl+L"));
 
-	m_toolsMenu = menuBar()->addMenu("Tools");
-	if (m_globalMenu) {
-		/* The ZacOS menu bar can only show text items. */
-		m_toolsMenu->addAction("Show Tools Palette", this, [] {
-			ToolsPalette *palette = ToolsPalette::instance();
-			palette->show();
-			palette->raise();
-			palette->activateWindow();
-		});
-		m_toolsMenu->addAction("Hide Tools Palette", this, [] {
-			ToolsPalette::instance()->hide();
-		});
-		m_toolsMenu->addAction("Browse Tool", this, [] { setTool(Tool::Browse); });
-	} else {
-		connect(m_toolsMenu, &QMenu::aboutToShow, this, [this] {
-			const bool showGrid = !ToolsPalette::instance()->isVisible();
-			if (showGrid != m_toolsMenuShowsGrid) {
-				rebuildToolsMenu(m_toolsMenu);
-			}
-		});
-		rebuildToolsMenu(m_toolsMenu);
-	}
 	auto *browseShortcut = new QAction(this);
 	browseShortcut->setShortcut(QKeySequence("Ctrl+Tab"));
 	connect(browseShortcut, &QAction::triggered, this, [] { setTool(Tool::Browse); });
@@ -490,25 +442,6 @@ void ZacCardWindow::buildMenus() {
 	objects->addAction("New Button", this, [this] { newPart(true); });
 	objects->addAction("New Field", this, [this] { newPart(false); });
 	objects->addAction("New Background", this, [this] { newBackground(); });
-}
-
-void ZacCardWindow::rebuildToolsMenu(QMenu *tools) {
-	tools->clear();
-	ToolsPalette *palette = ToolsPalette::instance();
-	m_toolsMenuShowsGrid = !palette->isVisible();
-	if (m_toolsMenuShowsGrid) {
-		/* The same grid, with the same size, as the floating palette. */
-		tools->setStyleSheet("QMenu { background: white; border: 1px solid black; padding: 0px; }"
-			"QMenu::item { padding: 0px; }");
-		auto *grid = new ToolGrid(false, tools);
-		auto *gridAction = new QWidgetAction(tools);
-		gridAction->setDefaultWidget(grid);
-		tools->addAction(gridAction);
-	} else {
-		tools->setStyleSheet(QString());
-		tools->addAction("Hide Tools Palette", this, [palette] { palette->hide(); });
-		tools->addAction("Browse Tool", this, [] { setTool(Tool::Browse); });
-	}
 }
 
 void ZacCardWindow::updateMenus() {
@@ -1617,49 +1550,6 @@ void ZacCardWindow::changeEvent(QEvent *event) {
 		s_active = this;
 	}
 	QMainWindow::changeEvent(event);
-}
-
-/* A press on the Tools title followed by a drag detaches the icon panel:
- * the menu bar's menu becomes the floating Tools palette, which follows
- * the pointer until the button is released. */
-bool ZacCardWindow::eventFilter(QObject *object, QEvent *event) {
-	if (!m_toolsMenu || m_globalMenu) {
-		return QMainWindow::eventFilter(object, event);
-	}
-	if (event->type() == QEvent::MouseButtonPress) {
-		auto *mouse = static_cast<QMouseEvent *>(event);
-		if (mouse->button() == Qt::LeftButton &&
-				menuBar()->actionAt(menuBar()->mapFromGlobal(mouse->globalPosition().toPoint()))
-					== m_toolsMenu->menuAction()) {
-			m_toolsPress = mouse->globalPosition().toPoint();
-			m_toolsPressed = true;
-			m_toolsDragging = false;
-		}
-	} else if (event->type() == QEvent::MouseMove && m_toolsPressed) {
-		auto *mouse = static_cast<QMouseEvent *>(event);
-		if (!(mouse->buttons() & Qt::LeftButton)) {
-			m_toolsPressed = m_toolsDragging = false;
-		} else {
-			const QPoint global = mouse->globalPosition().toPoint();
-			const QPoint delta = global - m_toolsPress;
-			if (!m_toolsDragging && delta.manhattanLength() > 8) {
-				m_toolsDragging = true;
-				m_toolsStart = m_toolsMenu->isVisible() ? m_toolsMenu->pos()
-					: m_toolsPress + QPoint(-45, 24);
-				m_toolsMenu->hide();
-				ToolsPalette *palette = ToolsPalette::instance();
-				palette->move(m_toolsStart);
-				palette->show();
-				palette->raise();
-				palette->activateWindow();
-			} else if (m_toolsDragging) {
-				ToolsPalette::instance()->move(m_toolsStart + delta);
-			}
-		}
-	} else if (event->type() == QEvent::MouseButtonRelease) {
-		m_toolsPressed = m_toolsDragging = false;
-	}
-	return QMainWindow::eventFilter(object, event);
 }
 
 /* ---- Info ---- */

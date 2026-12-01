@@ -42,12 +42,25 @@ public:
 	explicit ToolGrid(bool detachable = false, QWidget *parent = nullptr);
 	QSize sizeHint() const override;
 	std::function<void(QPoint)> detachRequested;
+	std::function<void()> picked; /* a tool was chosen by clicking the grid */
+	void setHover(int index) {
+		if (m_hover != index) {
+			m_hover = index;
+			update();
+		}
+	}
+	int indexAt(QPoint pos) const { return cellAt(pos); }
+	/* A menu opened by pressing its title: a release over a cell chooses it
+	 * even though the press was outside this grid. */
+	void arm() { m_armed = true; }
 
 protected:
 	void paintEvent(QPaintEvent *) override;
 	void mousePressEvent(QMouseEvent *) override;
 	void mouseMoveEvent(QMouseEvent *) override;
+	void mouseReleaseEvent(QMouseEvent *) override;
 	void leaveEvent(QEvent *) override;
+	void hideEvent(QHideEvent *) override;
 
 private:
 	int handleHeight() const { return m_detachable ? 9 : 0; }
@@ -55,6 +68,8 @@ private:
 
 	bool m_detachable;
 	int m_hover = -1;
+	int m_pressed = -1;
+	bool m_armed = false;
 };
 
 class ToolsPalette : public ToolGrid {
@@ -63,6 +78,27 @@ public:
 
 private:
 	ToolsPalette();
+};
+
+/* The in-window Tools title. Press it to drop the icon panel down; drag to
+ * a tool and release to choose it, or drag below the panel to detach it into
+ * the floating ToolsPalette. */
+class QMenu;
+
+class ToolsBar : public QWidget {
+public:
+	explicit ToolsBar(QWidget *parent = nullptr);
+
+protected:
+	void paintEvent(QPaintEvent *) override;
+	void mousePressEvent(QMouseEvent *) override;
+
+private:
+	QRect titleRect() const;
+
+	QMenu *m_menu = nullptr;
+	ToolGrid *m_grid = nullptr;
+	bool m_picked = false;
 };
 
 /* A Get Info box: properties as label/value rows, and the script, read-only. */

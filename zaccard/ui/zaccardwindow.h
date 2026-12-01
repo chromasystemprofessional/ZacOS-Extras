@@ -51,6 +51,7 @@ public:
 	int currentCard() const { return m_current; }
 	const zaccard::Card &card() const { return m_stack->cards[size_t(m_current)]; }
 	zaccard::Card &card() { return m_stack->cards[size_t(m_current)]; }
+	CardView *cardView() const { return m_view; }
 	const zaccard::Background &background() const { return *m_stack->background(card().backgroundId); }
 	QString stackName() const;
 
@@ -119,11 +120,9 @@ public:
 protected:
 	void closeEvent(QCloseEvent *event) override;
 	void changeEvent(QEvent *event) override;
-	bool eventFilter(QObject *object, QEvent *event) override;
 
 private:
 	void buildMenus();
-	void rebuildToolsMenu(QMenu *tools);
 	void updateMenus();
 	void updateTitle();
 	zaccard::Part *findPart(const zaccard::hypertalk::ObjectRef &ref, zaccard::Layer **layer = nullptr);
@@ -142,13 +141,6 @@ private:
 	QAction *m_prev = nullptr, *m_next = nullptr, *m_first = nullptr, *m_last = nullptr;
 	QAction *m_back = nullptr;
 	QAction *m_undoAction = nullptr, *m_redoAction = nullptr;
-	QMenu *m_toolsMenu = nullptr;
-	QPoint m_toolsPress, m_toolsStart;
-	bool m_toolsPressed = false, m_toolsDragging = false;
-	bool m_toolsMenuShowsGrid = false;
-	/* ZacOS's menu bar exports application menus over D-Bus; it can't draw
-	 * the icon panel, so there the palette is the floating window. */
-	bool m_globalMenu = false;
 	std::vector<std::pair<QString, zaccard::Stack>> m_undo, m_redo;
 	bool m_restoring = false;
 	std::unique_ptr<zaccard::Part> m_clipboard;
