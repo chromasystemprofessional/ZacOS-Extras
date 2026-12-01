@@ -34,14 +34,32 @@ private:
 	QLineEdit *m_edit;
 };
 
-class ToolsPalette : public QWidget {
+/* HyperCard's 3 × 6 tool grid. The menu's copy has a tear-off strip at the
+ * top; clicking it calls detachRequested with the global position to put a
+ * floating palette there. */
+class ToolGrid : public QWidget {
 public:
-	static ToolsPalette *instance();
+	explicit ToolGrid(bool detachable = false, QWidget *parent = nullptr);
 	QSize sizeHint() const override;
+	std::function<void(QPoint)> detachRequested;
 
 protected:
 	void paintEvent(QPaintEvent *) override;
 	void mousePressEvent(QMouseEvent *) override;
+	void mouseMoveEvent(QMouseEvent *) override;
+	void leaveEvent(QEvent *) override;
+
+private:
+	int handleHeight() const { return m_detachable ? 9 : 0; }
+	int cellAt(QPoint pos) const;
+
+	bool m_detachable;
+	int m_hover = -1;
+};
+
+class ToolsPalette : public ToolGrid {
+public:
+	static ToolsPalette *instance();
 
 private:
 	ToolsPalette();

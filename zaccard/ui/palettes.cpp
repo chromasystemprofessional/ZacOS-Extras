@@ -19,6 +19,7 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QToolTip>
 #include <QPainterPath>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -213,31 +214,49 @@ bool toolAvailable(int index) {
 
 } // namespace
 
-ToolsPalette *ToolsPalette::instance() {
-	static ToolsPalette *palette = new ToolsPalette();
-	return palette;
-}
-
-ToolsPalette::ToolsPalette() : QWidget(nullptr, Qt::Tool) {
-	setWindowTitle("Tools");
+ToolGrid::ToolGrid(bool detachable, QWidget *parent)
+	: QWidget(parent), m_detachable(detachable) {
+	setObjectName("toolGrid");
+	setMouseTracking(true);
 	setFixedSize(sizeHint());
 }
 
-QSize ToolsPalette::sizeHint() const {
-	return QSize(3 * kCellW + 1, 6 * kCellH + 1);
+QSize ToolGrid::sizeHint() const {
+	return QSize(3 * kCellW + 1, handleHeight() + 6 * kCellH + 1);
 }
 
-void ToolsPalette::paintEvent(QPaintEvent *) {
+int ToolGrid::cellAt(QPoint pos) const {
+	const int top = handleHeight();
+	if (pos.y() < top || pos.y() >= top + 6 * kCellH || pos.x() < 0 || pos.x() >= 3 * kCellW) {
+		return -1;
+	}
+	return ((pos.y() - top) / kCellH) * 3 + pos.x() / kCellW;
+}
+
+void ToolGrid::paintEvent(QPaintEvent *) {
 	QPainter p(this);
 	p.fillRect(rect(), Qt::white);
+	const int top = handleHeight();
+	if (m_detachable) {
+		p.fillRect(QRect(0, 0, width(), top), QColor(0xE8, 0xE8, 0xE8));
+		p.setPen(Qt::black);
+		p.drawLine(0, top - 1, width(), top - 1);
+		QPen grip(Qt::black, 1, Qt::DotLine);
+		p.setPen(grip);
+		p.drawLine(width() / 2 - 10, 2, width() / 2 + 10, 2);
+		p.drawLine(width() / 2 - 10, 4, width() / 2 + 10, 4);
+		p.drawLine(width() / 2 - 10, 6, width() / 2 + 10, 6);
+	}
 	const Tool tool = ZacCardWindow::tool();
 	for (int i = 0; i < 18; i++) {
-		const QRect cell((i % 3) * kCellW, (i / 3) * kCellH, kCellW, kCellH);
+		const QRect cell((i % 3) * kCellW, top + (i / 3) * kCellH, kCellW, kCellH);
+		if (i == m_hover) {
+			p.fillRect(cell.adjusted(1, 1, -1, -1), QColor(0xF2, 0xF2, 0xF2));
+		}
 		p.setPen(Qt::black);
 		p.drawRect(cell);
 		drawTool(p, i, cell);
 		if (!toolAvailable(i)) {
-			/* not implemented yet, and shown that way */
 			p.fillRect(cell.adjusted(1, 1, 0, 0), QBrush(Qt::white, Qt::Dense4Pattern));
 		} else if (int(tool) == i) {
 			p.setCompositionMode(QPainter::RasterOp_SourceXorDestination);
@@ -247,16 +266,63 @@ void ToolsPalette::paintEvent(QPaintEvent *) {
 	}
 }
 
-void ToolsPalette::mousePressEvent(QMouseEvent *e) {
+void ToolGrid::mousePressEvent(QMouseEvent *e) {
 	const QPoint pos = e->position().toPoint();
-	const int i = (pos.y() / kCellH) * 3 + pos.x() / kCellW;
+	if (m_detachable && pos.y() < handleHeight()) {
+		if (detachRequested) {
+			detachRequested(mapToGlobal(QPoint(0, 0)));
+		}
+		return;
+	}
+	const int i = cellAt(pos);
 	if (i < 0 || i >= 18 || !toolAvailable(i)) {
 		QApplication::beep();
 		return;
 	}
 	ZacCardWindow::setTool(Tool(i));
 	setToolTip(kToolNames[i]);
+	if (!isWindow()) {
+		if (QWidget *popup = QApplication::activePopupWidget()) {
+			popup->close();
+		}
+	}
 	update();
+}
+
+void ToolGrid::mouseMoveEvent(QMouseEvent *e) {
+	const QPoint pos = e->position().toPoint();
+	if (m_detachable && pos.y() < handleHeight()) {
+		QToolTip::showText(mapToGlobal(pos + QPoint(12, 12)),
+			"Click to detach the Tools palette", this);
+		return;
+	}
+	const int i = cellAt(pos);
+	if (i != m_hover) {
+		m_hover = i;
+		update();
+	}
+	if (i >= 0 && i < 18) {
+		QToolTip::showText(mapToGlobal(pos + QPoint(12, 12)), kToolNames[i], this);
+	} else {
+		QToolTip::hideText();
+	}
+}
+
+void ToolGrid::leaveEvent(QEvent *) {
+	m_hover = -1;
+	QToolTip::hideText();
+	update();
+}
+
+ToolsPalette *ToolsPalette::instance() {
+	static ToolsPalette *palette = new ToolsPalette();
+	return palette;
+}
+
+ToolsPalette::ToolsPalette() : ToolGrid(false) {
+	setWindowFlags(Qt::Tool);
+	setWindowTitle("Tools");
+	setFixedSize(sizeHint());
 }
 
 /* ---- Info dialogs ---- */

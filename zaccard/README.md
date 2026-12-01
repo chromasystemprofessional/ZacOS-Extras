@@ -70,6 +70,9 @@ at a local copy (test `zaccard-render`).
   open/close for stack, background and card.
 - Go menu, Back, arrow keys and the Message Box.
 - Authoring:
+  - The **Tools** menu is HyperCard's 3 × 6 icon palette. Clicking the
+    dotted grip along its top detaches it into the floating **Tools**
+    palette; **Tools > Floating Tools** opens that palette again.
   - **File > New Stack…** and a blank untitled stack when ZacCard starts with
     no document; **Save** and **Save As…** write it back, keeping the
     original MacBinary or AppleSingle container and resource fork.

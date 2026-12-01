@@ -25,6 +25,7 @@
 #include <QSaveFile>
 #include <QSpinBox>
 #include <QVBoxLayout>
+#include <QWidgetAction>
 #include <algorithm>
 #include <random>
 
@@ -413,33 +414,29 @@ void ZacCardWindow::buildMenus() {
 	disabled(go, "Next Window", QKeySequence("Ctrl+L"));
 
 	QMenu *tools = menuBar()->addMenu("Tools");
-	tools->addAction("Show Tools Palette", this, [] {
-		ToolsPalette *p = ToolsPalette::instance();
-		p->show();
-		p->raise();
+	auto *toolGrid = new ToolGrid(true, tools);
+	toolGrid->detachRequested = [this, tools](QPoint at) {
+		tools->hide();
+		ToolsPalette *palette = ToolsPalette::instance();
+		palette->move(at);
+		palette->show();
+		palette->raise();
+		palette->activateWindow();
+	};
+	auto *toolGridAction = new QWidgetAction(tools);
+	toolGridAction->setDefaultWidget(toolGrid);
+	tools->addAction(toolGridAction);
+	tools->addSeparator();
+	tools->addAction("Floating Tools", this, [] {
+		ToolsPalette *palette = ToolsPalette::instance();
+		palette->show();
+		palette->raise();
+		palette->activateWindow();
 	});
-	tools->addSeparator();
-	static const char *names[3] = { "Browse", "Button", "Field" };
-	for (int i = 0; i < 3; i++) {
-		QAction *a = tools->addAction(names[i], this, [i] { setTool(Tool(i)); });
-		a->setShortcut(QKeySequence(i == 0 ? "Ctrl+Tab" : QString()));
-	}
-	tools->addSeparator();
-	tools->addAction("Select", this, [] { setTool(Tool::Select); });
-	tools->addAction("Lasso", this, [] { setTool(Tool::Lasso); });
-	tools->addAction("Pencil", this, [] { setTool(Tool::Pencil); });
-	tools->addAction("Brush", this, [] { setTool(Tool::Brush); });
-	tools->addAction("Eraser", this, [] { setTool(Tool::Eraser); });
-	tools->addAction("Line", this, [] { setTool(Tool::Line); });
-	tools->addAction("Spray", this, [] { setTool(Tool::Spray); });
-	tools->addAction("Rectangle", this, [] { setTool(Tool::Rectangle); });
-	tools->addAction("Round Rectangle", this, [] { setTool(Tool::RoundRect); });
-	tools->addAction("Bucket", this, [] { setTool(Tool::Bucket); });
-	tools->addAction("Oval", this, [] { setTool(Tool::Oval); });
-	tools->addAction("Curve", this, [] { setTool(Tool::Curve); });
-	tools->addAction("Text", this, [] { setTool(Tool::Text); });
-	tools->addAction("Regular Polygon", this, [] { setTool(Tool::RegularPolygon); });
-	tools->addAction("Polygon", this, [] { setTool(Tool::Polygon); });
+	auto *browseShortcut = new QAction(this);
+	browseShortcut->setShortcut(QKeySequence("Ctrl+Tab"));
+	connect(browseShortcut, &QAction::triggered, this, [] { setTool(Tool::Browse); });
+	addAction(browseShortcut);
 
 	QMenu *objects = menuBar()->addMenu("Objects");
 	objects->addAction("Button Info…", this, [this] {

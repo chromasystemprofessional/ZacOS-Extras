@@ -109,6 +109,16 @@ int main(int argc, char **argv) {
 	CHECK(blank != nullptr);
 	if (blank) {
 		CHECK(blank->windowTitle() == "Untitled");
+		QWidget *gridWidget = blank->findChild<QWidget *>("toolGrid");
+		auto *grid = static_cast<ToolGrid *>(gridWidget);
+		CHECK(grid != nullptr);
+		if (grid) {
+			CHECK(grid->sizeHint().width() == 3 * 30 + 1);
+			CHECK(grid->sizeHint().height() == 9 + 6 * 24 + 1);
+			grid->detachRequested(grid->mapToGlobal(QPoint(0, 0)));
+			CHECK(ToolsPalette::instance()->isVisible());
+			ToolsPalette::instance()->hide();
+		}
 		CHECK(blank->stack().cards.size() == 1 && blank->stack().backgrounds.size() == 1);
 		CHECK(blank->stack().width == 320 && blank->stack().height == 200);
 		const QImage card = blank->renderer().render(0, blank->renderState());
