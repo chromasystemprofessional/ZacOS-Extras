@@ -53,6 +53,7 @@ static void drag(QWidget *w, QPoint from, QPoint to) {
 
 int main(int argc, char **argv) {
 	QApplication app(argc, argv);
+	qputenv("ZACOS9_NO_GLOBAL_MENU", "1");
 	QTemporaryDir dir;
 	const QString path = dir.path() + "/Navigation";
 	const Bytes bytes = buildStack();

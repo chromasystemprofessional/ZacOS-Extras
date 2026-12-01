@@ -7,6 +7,8 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QCloseEvent>
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QElapsedTimer>
@@ -14,6 +16,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QGuiApplication>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLayout>
@@ -24,6 +27,7 @@
 #include <QPrinter>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QScreen>
 #include <QSpinBox>
 #include <QVBoxLayout>
 #include <QWidgetAction>
@@ -40,6 +44,20 @@ namespace {
 std::vector<ZacCardWindow *> s_windows;
 QPointer<ZacCardWindow> s_active;
 Tool s_tool = Tool::Browse;
+
+/* The ZacOS menu bar owns com.canonical.AppMenu.Registrar and draws other
+ * programs' menus itself; it has no way to show a widget/icon menu. */
+bool globalMenuActive() {
+	if (qEnvironmentVariableIsSet("ZACOS9_GLOBAL_MENU")) {
+		return true;
+	}
+	if (qEnvironmentVariableIsSet("ZACOS9_NO_GLOBAL_MENU")) {
+		return false;
+	}
+	QDBusConnection bus = QDBusConnection::sessionBus();
+	return bus.isConnected() && bus.interface() &&
+		bus.interface()->isServiceRegistered(QStringLiteral("com.canonical.AppMenu.Registrar"));
+}
 
 std::string lowerAscii(std::string s) {
 	for (char &c : s) c = char(std::tolower(uint8_t(c)));
@@ -166,6 +184,7 @@ void ZacCardWindow::openDialog(QWidget *parent) {
 ZacCardWindow::ZacCardWindow(const QString &path, std::unique_ptr<Stack> stack, const MacFile &info)
 	: m_path(path), m_stack(std::move(stack)), m_info(info), m_renderer(*m_stack), m_engine(*this) {
 	setAttribute(Qt::WA_DeleteOnClose);
+	m_globalMenu = globalMenuActive();
 	updateTitle();
 	m_view = new CardView(this);
 	setCentralWidget(m_view);
@@ -176,7 +195,17 @@ ZacCardWindow::ZacCardWindow(const QString &path, std::unique_ptr<Stack> stack, 
 	m_view->setFocus();
 	s_windows.push_back(this);
 	s_active = this;
-	qApp->installEventFilter(this);
+	if (!m_globalMenu) {
+		qApp->installEventFilter(this);
+	} else if (s_windows.size() == 1) {
+		ToolsPalette *palette = ToolsPalette::instance();
+		if (QScreen *screen = QGuiApplication::primaryScreen()) {
+			const QRect area = screen->availableGeometry();
+			palette->move(area.right() - palette->width() - 20, area.top() + 40);
+		}
+		palette->show();
+		palette->raise();
+	}
 }
 
 ZacCardWindow::~ZacCardWindow() {
@@ -417,13 +446,27 @@ void ZacCardWindow::buildMenus() {
 	disabled(go, "Next Window", QKeySequence("Ctrl+L"));
 
 	m_toolsMenu = menuBar()->addMenu("Tools");
-	connect(m_toolsMenu, &QMenu::aboutToShow, this, [this] {
-		const bool showGrid = !ToolsPalette::instance()->isVisible();
-		if (showGrid != m_toolsMenuShowsGrid) {
-			rebuildToolsMenu(m_toolsMenu);
-		}
-	});
-	rebuildToolsMenu(m_toolsMenu);
+	if (m_globalMenu) {
+		/* The ZacOS menu bar can only show text items. */
+		m_toolsMenu->addAction("Show Tools Palette", this, [] {
+			ToolsPalette *palette = ToolsPalette::instance();
+			palette->show();
+			palette->raise();
+			palette->activateWindow();
+		});
+		m_toolsMenu->addAction("Hide Tools Palette", this, [] {
+			ToolsPalette::instance()->hide();
+		});
+		m_toolsMenu->addAction("Browse Tool", this, [] { setTool(Tool::Browse); });
+	} else {
+		connect(m_toolsMenu, &QMenu::aboutToShow, this, [this] {
+			const bool showGrid = !ToolsPalette::instance()->isVisible();
+			if (showGrid != m_toolsMenuShowsGrid) {
+				rebuildToolsMenu(m_toolsMenu);
+			}
+		});
+		rebuildToolsMenu(m_toolsMenu);
+	}
 	auto *browseShortcut = new QAction(this);
 	browseShortcut->setShortcut(QKeySequence("Ctrl+Tab"));
 	connect(browseShortcut, &QAction::triggered, this, [] { setTool(Tool::Browse); });
@@ -1580,7 +1623,7 @@ void ZacCardWindow::changeEvent(QEvent *event) {
  * the menu bar's menu becomes the floating Tools palette, which follows
  * the pointer until the button is released. */
 bool ZacCardWindow::eventFilter(QObject *object, QEvent *event) {
-	if (!m_toolsMenu) {
+	if (!m_toolsMenu || m_globalMenu) {
 		return QMainWindow::eventFilter(object, event);
 	}
 	if (event->type() == QEvent::MouseButtonPress) {
