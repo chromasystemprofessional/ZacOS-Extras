@@ -435,6 +435,22 @@ static void testHandlers() {
 	r = e.send(host.button(), "mouseUp");
 	CHECK(r.ok && host.openedStack == "Other");
 
+	/* Commands common in original stacks' open/navigation handlers do not
+	 * stop a script, and "in a new window" is accepted. */
+	host.buttonScript =
+		"on mouseUp\r"
+		"  choose browse tool\r"
+		"  select line 1 of cd fld \"Notes\"\r"
+		"  push recent card\r"
+		"  go to stack \"Other\" in a new window\r"
+		"  put \"opened\" into msg\r"
+		"end mouseUp";
+	host.openStackResult = true;
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK(host.openedStack == "Other");
+	CHECK_EQ(host.msg, "opened");
+
 	host.buttonScript = "on mouseUp\r  print\rend mouseUp";
 	r = e.send(host.button(), "mouseUp");
 	CHECK(!r.ok && r.error.find("can't do") != std::string::npos);

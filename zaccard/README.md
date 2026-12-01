@@ -11,7 +11,7 @@ removes the application, its desktop entry and its file type.
 |---|---|---|
 | Stack reader | `core/stack.*` | STAK/MAST/LIST/PAGE/CARD/BKGD/BMAP/STBL/FTBL, 1.x and 2.x; WOBA bitmap decoder; edited pictures |
 | Stack writer | `core/stackwriter.*` | New stacks and saves: the same blocks, parts, text, scripts, pictures, style and font tables |
-| Containers, resource forks | `core/macfile.*`, `core/resources.*` | MacBinary I–III, AppleSingle/Double, `..namedfork/rsrc`, `rsrc`, `._name`, `.AppleDouble/`, `name.rsrc`; `ICON` |
+| Containers, resource forks | `core/macfile.*`, `core/resources.*` | MacBinary I–III, AppleSingle/Double, `..namedfork/rsrc`, `rsrc`, `._name`, `.AppleDouble/`, `.rsrc/name` (Old Dog's shared folders), `name.rsrc`; `ICON` |
 | HyperTalk | `hypertalk/hypertalk.*` | Lexer, handlers and block structure, evaluator, message path |
 | Renderer | `render/cardrenderer.*` | Qt, 1-bit output |
 | Window, card view, palettes | `ui/` | Window is the HyperTalk `Host` |
@@ -102,7 +102,11 @@ at a local copy (test `zaccard-render`).
     `push`/`pop`, `find`, `sort`, `save`, `mark`/`unmark`, `help`, `reset`,
     `close`.
   - `go home` and `go help` open the Home and Help windows; `go stack
-    "file"` opens another stack file in its own window.
+    "file"` opens another stack file in its own window, including HyperCard's
+    `in a new window` form.
+  - `push recent card` keeps the current card, and the commands original
+    stacks use while opening — `choose`, `select`, and `start`/`stop using` —
+    are accepted and do nothing rather than stopping the stack with an error.
 
 ## Known gaps
 
@@ -110,12 +114,12 @@ at a local copy (test `zaccard-render`).
 - Home and Help are windows, not HyperCard stacks.
 - No script debugger, tracing or variable watcher (scripts are edited and
   checked in the Info boxes). The remaining HyperTalk commands are
-  `open`, `create`, `delete`, `doMenu`, `edit`, `choose`, `click`, `drag`,
-  `type`, `select`, `dial`, `play`, `flash`, `palette`, `picture`, `convert`,
-  `export`, `import`, `debug`, `start`, `stop`, `read` and `write`; some of
-  those are deliberately not file or network access. `go stack "file"` opens
-  a stack by file name; HyperCard's separate stack-name property is not
-  implemented.
+  `open`, `create`, `delete`, `doMenu`, `edit`, `click`, `drag`, `type`,
+  `dial`, `play`, `flash`, `palette`, `picture`, `convert`, `export`,
+  `import`, `debug`, `read` and `write`; `choose` and `select` are accepted
+  as no-ops, as are `start`/`stop using`. Some of the rest are deliberately
+  not file or network access. `go stack "file"` opens a stack by file name;
+  HyperCard's separate stack-name property is not implemented.
 - Sounds (`snd `), PICT resources and color are not drawn; the target is
   HyperCard 2.x's black-and-white stacks.
 - Saved pictures are written uncompressed, so an edited stack can be larger

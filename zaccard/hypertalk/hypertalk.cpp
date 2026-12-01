@@ -1700,6 +1700,20 @@ struct Engine::Impl {
 			c.pos = c.t.size();
 			return Flow::Normal;
 		}
+		if (name == "choose" || name == "select") {
+			/* Choosing a tool and selecting a text range are common in
+			 * stacks' open and navigation handlers. They are harmless to
+			 * skip while opening a stack; ZacCard does not need them to
+			 * show the card. */
+			c.pos = c.t.size();
+			return Flow::Normal;
+		}
+		if ((name == "start" || name == "stop") && c.accept("using")) {
+			/* A stack that starts a library ("start using stack ...")
+			 * should still open when the library is not available. */
+			c.pos = c.t.size();
+			return Flow::Normal;
+		}
 		if (name == "wait") {
 			waitCommand(c, f);
 			return Flow::Normal;
@@ -1747,7 +1761,11 @@ struct Engine::Impl {
 		}
 		if (name == "push") {
 			ObjectRef card = host.thisCard();
-			if (!c.atEnd()) objectReference(c, f, card, true);
+			if (c.accept("recent") || c.accept("forth")) {
+				c.accept("card") || c.accept("cd");
+			} else if (!c.atEnd()) {
+				objectReference(c, f, card, true);
+			}
 			endOfCommand(c, name);
 			if (e.m_pushedCards.size() < 20) e.m_pushedCards.push_back(card);
 			return Flow::Normal;
@@ -1843,6 +1861,14 @@ struct Engine::Impl {
 			c.pos++;
 			if (!c.atEnd()) {
 				const std::string name = expression(c, f);
+				/* "go to stack "Help" in a new window": ZacCard opens
+				 * another stack in a window anyway. */
+				if (c.is("in") && (c.is("a", 1) || c.is("an", 1)) && c.is("new", 2)
+						&& c.is("window", 3)) {
+					c.pos += 4;
+				} else if (c.is("in") && c.is("new", 1) && c.is("window", 2)) {
+					c.pos += 3;
+				}
 				std::string current;
 				ObjectRef stack;
 				ObjectSpec spec;

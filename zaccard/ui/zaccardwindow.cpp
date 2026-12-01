@@ -7,6 +7,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QCloseEvent>
+#include <QDebug>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QElapsedTimer>
@@ -901,10 +902,19 @@ Result ZacCardWindow::sendMessage(const ObjectRef &target, const std::string &me
 	if (!scriptsEnabled) {
 		return Result{};
 	}
-	(void)system;
 	Result r = m_engine.send(target, message, args);
 	if (!r.ok) {
-		reportError(r);
+		if (system) {
+			/* Opening a stack runs its openStack/openCard handlers. A
+			 * handler that uses a command ZacCard does not implement
+			 * should not stop the stack from opening with a modal alert;
+			 * the log still says what was skipped. */
+			qWarning() << "ZacCard:" << toQString(r.error)
+				<< (r.errorObject.empty() ? QString() : QString("in ") + toQString(r.errorObject))
+				<< (r.errorLine ? QString("line ") + QString::number(r.errorLine) : QString());
+		} else {
+			reportError(r);
+		}
 	}
 	refresh();
 	return r;
