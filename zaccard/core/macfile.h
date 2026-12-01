@@ -36,7 +36,8 @@ bool parseAppleDouble(const Bytes &file, MacFile &out);
 
 /* Read `path` and unwrap it, then look for a separate resource fork:
  * path/..namedfork/rsrc (macOS), path/rsrc (Linux's hfs and hfsplus),
- * ._name (AppleDouble), .AppleDouble/name (Netatalk), name.rsrc. */
+ * ._name (AppleDouble), .AppleDouble/name (Netatalk), .rsrc/name
+ * (SheepShaver's shared folders), name.rsrc. */
 bool loadMacFile(const std::string &path, MacFile &out, std::string &error);
 
 bool readFileLimited(const std::string &path, size_t limit, Bytes &out, std::string &error);

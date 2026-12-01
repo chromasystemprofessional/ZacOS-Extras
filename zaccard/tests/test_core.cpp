@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <sys/stat.h>
 #include <unistd.h>
 
 using namespace zaccard;
@@ -291,6 +292,43 @@ static void testContainers() {
 	}
 }
 
+static void testRsrcFolder() {
+	/* SheepShaver's shared folders keep the fork in .rsrc/<name>; the
+	 * extractor built from the same layout writes it there too. */
+	const Bytes stack = buildStack();
+	const Bytes rsrc = buildResourceFork();
+	char dir[] = "/tmp/zaccard-rsrc-XXXXXX";
+	if (!mkdtemp(dir)) {
+		return;
+	}
+	const std::string dataPath = std::string(dir) + "/Test Stack";
+	const std::string rsrcDir = std::string(dir) + "/.rsrc";
+	const std::string rsrcPath = rsrcDir + "/Test Stack";
+	CHECK(mkdir(rsrcDir.c_str(), 0700) == 0);
+	FILE *f = fopen(dataPath.c_str(), "wb");
+	CHECK(f != nullptr);
+	if (f) {
+		fwrite(stack.data(), 1, stack.size(), f);
+		fclose(f);
+	}
+	f = fopen(rsrcPath.c_str(), "wb");
+	CHECK(f != nullptr);
+	if (f) {
+		fwrite(rsrc.data(), 1, rsrc.size(), f);
+		fclose(f);
+	}
+	MacFile info;
+	std::string error;
+	auto s = openStackFile(dataPath, info, error);
+	CHECK(s != nullptr);
+	CHECK(s && s->resources.find(fourCC("ICON"), 128) != nullptr);
+	CHECK(info.resourceForkSource == rsrcPath);
+	unlink(dataPath.c_str());
+	unlink(rsrcPath.c_str());
+	rmdir(rsrcDir.c_str());
+	rmdir(dir);
+}
+
 static void testDamage() {
 	std::string error;
 	/* not a stack */
@@ -356,6 +394,7 @@ int main() {
 	testWoba();
 	testResources();
 	testContainers();
+	testRsrcFolder();
 	testDamage();
 	if (failures) {
 		fprintf(stderr, "%d failure(s)\n", failures);

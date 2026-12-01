@@ -257,6 +257,7 @@ bool loadMacFile(const std::string &path, MacFile &out, std::string &error) {
 		{ path + "/rsrc", false },
 		{ dir + "/._" + name, true },
 		{ dir + "/.AppleDouble/" + name, true },
+		{ dir + "/.rsrc/" + name, false }, /* SheepShaver's shared folders */
 		{ dir + "/" + stem + ".rsrc", false },
 	};
 	for (const Candidate &c : candidates) {
