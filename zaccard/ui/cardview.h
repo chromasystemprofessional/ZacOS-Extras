@@ -26,7 +26,10 @@ public:
 	bool editingField() const { return m_editor != nullptr; }
 	void commitFieldEdit() { finishFieldEdit(true); }
 	bool hasPixelSelection() const { return m_hasSelection; }
-	bool hasPixelClipboard() const { return m_hasPixelClipboard; }
+	/* The pixel clipboard is shared by every stack window. */
+	static bool hasPixelClipboard();
+	/* A copied part replaces the pixel clipboard as the current paste. */
+	static void forgetPixelClipboard();
 	bool copySelection(bool cut);
 	void pasteSelection();
 	void clearPixelSelection() { clearSelectedPixels(); }
@@ -123,10 +126,12 @@ private:
 	std::vector<QPoint> m_selectionOutline, m_lassoPoints;
 	std::vector<uint8_t> m_selectionMask;
 	zaccard::MaskedBitmap m_moveBase, m_moveFloat;
-	zaccard::MaskedBitmap m_pixelClipboard;
-	std::vector<uint8_t> m_pixelSelected;
-	QRect m_pixelRect;
-	bool m_hasPixelClipboard = false;
+
+	static zaccard::MaskedBitmap s_pixelClipboard;
+	static std::vector<uint8_t> s_pixelSelected;
+	static QPoint s_pixelClipboardOrigin;
+	static bool s_hasPixelClipboard;
+	static bool s_pixelClipboardCurrent;
 
 	/* mouseEnter/mouseWithin and idle messages. */
 	QTimer m_hover, m_idleTimer;

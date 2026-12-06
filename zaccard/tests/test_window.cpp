@@ -241,6 +241,47 @@ int main(int argc, char **argv) {
 		CHECK(view2->copySelection(true));
 		CHECK(blank->stack().bitmaps[cardBitmap].image[20 * 320 + 20] == 0);
 
+		/* The pixel clipboard is shared across cards and stack windows. */
+		key(view2, Qt::Key_Escape); /* drop the previous selection */
+		blank->stack().bitmaps[cardBitmap].image[20 * 320 + 20] = 1;
+		blank->stack().bitmaps[cardBitmap].mask[20 * 320 + 20] = 1;
+		blank->renderer().invalidatePicture(cardBitmap);
+		blank->refresh();
+		ZacCardWindow::setTool(Tool::Select);
+		drag(view2, QPoint(15, 15), QPoint(40, 40));
+		CHECK(view2->copySelection(false));
+		CHECK(view2->hasPixelClipboard());
+		ZacCardWindow::setTool(Tool::Browse);
+		blank->newCard();
+		CHECK(!view2->hasPixelSelection());
+		CHECK(view2->hasPixelClipboard());
+		view2->pasteSelection();
+		const int pastedCard = blank->card().bitmapId;
+		CHECK(pastedCard != 0);
+		auto pasted = blank->stack().bitmaps.find(pastedCard);
+		CHECK(pasted != blank->stack().bitmaps.end());
+		if (pasted != blank->stack().bitmaps.end()) {
+			CHECK(pasted->second.image[20 * 320 + 20] == 1);
+			CHECK(pasted->second.mask[20 * 320 + 20] == 1);
+		}
+		ZacCardWindow *other = ZacCardWindow::createBlank(320, 200);
+		CHECK(other != nullptr);
+		if (other) {
+			other->cardView()->pasteSelection();
+			const int otherBitmap = other->card().bitmapId;
+			CHECK(otherBitmap != 0);
+			auto copied = other->stack().bitmaps.find(otherBitmap);
+			CHECK(copied != other->stack().bitmaps.end());
+			if (copied != other->stack().bitmaps.end()) {
+				CHECK(copied->second.image[20 * 320 + 20] == 1);
+				CHECK(copied->second.mask[20 * 320 + 20] == 1);
+			}
+			CHECK(other->saveTo(dir.path() + "/Other"));
+			other->close();
+			QApplication::processEvents();
+		}
+
+		blank->goToCard(0);
 		blank->renderState().editBackground = false;
 		ZacCardWindow::setTool(Tool::Browse);
 

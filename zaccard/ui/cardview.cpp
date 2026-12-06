@@ -20,6 +20,12 @@
 
 using namespace zaccard;
 
+MaskedBitmap CardView::s_pixelClipboard;
+std::vector<uint8_t> CardView::s_pixelSelected;
+QPoint CardView::s_pixelClipboardOrigin;
+bool CardView::s_hasPixelClipboard = false;
+bool CardView::s_pixelClipboardCurrent = false;
+
 namespace {
 
 bool paintTool(Tool tool) {
@@ -80,6 +86,18 @@ QSize CardView::sizeHint() const {
 }
 
 void CardView::refresh() {
+	/* A selection belongs to one card and one layer.  Keep the pixel
+	 * clipboard, but don't draw the marquee on the next card. */
+	if (m_hasSelection && (m_selectionCard != m_window->card().id ||
+			m_selBackground != m_window->renderState().editBackground)) {
+		m_hasSelection = false;
+		m_selecting = false;
+		m_movingSelection = false;
+		m_selectionCard = -1;
+		m_selectionMask.clear();
+		m_selectionOutline.clear();
+		m_lassoPoints.clear();
+	}
 	m_image = m_window->renderer().render(m_window->currentCard(), m_window->renderState());
 	update();
 }
@@ -884,31 +902,42 @@ void CardView::clearSelection() {
 	refresh();
 }
 
+bool CardView::hasPixelClipboard() {
+	return s_hasPixelClipboard && s_pixelClipboardCurrent;
+}
+
+void CardView::forgetPixelClipboard() {
+	s_pixelClipboardCurrent = false;
+}
+
 bool CardView::copySelection(bool cut) {
 	if (!m_hasSelection || m_selectionCard != m_window->card().id) {
 		return false;
 	}
 	MaskedBitmap *bitmap = paintBitmap();
 	if (!bitmap) return false;
-	m_pixelRect = m_selectionRect.intersected(QRect(0, 0, bitmap->width, bitmap->height));
-	if (m_pixelRect.isEmpty()) return false;
-	m_pixelClipboard.width = m_pixelRect.width();
-	m_pixelClipboard.height = m_pixelRect.height();
-	m_pixelClipboard.image.assign(size_t(m_pixelClipboard.width) * size_t(m_pixelClipboard.height), 0);
-	m_pixelClipboard.mask.assign(m_pixelClipboard.image.size(), 1);
-	m_pixelSelected.assign(m_pixelClipboard.image.size(), 0);
-	for (int y = 0; y < m_pixelClipboard.height; y++) {
-		for (int x = 0; x < m_pixelClipboard.width; x++) {
-			const int sx = m_pixelRect.left() + x, sy = m_pixelRect.top() + y;
+	const QRect rect = m_selectionRect.intersected(QRect(0, 0, bitmap->width, bitmap->height));
+	if (rect.isEmpty()) return false;
+	s_pixelClipboard.width = rect.width();
+	s_pixelClipboard.height = rect.height();
+	s_pixelClipboard.image.assign(size_t(s_pixelClipboard.width) * size_t(s_pixelClipboard.height), 0);
+	s_pixelClipboard.mask.assign(s_pixelClipboard.image.size(), 1);
+	s_pixelSelected.assign(s_pixelClipboard.image.size(), 0);
+	for (int y = 0; y < s_pixelClipboard.height; y++) {
+		for (int x = 0; x < s_pixelClipboard.width; x++) {
+			const int sx = rect.left() + x, sy = rect.top() + y;
 			const size_t from = size_t(sy) * size_t(bitmap->width) + size_t(sx);
 			if (from >= m_selectionMask.size() || !m_selectionMask[from]) continue;
-			const size_t to = size_t(y) * size_t(m_pixelClipboard.width) + size_t(x);
-			m_pixelClipboard.image[to] = bitmap->image[from];
-			m_pixelClipboard.mask[to] = bitmap->mask[from];
-			m_pixelSelected[to] = 1;
+			const size_t to = size_t(y) * size_t(s_pixelClipboard.width) + size_t(x);
+			s_pixelClipboard.image[to] = bitmap->image[from];
+			s_pixelClipboard.mask[to] = bitmap->mask[from];
+			s_pixelSelected[to] = 1;
 		}
 	}
-	m_hasPixelClipboard = true;
+	s_pixelClipboardOrigin = rect.topLeft();
+	s_hasPixelClipboard = true;
+	s_pixelClipboardCurrent = true;
+	m_window->forgetPartClipboard();
 	if (cut) {
 		m_window->beginUndo("Cut Selection");
 		for (int y = 0; y < bitmap->height; y++) {
@@ -927,36 +956,37 @@ bool CardView::copySelection(bool cut) {
 }
 
 void CardView::pasteSelection() {
-	if (!m_hasPixelClipboard) return;
+	if (!hasPixelClipboard()) return;
 	MaskedBitmap *bitmap = paintBitmap();
 	if (!bitmap) return;
 	m_window->beginUndo("Paste Selection");
-	const int dx = m_hasSelection ? m_selectionRect.left() : 10;
-	const int dy = m_hasSelection ? m_selectionRect.top() : 10;
-	for (int y = 0; y < m_pixelClipboard.height; y++) {
-		for (int x = 0; x < m_pixelClipboard.width; x++) {
-			const size_t from = size_t(y) * size_t(m_pixelClipboard.width) + size_t(x);
-			if (from >= m_pixelSelected.size() || !m_pixelSelected[from]) continue;
+	const QPoint wanted = m_hasSelection ? m_selectionRect.topLeft() : s_pixelClipboardOrigin;
+	const int dx = std::clamp(wanted.x(), 0, std::max(bitmap->width - s_pixelClipboard.width, 0));
+	const int dy = std::clamp(wanted.y(), 0, std::max(bitmap->height - s_pixelClipboard.height, 0));
+	for (int y = 0; y < s_pixelClipboard.height; y++) {
+		for (int x = 0; x < s_pixelClipboard.width; x++) {
+			const size_t from = size_t(y) * size_t(s_pixelClipboard.width) + size_t(x);
+			if (from >= s_pixelSelected.size() || !s_pixelSelected[from]) continue;
 			const int nx = dx + x, ny = dy + y;
 			if (nx < 0 || ny < 0 || nx >= bitmap->width || ny >= bitmap->height) continue;
 			const size_t to = size_t(ny) * size_t(bitmap->width) + size_t(nx);
-			bitmap->image[to] = m_pixelClipboard.image[from];
-			bitmap->mask[to] = m_pixelClipboard.mask[from];
+			bitmap->image[to] = s_pixelClipboard.image[from];
+			bitmap->mask[to] = s_pixelClipboard.mask[from];
 		}
 	}
 	m_selectionCard = m_window->card().id;
 	m_selBackground = m_window->renderState().editBackground;
 	m_selectionMask.assign(size_t(bitmap->width) * size_t(bitmap->height), 0);
-	for (int y = 0; y < m_pixelClipboard.height; y++) {
-		for (int x = 0; x < m_pixelClipboard.width; x++) {
-			const size_t from = size_t(y) * size_t(m_pixelClipboard.width) + size_t(x);
-			if (from >= m_pixelSelected.size() || !m_pixelSelected[from]) continue;
+	for (int y = 0; y < s_pixelClipboard.height; y++) {
+		for (int x = 0; x < s_pixelClipboard.width; x++) {
+			const size_t from = size_t(y) * size_t(s_pixelClipboard.width) + size_t(x);
+			if (from >= s_pixelSelected.size() || !s_pixelSelected[from]) continue;
 			const int nx = dx + x, ny = dy + y;
 			if (nx < 0 || ny < 0 || nx >= bitmap->width || ny >= bitmap->height) continue;
 			m_selectionMask[size_t(ny) * size_t(bitmap->width) + size_t(nx)] = 1;
 		}
 	}
-	m_selectionRect = QRect(dx, dy, m_pixelClipboard.width, m_pixelClipboard.height);
+	m_selectionRect = QRect(dx, dy, s_pixelClipboard.width, s_pixelClipboard.height);
 	m_selectionOutline = { m_selectionRect.topLeft(), m_selectionRect.topRight(),
 		m_selectionRect.bottomRight(), m_selectionRect.bottomLeft() };
 	m_hasSelection = true;

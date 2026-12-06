@@ -77,6 +77,8 @@ public:
 	void movePart(bool closer);
 	void copyPart(bool cut);
 	void pastePart();
+	/* Pixels were copied: the next Paste is the pixel clipboard. */
+	void forgetPartClipboard();
 	void clearPart();
 	void copyCard(bool cut);
 	void pasteCard();

@@ -369,23 +369,20 @@ void ZacCardWindow::buildMenus() {
 	m_redoAction = edit->addAction("Redo", QKeySequence("Ctrl+Shift+Z"), this, [this] { redo(); });
 	m_redoAction->setEnabled(false);
 	edit->addSeparator();
-	auto pixelTool = [this] {
-		return s_tool == Tool::Select || s_tool == Tool::Lasso;
-	};
-	edit->addAction("Cut", QKeySequence("Ctrl+X"), this, [this, pixelTool] {
-		if (pixelTool() && m_view->hasPixelSelection()) m_view->copySelection(true);
+	edit->addAction("Cut", QKeySequence("Ctrl+X"), this, [this] {
+		if (m_view->hasPixelSelection()) m_view->copySelection(true);
 		else copyPart(true);
 	});
-	edit->addAction("Copy", QKeySequence("Ctrl+C"), this, [this, pixelTool] {
-		if (pixelTool() && m_view->hasPixelSelection()) m_view->copySelection(false);
+	edit->addAction("Copy", QKeySequence("Ctrl+C"), this, [this] {
+		if (m_view->hasPixelSelection()) m_view->copySelection(false);
 		else copyPart(false);
 	});
-	edit->addAction("Paste", QKeySequence("Ctrl+V"), this, [this, pixelTool] {
-		if (pixelTool() && m_view->hasPixelClipboard()) m_view->pasteSelection();
+	edit->addAction("Paste", QKeySequence("Ctrl+V"), this, [this] {
+		if (m_view->hasPixelClipboard()) m_view->pasteSelection();
 		else pastePart();
 	});
-	edit->addAction("Clear", QKeySequence("Delete"), this, [this, pixelTool] {
-		if (pixelTool() && m_view->hasPixelSelection()) m_view->clearPixelSelection();
+	edit->addAction("Clear", QKeySequence("Delete"), this, [this] {
+		if (m_view->hasPixelSelection()) m_view->clearPixelSelection();
 		else clearPart();
 	});
 	edit->addSeparator();
@@ -698,6 +695,7 @@ void ZacCardWindow::copyPart(bool cut) {
 	if (const PartContent *content = partText(*m_stack, card(), *part, background)) {
 		m_clipboardText = content->text;
 	}
+	CardView::forgetPixelClipboard();
 	if (cut) {
 		beginUndo("Cut Part");
 		erasePart(*m_stack, layer, part->id, background);
@@ -705,6 +703,11 @@ void ZacCardWindow::copyPart(bool cut) {
 		touch();
 		refresh();
 	}
+}
+
+void ZacCardWindow::forgetPartClipboard() {
+	m_clipboard.reset();
+	m_clipboardText.clear();
 }
 
 void ZacCardWindow::pastePart() {
