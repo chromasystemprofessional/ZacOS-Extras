@@ -155,7 +155,7 @@ struct Stack {
 	size_t freeSize = 0;
 
 	std::vector<Card> cards;             /* in stack order */
-	std::vector<Background> backgrounds; /* in file order */
+	std::vector<Background> backgrounds; /* in stack order (the first-background chain) */
 	std::map<int, std::string> fonts;    /* font ID → name */
 	std::map<int, TextStyle> styles;     /* style ID → decoration */
 	ResourceFork resources;
@@ -173,6 +173,11 @@ struct Stack {
 	};
 	std::map<std::pair<uint32_t, int>, BlockRef> blocks;
 	std::shared_ptr<const Bytes> data;
+	/* The master block is the file's own index; blocks whose size field is
+	 * damaged (HyperCard's "Stack Templates" has one) are only reachable
+	 * through it. */
+	size_t masterOffset = 0;
+	bool findBlock(uint32_t type, int id, BlockRef &out) const;
 
 	/* Pictures changed or added by the author. A layer's bitmapId names
 	 * one; bitmaps not here still come from the original file. */

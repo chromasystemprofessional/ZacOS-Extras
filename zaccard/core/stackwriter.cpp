@@ -122,7 +122,8 @@ Bytes contentBytes(const PartContent &content) {
 	return w.b;
 }
 
-Bytes layerBytes(const Layer &layer, bool card, int backgroundId, int cardCount) {
+Bytes layerBytes(const Layer &layer, bool card, int backgroundId, int cardCount,
+		int nextBackground = 0, int previousBackground = 0) {
 	W w;
 	header(w, card ? kCARD : kBKGD, layer.id);
 	w.u32(uint32_t(layer.bitmapId));
@@ -138,8 +139,8 @@ Bytes layerBytes(const Layer &layer, bool card, int backgroundId, int cardCount)
 		w.u32(uint32_t(backgroundId));
 	} else {
 		w.u32(uint32_t(cardCount));
-		w.u32(uint32_t(layer.id));
-		w.u32(uint32_t(layer.id));
+		w.u32(uint32_t(nextBackground));
+		w.u32(uint32_t(previousBackground));
 	}
 	W parts, contents;
 	int nextPart = layer.nextPartId;
@@ -349,13 +350,13 @@ Bytes writeStack(Stack &stack, std::string &error) {
 	header(list, kLIST, kListId);
 	list.u32(1);      /* pages */
 	list.u32(0x800);
-	list.u32(2);
+	list.u32(uint32_t(stack.cards.size()));
 	list.u16(8);      /* card reference size */
 	list.u16(2);
 	list.u16(1);
 	list.u16(0);
 	list.u32(0);
-	list.u32(2);
+	list.u32(uint32_t(stack.cards.size()));
 	list.u32(0);
 	list.u32(uint32_t(kPageId));
 	list.u16(uint32_t(stack.cards.size()));
@@ -376,9 +377,14 @@ Bytes writeStack(Stack &stack, std::string &error) {
 	for (const Card &card : stack.cards) {
 		backgroundCards[card.backgroundId]++;
 	}
-	for (const Background &background : stack.backgrounds) {
+	const size_t backgroundCount = stack.backgrounds.size();
+	for (size_t i = 0; i < backgroundCount; i++) {
+		const Background &background = stack.backgrounds[i];
+		const int next = stack.backgrounds[(i + 1) % backgroundCount].id;
+		const int previous = stack.backgrounds[(i + backgroundCount - 1) % backgroundCount].id;
 		blocks.push_back({ kBKGD, background.id,
-			finishBytes(layerBytes(background, false, 0, backgroundCards[background.id])) });
+			finishBytes(layerBytes(background, false, 0, backgroundCards[background.id],
+				next, previous)) });
 	}
 	for (const Card &card : stack.cards) {
 		blocks.push_back({ kCARD, card.id,
