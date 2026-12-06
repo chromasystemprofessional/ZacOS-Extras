@@ -434,6 +434,27 @@ static void testHandlers() {
 	host.openStackResult = false;
 	r = e.send(host.button(), "mouseUp");
 	CHECK(r.ok && host.openedStack == "Other");
+	host.buttonScript = "on mouseUp\r  go to stack \"Other\" in a new window\rend mouseUp";
+	host.openStackResult = true;
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.openedStack == "Other");
+
+	/* Apple's Home stack builds its own menu and pushes a recent card.
+	 * The menu is not drawn yet, but its scripts must not fail. */
+	host.fieldText.clear();
+	host.buttonScript =
+		"on mouseUp\r"
+		"  push recent card\r"
+		"  create menu \"Home\"\r"
+		"  put \"One,Two\" into menu \"Home\" with \"first,second\"\r"
+		"  if \"Home\" is in the menus then put \"menu\" into field 1\r"
+		"  if there is no menu \"Home\" then put \"no menu\" into field 1\r"
+		"  delete menu \"Home\"\r"
+		"  domenu \"Quit Hypercard\"\r"
+		"end mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK_EQ(host.fieldText, "no menu");
 
 	host.buttonScript = "on mouseUp\r  print\rend mouseUp";
 	r = e.send(host.button(), "mouseUp");

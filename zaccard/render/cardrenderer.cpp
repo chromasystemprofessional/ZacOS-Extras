@@ -1,5 +1,7 @@
 #include "cardrenderer.h"
 
+#include "hypercardicons.h"
+
 #include <QFontDatabase>
 #include <QFontMetrics>
 #include <QPainter>
@@ -264,6 +266,19 @@ bool CardRenderer::icon(int id, QImage &out) {
 			for (int x = 0; x < 32; x++) {
 				if (image.at(x, y)) img.setPixel(x, y, qRgb(0, 0, 0));
 				else if (mask.at(x, y)) img.setPixel(x, y, qRgb(255, 255, 255));
+			}
+		}
+	} else if (const BuiltinIcon *builtin = builtinIcon(id)) {
+		/* HyperCard's standard icons lived in the application, not the
+		 * stack: Home's buttons use them. */
+		img = QImage(32, 32, QImage::Format_ARGB32);
+		img.fill(Qt::transparent);
+		for (int y = 0; y < 32; y++) {
+			for (int x = 0; x < 32; x++) {
+				const uint8_t bit = uint8_t(0x80u >> (x & 7));
+				const int at = y * 4 + x / 8;
+				if (builtin->image[at] & bit) img.setPixel(x, y, qRgb(0, 0, 0));
+				else if (builtin->mask[at] & bit) img.setPixel(x, y, qRgb(255, 255, 255));
 			}
 		}
 	} else {

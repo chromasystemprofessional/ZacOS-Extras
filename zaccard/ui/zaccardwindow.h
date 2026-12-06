@@ -54,6 +54,9 @@ public:
 	CardView *cardView() const { return m_view; }
 	const zaccard::Background &background() const { return *m_stack->background(card().backgroundId); }
 	QString stackName() const;
+	/* The stack's name without the .stack/.stak suffix, as HyperCard's
+	 * "short name" has it (and as "go to stack" names a stack). */
+	QString shortStackName() const;
 
 	/* Go to a card by index, sending closeCard/openCard and the rest. */
 	void goToCard(int index, bool remember = true);
@@ -116,6 +119,11 @@ public:
 	void showHelp() override;
 	void closeStack() override;
 	bool openStack(const std::string &name) override;
+	void createMenu(const std::string &name) override;
+	void deleteMenu(const std::string &name) override;
+	void setMenu(const std::string &name, const std::string &items,
+		const std::string &messages) override;
+	void doMenu(const std::string &item) override;
 
 protected:
 	void closeEvent(QCloseEvent *event) override;
@@ -126,7 +134,9 @@ private:
 	void updateMenus();
 	void updateTitle();
 	zaccard::Part *findPart(const zaccard::hypertalk::ObjectRef &ref, zaccard::Layer **layer = nullptr);
-	void reportError(const zaccard::hypertalk::Result &result);
+	void reportError(const zaccard::hypertalk::Result &result, bool quiet = false);
+	/* A stack file named `name` in this stack's folder or a search folder. */
+	QString findStackFile(const QString &name) const;
 
 	QString m_path;
 	bool m_modified = false;
@@ -138,6 +148,7 @@ private:
 	int m_current = 0;
 	std::vector<int> m_history; /* card IDs, for Back */
 	CardView *m_view = nullptr;
+	QMenu *m_stackMenu = nullptr; /* the Home stack's own menu, when it makes one */
 	QAction *m_prev = nullptr, *m_next = nullptr, *m_first = nullptr, *m_last = nullptr;
 	QAction *m_back = nullptr;
 	QAction *m_undoAction = nullptr, *m_redoAction = nullptr;

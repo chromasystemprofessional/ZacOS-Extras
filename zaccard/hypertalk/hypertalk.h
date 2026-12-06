@@ -128,6 +128,15 @@ public:
 	virtual void closeStack() {}
 	/* `go stack "name"` to another stack file. */
 	virtual bool openStack(const std::string &name) { (void)name; return false; }
+	/* The Home stack's own menu: create menu "Home", then put the item
+	 * and message lists into it. */
+	virtual void createMenu(const std::string &name) { (void)name; }
+	virtual void deleteMenu(const std::string &name) { (void)name; }
+	virtual void setMenu(const std::string &name, const std::string &items,
+		const std::string &messages) {
+		(void)name; (void)items; (void)messages;
+	}
+	virtual void doMenu(const std::string &item) { (void)item; }
 };
 
 struct Result {

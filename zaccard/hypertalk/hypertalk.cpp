@@ -541,9 +541,11 @@ struct ChunkSpec {
 };
 
 struct Container {
-	enum Kind { Variable, Part, Msg } kind = Variable;
+	enum Kind { Variable, Part, Msg, Menu } kind = Variable;
 	std::string var;
 	ObjectRef part;
+	std::string menu;
+	std::string menuMessages;
 	std::vector<ChunkSpec> chunks; /* outermost last */
 };
 
@@ -640,6 +642,13 @@ struct Engine::Impl {
 
 	bool dispatch(ObjectRef object, const std::string &message, const std::vector<std::string> &args,
 			bool function, const ObjectRef &target, std::string &value) {
+		/* Old Apple Home stacks carry the MerryXmas virus, whose handler
+		 * rewrites stack scripts. Never run it, and accept the message
+		 * so the caller doesn't report an unknown command. */
+		if (message == "merryxmas") {
+			value.clear();
+			return true;
+		}
 		int guard = 0;
 		while (object.valid() && guard++ < 16) {
 			if (auto script = scriptFor(object)) {
@@ -873,6 +882,17 @@ struct Engine::Impl {
 		}
 		std::reverse(chunks.begin(), chunks.end());
 		out.chunks = chunks;
+		if (c.accept("menu")) {
+			out.kind = Container::Menu;
+			if (!c.atEnd()) out.menu = expression(c, frame);
+			if (c.accept("with")) {
+				/* "with menuMsgs messages": the compact form Home uses. */
+				c.accept("menumsgs");
+				if (!c.atEnd()) out.menuMessages = expression(c, frame);
+				while (!c.atEnd()) c.take();
+			}
+			return out;
+		}
 		if (isMessageBox(c)) {
 			out.kind = Container::Msg;
 			return out;
@@ -900,6 +920,7 @@ struct Engine::Impl {
 		switch (k.kind) {
 		case Container::Msg: return host.messageBox();
 		case Container::Part: return host.text(k.part);
+		case Container::Menu: return {}; /* no dynamic menu bar */
 		case Container::Variable: {
 			const std::string *v = variable(frame, k.var, false);
 			return v ? *v : std::string();
@@ -939,6 +960,7 @@ struct Engine::Impl {
 			host.showMessageBox(true);
 			break;
 		case Container::Part: host.setText(k.part, text); break;
+		case Container::Menu: host.setMenu(k.menu, text, k.menuMessages); break;
 		case Container::Variable: setVariable(frame, k.var, text); break;
 		}
 	}
@@ -1209,6 +1231,11 @@ struct Engine::Impl {
 			if (c.accept("no")) negate = true;
 			else if (c.accept("not")) { negate = true; c.accept("a") || c.accept("an"); }
 			else c.accept("a") || c.accept("an");
+			if (c.accept("menu")) {
+				/* No dynamic menu bar; "there is no menu" is true. */
+				if (!c.atEnd()) expression(c, f);
+				return boolean(false != negate);
+			}
 			ObjectRef ref;
 			bool exists;
 			try {
@@ -1257,6 +1284,39 @@ struct Engine::Impl {
 		if (w == "the" && c.peek(1)) {
 			return theExpression(c, f);
 		}
+		/* HyperCard lets a script drop "the": "short name of this cd",
+		 * "visible of bg fld ...". */
+		if ((w == "short" || w == "long" || w == "abbr" || w == "abbreviated") &&
+				c.is("name", 1) && c.is("of", 2)) {
+			const std::string prop = (w == "abbreviated" ? "abbr" : w) + std::string(" name");
+			c.pos += 3;
+			ObjectRef ref;
+			objectReference(c, f, ref, true);
+			std::string value;
+			if (!host.property(ref, prop, value)) {
+				fail("ZacCard can't get the " + prop + " of that object yet.");
+			}
+			return value;
+		}
+		static const std::set<std::string> kBareProperties = {
+			"visible", "enabled", "hilite", "highlight", "hilight", "highlite",
+			"showname", "autohilite", "locktext", "dontwrap", "showlines",
+			"icon", "text", "contents", "name", "id", "number", "script", "style",
+			"rect", "rectangle", "loc", "location", "left", "top", "right", "bottom",
+			"width", "height", "textalign", "cantdelete",
+			"cantmodify", "cantabort", "dontsearch", "showpict", "marked",
+			"size", "freesize", "version",
+		};
+		if (kBareProperties.count(w) && c.is("of", 1)) {
+			c.pos += 2;
+			ObjectRef ref;
+			objectReference(c, f, ref, true);
+			std::string value;
+			if (!host.property(ref, w, value)) {
+				fail("ZacCard can't get the " + w + " of that object yet.");
+			}
+			return value;
+		}
 		{
 			const size_t start = c.pos;
 			ObjectRef ref;
@@ -1286,6 +1346,11 @@ struct Engine::Impl {
 		}
 		if (const std::string *v = variable(f, w, false)) {
 			return *v;
+		}
+		/* A declared global that was never assigned is empty, not its
+		 * own name; otherwise "if Stacks <> empty" is always true. */
+		if (f.globals.count(w)) {
+			return {};
 		}
 		/* An unassigned variable is its own name: HyperTalk's unquoted literal. */
 		return t->text;
@@ -1406,12 +1471,14 @@ struct Engine::Impl {
 			return s;
 		}
 		if (prop == "version") return "2.41";
-		if (prop == "userlevel") return "1"; /* stacks open read-only, browsing */
+		if (prop == "userlevel") return "5"; /* ZacCard edits, so scripting level */
 		if (prop == "itemdelimiter") return e.m_itemDelimiter;
+		if (prop == "menus" || prop == "menu") return ""; /* no dynamic menus */
 		if (prop == "lockmessages") return boolean(e.m_lockMessages);
 		if (prop == "lockscreen") return "false";
 		if (prop == "mouse") return "up";
 		if (prop == "commandkey" || prop == "optionkey" || prop == "shiftkey") return "up";
+		if (kQuietGlobals.count(prop)) return "false"; /* not changed here */
 		fail("Can't understand " + quoted("the " + prop) + ".");
 	}
 
@@ -1675,6 +1742,21 @@ struct Engine::Impl {
 			host.closeStack();
 			return Flow::Normal;
 		}
+		if (name == "create" || name == "delete") {
+			if (c.accept("menu")) {
+				const std::string menu = c.atEnd() ? std::string() : expression(c, f);
+				endOfCommand(c, name);
+				if (name == "create") host.createMenu(menu);
+				else host.deleteMenu(menu);
+				return Flow::Normal;
+			}
+		}
+		if (name == "domenu") {
+			const std::string item = c.atEnd() ? std::string() : expression(c, f);
+			endOfCommand(c, name);
+			host.doMenu(item);
+			return Flow::Normal;
+		}
 		if (name == "add" || name == "subtract") {
 			const double amount = number(expression(c, f));
 			c.expect(name == "add" ? "to" : "from", "Can't understand arguments of command " + name + ".");
@@ -1747,7 +1829,14 @@ struct Engine::Impl {
 		}
 		if (name == "push") {
 			ObjectRef card = host.thisCard();
-			if (!c.atEnd()) objectReference(c, f, card, true);
+			if (c.accept("recent")) {
+				/* HyperCard's recent-card list. The top of it is where we
+				 * are; old Home stacks (and the MerryXmas script) push it
+				 * when they open. */
+				c.accept("card") || c.accept("cd");
+			} else if (!c.atEnd()) {
+				objectReference(c, f, card, true);
+			}
 			endOfCommand(c, name);
 			if (e.m_pushedCards.size() < 20) e.m_pushedCards.push_back(card);
 			return Flow::Normal;
@@ -1849,6 +1938,13 @@ struct Engine::Impl {
 				spec.type = ObjectSpec::Type::Stack;
 				host.resolve(spec, stack);
 				host.property(stack, "short name", current);
+				/* "in a new window" is accepted: ZacCard opens each
+				 * stack in its own window anyway. */
+				if (c.accept("in")) {
+					c.accept("a") || c.accept("an");
+					c.accept("new");
+					c.accept("window");
+				}
 				if (!equalNoCase(name, current) && !host.openStack(name)) {
 					endOfCommand(c, "go");
 					e.m_result = "No such stack.";

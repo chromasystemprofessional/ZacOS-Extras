@@ -56,6 +56,8 @@ at a local copy (test `zaccard-render`).
 - ZacOS's `zacos9-mimeapps.list` names ZacCard as the default, so a stack
   opens in it from the Sniffer. On a system that predates that line, Open
   With… finds it.
+- `ZACCARD_STACK_PATH` adds colon-separated folders where `go to stack
+  "name"` and Go > Home look for stacks, after the current stack's folder.
 
 ## What works
 
@@ -69,6 +71,13 @@ at a local copy (test `zaccard-render`).
   families, pop-ups), `arrowKey`, `mouseEnter`/`mouseWithin`, `idle`, and
   open/close for stack, background and card.
 - Go menu, Back, arrow keys and the Message Box.
+- Apple's **Home** stack: all nine cards and the Welcome screen open with
+  HyperCard's built-in icons, the arrows and card buttons navigate, and the
+  stack buttons open a stack by name from the current stack's folder,
+  `ZACCARD_STACK_PATH`, or the usual Classic/HyperCard folders. `go home`
+  raises the Home stack when it is open or nearby. Home's own menu is built
+  from the stack's menu script; Home Cards, Preferences and Search Paths
+  navigate.
 - Authoring:
   - The floating 3 × 6 **Tools** palette opens with the first stack. There
     is no Tools menu; **Control-Shift-T** shows or hides the palette.
@@ -101,35 +110,44 @@ at a local copy (test `zaccard-render`).
     `show`/`hide`, `set` (common part properties), `wait`, `beep`,
     `push`/`pop`, `find`, `sort`, `save`, `mark`/`unmark`, `help`, `reset`,
     `close`.
-  - `go home` and `go help` open the Home and Help windows; `go stack
-    "file"` opens another stack file in its own window.
+  - `go home` and `go help` open Apple's Home and Help stacks when they are
+    next to the current stack (or in `ZACCARD_STACK_PATH`); otherwise
+    ZacCard's own Home and Help windows. `go stack "name"` opens a stack by
+    name or file in its own window.
 
 ## Known gaps
 
 - Painting has one-pixel lines and no patterns or custom brushes.
-- Home and Help are windows, not HyperCard stacks.
+- Home's own **Home menu** appears, but its New Link items still need
+  HyperCard's file picker (`answer file`) and `open`, and Rename This Card
+  and Reorder Cards still need HyperCard's card-editing commands; those
+  items report that they aren't available. Home's Help button opens Apple's
+  Help stack when one is nearby, or ZacCard Help otherwise.
 - No script debugger, tracing or variable watcher (scripts are edited and
   checked in the Info boxes). The remaining HyperTalk commands are
-  `open`, `create`, `delete`, `doMenu`, `edit`, `choose`, `click`, `drag`,
-  `type`, `select`, `dial`, `play`, `flash`, `palette`, `picture`, `convert`,
-  `export`, `import`, `debug`, `start`, `stop`, `read` and `write`; some of
-  those are deliberately not file or network access. `go stack "file"` opens
-  a stack by file name; HyperCard's separate stack-name property is not
-  implemented.
+  `open`, `edit`, `choose`, `click`, `drag`, `type`, `select`, `dial`, `play`,
+  `flash`, `palette`, `picture`, `convert`, `export`, `import`, `debug`,
+  `start`, `stop`, `read` and `write`; `create`/`delete` handle menu names,
+  and `doMenu` drives a stack's own menu. Some of those are deliberately not
+  file or network access. `go stack "name"` opens a stack by name or file;
+  HyperCard's separate stack-name property is not implemented.
 - Sounds (`snd `), PICT resources and color are not drawn; the target is
   HyperCard 2.x's black-and-white stacks.
 - Saved pictures are written uncompressed, so an edited stack can be larger
   than HyperCard's own. Round-trip through ZacCard is tested; opening a
   saved stack in HyperCard 2.4.1 itself has not been checked here.
-- HyperCard's own icons, from the application's resources (Home's buttons),
-  aren't available. Buttons that need them lay out without the icon.
+- The standard HyperCard icons that Home uses are built in; application
+  icons outside that set still lay out without the icon.
 - Font stand-ins:
   - Chicago: ZacOS 9 System (12 px and under).
   - Geneva: ZacOS 9 Views (9/10 px).
   - Otherwise Nimbus fonts; metrics differ slightly from the originals.
 - HyperTalk gaps:
   - `visual` effects are accepted but not shown; references to objects on
-    other cards and other stacks are not implemented.
+    other cards are not implemented. `go home`, `go help` and `go stack
+    "name"` do open other stacks.
+  - `the menus` and `there is a menu` report no menus. A stack's own menu is
+    drawn and its items run, but menu-status scripts don't see it.
   - Built-in commands can't be intercepted by handlers.
   - Unsupported commands say so in an error.
 - Not supported: AddColor, sounds (`snd `), `PICT` resources, Private Access

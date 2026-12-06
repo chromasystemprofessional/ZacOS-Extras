@@ -69,6 +69,16 @@ int main(int argc, char **argv) {
 	auto *view = w->cardView();
 	CHECK(view->size() == QSize(512, 342));
 
+	/* A stack can build its own menu, as Apple's Home stack does. */
+	CHECK(w->runMessageBox("create menu \"Test Menu\"").ok);
+	CHECK(w->runMessageBox("put \"One,Two\" into menu \"Test Menu\" with \"first,second\"").ok);
+	QMenu *stackMenu = nullptr;
+	for (QAction *action : w->menuBar()->actions()) {
+		if (action->menu() && action->menu()->title() == "Test Menu") stackMenu = action->menu();
+	}
+	CHECK(stackMenu != nullptr && stackMenu->actions().size() == 2);
+	CHECK(w->runMessageBox("delete menu \"Test Menu\"").ok);
+
 	/* the background button "Next" runs "go next" through HyperTalk */
 	bool background = false;
 	const Part *part = view->partAt(QPoint(440, 310), background);
@@ -83,6 +93,25 @@ int main(int argc, char **argv) {
 	CHECK(MessageBox::instance()->text() == "2");
 	w->runMessageBox("put \"Hi\" into field 1");
 	CHECK(w->text(w->partRef(w->background().parts[0], true)) == "Hi");
+
+	/* Go to a stack by name: Home's buttons do this. A stack in the same
+	 * folder opens in its own window, and Go > Home finds it again. */
+	const QString homePath = dir.path() + "/Home.stack";
+	QFile homeFile(homePath);
+	CHECK(homeFile.open(QIODevice::WriteOnly));
+	homeFile.write(reinterpret_cast<const char *>(bytes.data()), qint64(bytes.size()));
+	homeFile.close();
+	auto nav = w->runMessageBox("go to stack \"Home\" in a new window");
+	CHECK(nav.ok);
+	ZacCardWindow *home = ZacCardWindow::active();
+	CHECK(home != nullptr && home != w);
+	if (home) {
+		CHECK(home->windowTitle() == "Home.stack");
+		CHECK(w->runMessageBox("go home").ok);
+		CHECK(ZacCardWindow::active() == home);
+		home->close();
+		QApplication::processEvents();
+	}
 
 	/* arrow keys page through the stack (and wrap); Back returns */
 	key(view, Qt::Key_Right);

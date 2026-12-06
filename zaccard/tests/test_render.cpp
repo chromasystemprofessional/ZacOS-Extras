@@ -84,6 +84,30 @@ static void testSynthetic() {
 	CHECK(renderer.render(99, RenderState()).size() == QSize(512, 342));
 }
 
+static void testBuiltinIcon() {
+	std::string error;
+	auto stack = parseStack(std::make_shared<const Bytes>(buildStack()), error);
+	CHECK(stack != nullptr);
+	if (!stack) return;
+	Part *button = nullptr;
+	for (Part &part : stack->cards[0].parts) {
+		if (part.isButton) { button = &part; break; }
+	}
+	if (!button) {
+		for (Part &part : stack->backgrounds[0].parts) {
+			if (part.isButton) { button = &part; break; }
+		}
+	}
+	CHECK(button != nullptr);
+	if (!button) return;
+	/* 6560 is HyperCard's HyperCard Tour icon; it lived in HyperCard's
+	 * application resources, not in the stack. */
+	button->iconId = 6560;
+	CardRenderer renderer(*stack);
+	renderer.render(0, RenderState());
+	CHECK(renderer.missingIcons().empty());
+}
+
 static void testSamples() {
 	const QByteArray dir = qgetenv("ZACCARD_SAMPLE_STACKS");
 	if (dir.isEmpty()) {
@@ -105,6 +129,10 @@ static void testSamples() {
 		for (size_t i = 0; i < stack->cards.size(); i++) {
 			const QImage img = renderer.render(int(i), RenderState());
 			CHECK(monochrome(img));
+		}
+		if (name == "Home.stack") {
+			/* Home's buttons use HyperCard's application icons. */
+			CHECK(renderer.missingIcons().empty());
 		}
 		const QString gif = path.left(path.size() - 6) + " 1.gif";
 		const QImage reference(gif);
@@ -130,6 +158,7 @@ static void testSamples() {
 int main(int argc, char **argv) {
 	QGuiApplication app(argc, argv);
 	testSynthetic();
+	testBuiltinIcon();
 	testSamples();
 	if (failures) {
 		fprintf(stderr, "%d failure(s)\n", failures);

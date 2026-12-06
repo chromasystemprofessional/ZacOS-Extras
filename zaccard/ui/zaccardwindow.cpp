@@ -9,6 +9,7 @@
 #include <QCloseEvent>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
@@ -48,6 +49,26 @@ std::string lowerAscii(std::string s) {
 
 std::string quote(const std::string &s) {
 	return "\"" + s + "\"";
+}
+
+/* Where "go to stack" and Go > Home look for a stack by name: the open
+ * stack's own folder first, then a caller's search path, then the usual
+ * Classic/HyperCard places. */
+QStringList stackSearchDirs(const QString &currentPath) {
+	QStringList dirs;
+	if (!currentPath.isEmpty()) {
+		dirs << QFileInfo(currentPath).absolutePath();
+	}
+	const QString env = QString::fromLocal8Bit(qgetenv("ZACCARD_STACK_PATH"));
+	for (const QString &dir : env.split(':', Qt::SkipEmptyParts)) {
+		dirs << dir;
+	}
+	dirs << QDir::homePath() + "/Classic"
+		<< QDir::homePath() + "/Classic/Stacks"
+		<< QDir::homePath() + "/Classic/HyperCard Stacks"
+		<< QDir::homePath() + "/Documents";
+	dirs.removeDuplicates();
+	return dirs;
 }
 
 bool parseBool(const std::string &v, bool &out) {
@@ -194,6 +215,13 @@ ZacCardWindow::~ZacCardWindow() {
 
 QString ZacCardWindow::stackName() const {
 	return m_path.isEmpty() ? QString("Untitled") : QFileInfo(m_path).fileName();
+}
+
+QString ZacCardWindow::shortStackName() const {
+	if (m_path.isEmpty()) return "Untitled";
+	const QFileInfo info(m_path);
+	const QString base = info.completeBaseName();
+	return base.isEmpty() ? info.fileName() : base;
 }
 
 void ZacCardWindow::updateTitle() {
@@ -901,10 +929,12 @@ Result ZacCardWindow::sendMessage(const ObjectRef &target, const std::string &me
 	if (!scriptsEnabled) {
 		return Result{};
 	}
-	(void)system;
 	Result r = m_engine.send(target, message, args);
 	if (!r.ok) {
-		reportError(r);
+		/* Old stacks often have a broken handler on the opening or closing
+		 * message path. Don't block the window with an alert for those;
+		 * a button the person clicked still reports its errors. */
+		reportError(r, system);
 	}
 	refresh();
 	return r;
@@ -917,12 +947,17 @@ Result ZacCardWindow::runMessageBox(const std::string &line) {
 	return r;
 }
 
-void ZacCardWindow::reportError(const Result &r) {
+void ZacCardWindow::reportError(const Result &r, bool quiet) {
 	QString where;
 	if (!r.errorObject.empty()) {
 		where = QString("\n\nIn %1, line %2.").arg(toQString(r.errorObject)).arg(r.errorLine);
 	}
-	Alert::ask(toQString(r.error) + where, "OK", QString());
+	const QString message = toQString(r.error) + where;
+	if (quiet) {
+		qWarning().noquote() << message;
+		return;
+	}
+	Alert::ask(message, "OK", QString());
 }
 
 ObjectRef ZacCardWindow::partRef(const Part &part, bool background) const {
@@ -1021,7 +1056,9 @@ bool ZacCardWindow::resolve(const ObjectSpec &spec, ObjectRef &out) {
 	switch (spec.type) {
 	case Type::Stack:
 		if (spec.by == ObjectSpec::By::This
-				|| (spec.by == ObjectSpec::By::Name && sameName(spec.value, fromQString(stackName())))) {
+				|| (spec.by == ObjectSpec::By::Name &&
+					(sameName(spec.value, fromQString(shortStackName())) ||
+					 sameName(spec.value, fromQString(stackName()))))) {
 			out = ObjectRef{ ObjectRef::Kind::Stack };
 			return true;
 		}
@@ -1101,8 +1138,8 @@ bool ZacCardWindow::property(const ObjectRef &o, const std::string &rawName, std
 	const std::string name = lowerAscii(rawName);
 	switch (o.kind) {
 	case ObjectRef::Kind::Stack:
-		if (name == "name" || name == "abbr name") value = "stack " + quote(fromQString(stackName()));
-		else if (name == "short name") value = fromQString(stackName());
+		if (name == "name" || name == "abbr name") value = "stack " + quote(fromQString(shortStackName()));
+		else if (name == "short name") value = fromQString(shortStackName());
 		else if (name == "long name") value = "stack " + quote(fromQString(m_path));
 		else if (name == "script") value = m_stack->script;
 		else if (name == "size") value = std::to_string(m_stack->fileSize);
@@ -1210,6 +1247,25 @@ bool ZacCardWindow::property(const ObjectRef &o, const std::string &rawName, std
 bool ZacCardWindow::setProperty(const ObjectRef &o, const std::string &rawName, const std::string &value,
 		std::string &error) {
 	const std::string name = lowerAscii(rawName);
+	if (o.kind == ObjectRef::Kind::Stack) {
+		if (name != "cantabort" && name != "cantpeek" && name != "cantmodify" && name != "cantdelete") {
+			error = "ZacCard can't set the " + rawName + " of that object yet.";
+			return false;
+		}
+		bool b = false;
+		if (!parseBool(value, b)) {
+			error = "Expected true or false here.";
+			return false;
+		}
+		/* Scripts use these while a handler runs; they are part of the
+		 * stack header, but changing them shouldn't dirty a stack just
+		 * because someone browsed it. */
+		if (name == "cantabort") m_stack->cantAbort = b;
+		else if (name == "cantpeek") m_stack->cantPeek = b;
+		else if (name == "cantmodify") { m_stack->cantModify = b; touch(); }
+		else { m_stack->cantDelete = b; touch(); }
+		return true;
+	}
 	if (o.kind != ObjectRef::Kind::Button && o.kind != ObjectRef::Kind::Field) {
 		error = "ZacCard can't set the " + rawName + " of that object yet.";
 		return false;
@@ -1257,6 +1313,21 @@ bool ZacCardWindow::setProperty(const ObjectRef &o, const std::string &rawName, 
 	} else if (name == "textalign") {
 		const std::string l = lowerAscii(value);
 		p->textAlign = l == "center" ? Align::Center : l == "right" ? Align::Right : Align::Left;
+	} else if (name == "left" || name == "top" || name == "right" || name == "bottom"
+			|| name == "width" || name == "height") {
+		double v = 0;
+		if (!toNumber(value, v)) {
+			error = "Expected a number here.";
+			return false;
+		}
+		const int at = int(v);
+		const int w = p->rect.width(), h = p->rect.height();
+		if (name == "left") { p->rect.left = at; p->rect.right = at + w; }
+		else if (name == "top") { p->rect.top = at; p->rect.bottom = at + h; }
+		else if (name == "right") p->rect.right = at;
+		else if (name == "bottom") p->rect.bottom = at;
+		else if (name == "width") p->rect.right = p->rect.left + at;
+		else p->rect.bottom = p->rect.top + at;
 	} else if ((name == "loc" || name == "location") && parseInts(value, n) && n.size() == 2) {
 		const int w = p->rect.width(), h = p->rect.height();
 		p->rect.left = n[0] - w / 2;
@@ -1372,7 +1443,94 @@ void ZacCardWindow::markCard(bool marked) {
 	refresh();
 }
 
+void ZacCardWindow::createMenu(const std::string &name) {
+	if (name.empty()) return;
+	const QString title = QString::fromStdString(name);
+	if (m_stackMenu && m_stackMenu->title().compare(title, Qt::CaseInsensitive) == 0) {
+		m_stackMenu->clear(); /* recreated by the stack's menu script */
+		return;
+	}
+	if (m_stackMenu) {
+		menuBar()->removeAction(m_stackMenu->menuAction());
+		m_stackMenu->deleteLater();
+	}
+	m_stackMenu = menuBar()->addMenu(title);
+}
+
+void ZacCardWindow::deleteMenu(const std::string &name) {
+	if (!m_stackMenu) return;
+	if (!name.empty() && m_stackMenu->title().compare(QString::fromStdString(name), Qt::CaseInsensitive) != 0) {
+		return;
+	}
+	menuBar()->removeAction(m_stackMenu->menuAction());
+	m_stackMenu->deleteLater();
+	m_stackMenu = nullptr;
+}
+
+void ZacCardWindow::setMenu(const std::string &name, const std::string &items,
+		const std::string &messages) {
+	if (!m_stackMenu || m_stackMenu->title().compare(QString::fromStdString(name), Qt::CaseInsensitive) != 0) {
+		createMenu(name);
+	}
+	if (!m_stackMenu) return;
+	m_stackMenu->clear();
+	const QStringList itemList = QString::fromStdString(items).split(',', Qt::KeepEmptyParts);
+	const QStringList messageList = QString::fromStdString(messages).split(',', Qt::KeepEmptyParts);
+	for (int i = 0; i < itemList.size(); i++) {
+		const QString item = itemList[i].trimmed();
+		if (item.isEmpty()) continue;
+		if (item == "-") {
+			m_stackMenu->addSeparator();
+			continue;
+		}
+		const QString message = i < messageList.size() ? messageList[i].trimmed() : QString();
+		QAction *action = m_stackMenu->addAction(item);
+		if (!message.isEmpty() && message.compare("empty", Qt::CaseInsensitive) != 0) {
+			connect(action, &QAction::triggered, this, [this, message] {
+				runMessageBox(message.toStdString());
+			});
+		}
+	}
+}
+
+void ZacCardWindow::doMenu(const std::string &item) {
+	if (!m_stackMenu) return;
+	const QString wanted = QString::fromStdString(item);
+	for (QAction *action : m_stackMenu->actions()) {
+		if (!action->isSeparator() && action->text().compare(wanted, Qt::CaseInsensitive) == 0) {
+			action->trigger();
+			return;
+		}
+	}
+}
+
 void ZacCardWindow::showHome() {
+	/* HyperCard's Home stack, when it is there: Go > Home and "go home"
+	 * should land on Apple's Home cards, not on ZacCard's own dialog. */
+	if (shortStackName().compare("Home", Qt::CaseInsensitive) == 0) {
+		goToCard(0);
+		return;
+	}
+	for (ZacCardWindow *w : s_windows) {
+		if (w->shortStackName().compare("Home", Qt::CaseInsensitive) == 0) {
+			w->raise();
+			w->activateWindow();
+			s_active = w;
+			w->goToCard(0);
+			return;
+		}
+	}
+	if (openStack("Home")) {
+		for (ZacCardWindow *w : s_windows) {
+			if (w->shortStackName().compare("Home", Qt::CaseInsensitive) == 0) {
+				w->raise();
+				w->activateWindow();
+				s_active = w;
+				w->goToCard(0);
+				return;
+			}
+		}
+	}
 	QDialog dialog(this);
 	dialog.setWindowTitle("Home");
 	auto *layout = new QVBoxLayout(&dialog);
@@ -1404,25 +1562,72 @@ void ZacCardWindow::closeStack() {
 	close();
 }
 
+QString ZacCardWindow::findStackFile(const QString &name) const {
+	const QString wanted = name.trimmed();
+	if (wanted.isEmpty()) return {};
+	if (QFileInfo(wanted).isFile()) return wanted;
+	for (const QString &dirPath : stackSearchDirs(m_path)) {
+		const QDir dir(dirPath);
+		if (!dir.exists()) continue;
+		const QStringList entries = dir.entryList(QDir::Files | QDir::Readable);
+		for (const QString &entry : entries) {
+			const QFileInfo entryInfo(entry);
+			const QString suffix = entryInfo.suffix().toLower();
+			/* Skip .rsrc and other sidecars: "Home.rsrc" is not Home. */
+			if (!suffix.isEmpty() && suffix != "stack" && suffix != "stak") continue;
+			if (entryInfo.fileName().compare(wanted, Qt::CaseInsensitive) == 0 ||
+					entryInfo.completeBaseName().compare(wanted, Qt::CaseInsensitive) == 0) {
+				return dir.filePath(entry);
+			}
+		}
+	}
+	return {};
+}
+
 bool ZacCardWindow::openStack(const std::string &name) {
-	QString path = QString::fromStdString(name);
-	if (!QFileInfo(path).isFile()) {
-		path = QFileInfo(m_path).absolutePath() + "/" + path;
+	const QString wanted = QString::fromStdString(name).trimmed();
+	if (wanted.isEmpty()) return false;
+	/* A stack name that is already open comes forward instead of opening a
+	 * second copy: Home's scripts go to stacks by name. */
+	if (shortStackName().compare(wanted, Qt::CaseInsensitive) == 0 ||
+			stackName().compare(wanted, Qt::CaseInsensitive) == 0) {
+		return true;
 	}
-	if (!QFileInfo(path).isFile()) {
-		return false;
+	for (ZacCardWindow *w : s_windows) {
+		if (w->shortStackName().compare(wanted, Qt::CaseInsensitive) == 0 ||
+				w->stackName().compare(wanted, Qt::CaseInsensitive) == 0) {
+			w->raise();
+			w->activateWindow();
+			s_active = w;
+			return true;
+		}
 	}
+	const QString path = findStackFile(wanted);
+	if (path.isEmpty()) return false;
 	return open(path) != nullptr;
 }
 
 void ZacCardWindow::showHelp() {
+	/* Apple's Help stack, when it is next to the stack being browsed. */
+	for (ZacCardWindow *w : s_windows) {
+		if (w->shortStackName().compare("HyperCard Help", Qt::CaseInsensitive) == 0 ||
+				w->shortStackName().compare("Help", Qt::CaseInsensitive) == 0) {
+			w->raise();
+			w->activateWindow();
+			s_active = w;
+			return;
+		}
+	}
+	if (openStack("HyperCard Help") || openStack("Help")) {
+		return;
+	}
 	Alert::ask("ZacCard opens, edits and saves HyperCard stacks.\n\n"
 		"Browse: click buttons and edit unlocked fields.\n"
 		"Button/Field tools: drag out a part, double-click it for Info.\n"
 		"Paint tools: draw on the card, or turn on Edit > Background.\n"
 		"File: New Stack, Open, Save, Print.\n"
 		"Edit: Undo, Cut/Copy/Paste, New/Delete Card, Text Style.\n"
-		"Go > Home returns here; Go > Message opens the Message Box.",
+		"Go > Home opens the Home stack when it is nearby; Go > Message opens the Message Box.",
 		"OK", QString());
 }
 
