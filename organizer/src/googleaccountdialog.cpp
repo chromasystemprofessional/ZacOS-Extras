@@ -31,30 +31,42 @@ GoogleAccountDialog::GoogleAccountDialog(GoogleCalendar *google, QWidget *parent
 	heading->setFont(uiFont(14, true));
 	layout->addWidget(heading);
 
-	auto *box = new QGroupBox(QStringLiteral("Paste your Google Cloud OAuth client here"), this);
-	auto *form = new QFormLayout(box);
+	m_builtInLabel = new QLabel(QStringLiteral("Using zacOrganizer's Google client, so there "
+		"is no client ID or secret to enter."), this);
+	m_builtInLabel->setWordWrap(true);
+	layout->addWidget(m_builtInLabel);
+	m_advanced = new QPushButton(QStringLiteral("Use my own OAuth client"), this);
+	QObject::connect(m_advanced, &QPushButton::clicked, this, [this] {
+		m_clientId->clear();
+		m_clientSecret->clear();
+		setBuiltInMode(false);
+	});
+	layout->addWidget(m_advanced);
+
+	m_clientBox = new QGroupBox(QStringLiteral("Paste your Google Cloud OAuth client here"), this);
+	auto *form = new QFormLayout(m_clientBox);
 	form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-	m_clientId = new QLineEdit(box);
+	m_clientId = new QLineEdit(m_clientBox);
 	m_clientId->setPlaceholderText(QStringLiteral("1234567890-abc.apps.googleusercontent.com"));
-	m_clientSecret = new QLineEdit(box);
+	m_clientSecret = new QLineEdit(m_clientBox);
 	m_clientSecret->setPlaceholderText(QStringLiteral("GOCSPX-…"));
 	m_clientSecret->setEchoMode(QLineEdit::Password);
 	form->addRow(QStringLiteral("Client ID:"), m_clientId);
 	form->addRow(QStringLiteral("Client secret:"), m_clientSecret);
-	auto *showSecret = new QCheckBox(QStringLiteral("Show client secret"), box);
+	auto *showSecret = new QCheckBox(QStringLiteral("Show client secret"), m_clientBox);
 	QObject::connect(showSecret, &QCheckBox::toggled, this, [this](bool on) {
 		m_clientSecret->setEchoMode(on ? QLineEdit::Normal : QLineEdit::Password);
 	});
 	form->addRow(QString(), showSecret);
-	layout->addWidget(box);
+	layout->addWidget(m_clientBox);
 
-	auto *helper = new QLabel(QStringLiteral("Copy both values from Google Cloud Console → "
+	m_helper = new QLabel(QStringLiteral("Copy both values from Google Cloud Console → "
 		"Credentials → OAuth 2.0 Client IDs → your Desktop app.  The client ID ends in "
 		"“apps.googleusercontent.com”; the secret starts with “GOCSPX-”."), this);
-	helper->setTextFormat(Qt::PlainText);
-	helper->setWordWrap(true);
-	helper->setFont(uiFont(10));
-	layout->addWidget(helper);
+	m_helper->setTextFormat(Qt::PlainText);
+	m_helper->setWordWrap(true);
+	m_helper->setFont(uiFont(10));
+	layout->addWidget(m_helper);
 
 	auto *signRow = new QHBoxLayout;
 	m_signIn = new QPushButton(QStringLiteral("Sign in with Google…"), this);
@@ -63,12 +75,12 @@ GoogleAccountDialog::GoogleAccountDialog(GoogleCalendar *google, QWidget *parent
 	m_load = new QPushButton(QStringLiteral("Load Calendars"), this);
 	QObject::connect(m_load, &QPushButton::clicked, this, [this] { fetchCalendars(); });
 	signRow->addWidget(m_load);
-	auto *console = new QPushButton(QStringLiteral("Open Google Cloud"), this);
-	QObject::connect(console, &QPushButton::clicked, this, [] {
+	m_console = new QPushButton(QStringLiteral("Open Google Cloud"), this);
+	QObject::connect(m_console, &QPushButton::clicked, this, [] {
 		QDesktopServices::openUrl(QUrl(QStringLiteral(
 			"https://console.cloud.google.com/apis/credentials")));
 	});
-	signRow->addWidget(console);
+	signRow->addWidget(m_console);
 	signRow->addStretch();
 	layout->addLayout(signRow);
 
@@ -87,13 +99,13 @@ GoogleAccountDialog::GoogleAccountDialog(GoogleCalendar *google, QWidget *parent
 		[this](bool on) { m_google->setAutoSync(on); });
 	layout->addWidget(m_autoSync);
 
-	auto *firstTime = new QLabel(QStringLiteral("First time: enable Google Calendar API, set "
+	m_firstTime = new QLabel(QStringLiteral("First time: enable Google Calendar API, set "
 		"the OAuth consent screen to External and add your Gmail as a test user, then create "
 		"an OAuth client of type Desktop app."), this);
-	firstTime->setTextFormat(Qt::PlainText);
-	firstTime->setWordWrap(true);
-	firstTime->setFont(uiFont(10));
-	layout->addWidget(firstTime);
+	m_firstTime->setTextFormat(Qt::PlainText);
+	m_firstTime->setWordWrap(true);
+	m_firstTime->setFont(uiFont(10));
+	layout->addWidget(m_firstTime);
 
 	auto *buttons = new QHBoxLayout;
 	m_remove = new QPushButton(QStringLiteral("Remove Account"), this);
@@ -114,9 +126,12 @@ GoogleAccountDialog::GoogleAccountDialog(GoogleCalendar *google, QWidget *parent
 	layout->addLayout(buttons);
 
 	fillFields();
+	setBuiltInMode(m_google->usingBuiltInClient());
 	populateCalendars();
-	if (m_google->configured()) {
+	if (m_google->hasAccount()) {
 		fetchCalendars();
+	} else if (m_google->hasBuiltInClient()) {
+		setStatus(QStringLiteral("Using zacOrganizer's Google client.  Sign in to connect."));
 	} else {
 		setStatus(QStringLiteral("No Google account connected yet."));
 	}
@@ -128,11 +143,22 @@ void GoogleAccountDialog::reject()
 	QDialog::reject();
 }
 
+void GoogleAccountDialog::setBuiltInMode(bool builtIn)
+{
+	m_usingBuiltIn = builtIn && m_google->hasBuiltInClient();
+	m_clientBox->setVisible(!m_usingBuiltIn);
+	m_helper->setVisible(!m_usingBuiltIn);
+	m_firstTime->setVisible(!m_usingBuiltIn);
+	m_console->setVisible(!m_usingBuiltIn);
+	m_builtInLabel->setVisible(m_usingBuiltIn);
+	m_advanced->setVisible(m_usingBuiltIn);
+}
+
 void GoogleAccountDialog::fillFields()
 {
 	m_clientId->setText(m_google->clientId());
 	m_clientSecret->setText(m_google->clientSecret());
-	m_remove->setEnabled(m_google->configured());
+	m_remove->setEnabled(m_google->hasAccount());
 }
 
 void GoogleAccountDialog::setStatus(const QString &text)
@@ -149,7 +175,7 @@ void GoogleAccountDialog::setBusy(bool busy)
 	m_load->setEnabled(!busy);
 	m_save->setEnabled(!busy);
 	m_sync->setEnabled(!busy);
-	m_remove->setEnabled(!busy && m_google->configured());
+	m_remove->setEnabled(!busy && m_google->hasAccount());
 	m_calendars->setEnabled(!busy);
 }
 
@@ -187,15 +213,17 @@ void GoogleAccountDialog::signIn()
 	if (m_busy) {
 		return;
 	}
-	const QString clientId = m_clientId->text().trimmed();
-	const QString clientSecret = m_clientSecret->text().trimmed();
-	if (clientId.isEmpty() || clientSecret.isEmpty()) {
-		QApplication::beep();
-		m_clientId->setFocus();
-		setStatus(QStringLiteral("Enter both the client ID and client secret from Google Cloud."));
-		return;
+	if (!m_usingBuiltIn) {
+		const QString clientId = m_clientId->text().trimmed();
+		const QString clientSecret = m_clientSecret->text().trimmed();
+		if (clientId.isEmpty() || clientSecret.isEmpty()) {
+			QApplication::beep();
+			m_clientId->setFocus();
+			setStatus(QStringLiteral("Enter both the client ID and client secret from Google Cloud."));
+			return;
+		}
+		m_google->setCredentials(clientId, clientSecret);
 	}
-	m_google->setCredentials(clientId, clientSecret);
 	setBusy(true);
 	setStatus(QStringLiteral("Complete the Google sign-in in your browser…"));
 	QPointer<GoogleAccountDialog> self(this);
@@ -223,7 +251,9 @@ void GoogleAccountDialog::fetchCalendars()
 	if (m_busy) {
 		return;
 	}
-	m_google->setCredentials(m_clientId->text().trimmed(), m_clientSecret->text().trimmed());
+	if (!m_usingBuiltIn) {
+		m_google->setCredentials(m_clientId->text().trimmed(), m_clientSecret->text().trimmed());
+	}
 	setBusy(true);
 	setStatus(QStringLiteral("Loading calendars from Google…"));
 	QPointer<GoogleAccountDialog> self(this);
@@ -258,7 +288,9 @@ bool GoogleAccountDialog::applySelection()
 		setStatus(QStringLiteral("Tick at least one writable calendar."));
 		return false;
 	}
-	m_google->setCredentials(m_clientId->text().trimmed(), m_clientSecret->text().trimmed());
+	if (!m_usingBuiltIn) {
+		m_google->setCredentials(m_clientId->text().trimmed(), m_clientSecret->text().trimmed());
+	}
 	m_google->setCalendarSelection(selected);
 	return true;
 }
@@ -314,8 +346,8 @@ void GoogleAccountDialog::removeAccount()
 		return;
 	}
 	m_google->removeAccount();
-	m_clientId->clear();
-	m_clientSecret->clear();
+	fillFields();
+	setBuiltInMode(m_google->usingBuiltInClient());
 	populateCalendars();
 	m_remove->setEnabled(false);
 	setStatus(QStringLiteral("Google account removed."));

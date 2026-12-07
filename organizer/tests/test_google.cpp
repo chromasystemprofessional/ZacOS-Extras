@@ -239,6 +239,37 @@ int main(int argc, char **argv)
 	google.load();
 	google.setCredentials(QStringLiteral("client-id"), QStringLiteral("client-secret"));
 
+	const QString builtInFile = temp.filePath(QStringLiteral("google-client.json"));
+	QFile builtInOutput(builtInFile);
+	CHECK(builtInOutput.open(QIODevice::WriteOnly));
+	builtInOutput.write(QStringLiteral("{\"client_id\":\"builtin-id\","
+		"\"client_secret\":\"builtin-secret\"}").toUtf8());
+	builtInOutput.close();
+	qputenv("ZACOS9_GOOGLE_CLIENT_FILE", builtInFile.toUtf8());
+	GoogleCalendar builtin(temp.filePath(QStringLiteral("builtin-data")));
+	builtin.load();
+	CHECK(builtin.hasBuiltInClient());
+	CHECK(builtin.usingBuiltInClient());
+	CHECK(builtin.configured());
+	CHECK(builtin.clientId() == QStringLiteral("builtin-id"));
+	CHECK(!builtin.hasAccount());
+	CHECK(builtin.saveConfig());
+	GoogleCalendar builtinReloaded(temp.filePath(QStringLiteral("builtin-data")));
+	builtinReloaded.load();
+	CHECK(builtinReloaded.usingBuiltInClient());
+	CHECK(builtinReloaded.clientId() == QStringLiteral("builtin-id"));
+	builtin.setCredentials(QStringLiteral("own-id"), QStringLiteral("own-secret"));
+	CHECK(!builtin.usingBuiltInClient());
+	CHECK(builtin.saveConfig());
+	GoogleCalendar own(temp.filePath(QStringLiteral("builtin-data")));
+	own.load();
+	CHECK(!own.usingBuiltInClient());
+	CHECK(own.clientId() == QStringLiteral("own-id"));
+	builtin.removeAccount();
+	CHECK(builtin.usingBuiltInClient());
+	CHECK(builtin.clientId() == QStringLiteral("builtin-id"));
+	qunsetenv("ZACOS9_GOOGLE_CLIENT_FILE");
+
 	QJsonObject token;
 	token.insert(QStringLiteral("access_token"), QStringLiteral("access-old"));
 	token.insert(QStringLiteral("refresh_token"), QStringLiteral("refresh-1"));

@@ -1,3 +1,11 @@
 build/
 __pycache__/
 *.pyc
+
+# The Google OAuth client zacOrganizer's release packages ship.  The client
+# secret is not confidential for an installed desktop app, but keeping it out
+# of the public tree avoids secret-scanning noise and keeps forks from using
+# the ZacOS project's quota.  scripts/build-deb.sh copies the maintainer's
+# local file into the package; organizer/data/google-client.example.json is
+# the tracked placeholder.
+organizer/data/google-client.json

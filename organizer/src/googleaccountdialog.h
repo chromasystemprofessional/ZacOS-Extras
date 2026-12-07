@@ -10,6 +10,7 @@
 #include <QDialog>
 
 class QCheckBox;
+class QGroupBox;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -27,6 +28,7 @@ private:
 	void fillFields();
 	void setStatus(const QString &text);
 	void setBusy(bool busy);
+	void setBuiltInMode(bool builtIn);
 	void signIn();
 	void fetchCalendars();
 	bool applySelection();
@@ -38,6 +40,12 @@ private:
 	GoogleCalendar *m_google = nullptr;
 	QLineEdit *m_clientId = nullptr;
 	QLineEdit *m_clientSecret = nullptr;
+	QGroupBox *m_clientBox = nullptr;
+	QLabel *m_helper = nullptr;
+	QLabel *m_builtInLabel = nullptr;
+	QLabel *m_firstTime = nullptr;
+	QPushButton *m_advanced = nullptr;
+	QPushButton *m_console = nullptr;
 	QLabel *m_status = nullptr;
 	QListWidget *m_calendars = nullptr;
 	QCheckBox *m_autoSync = nullptr;
@@ -47,6 +55,7 @@ private:
 	QPushButton *m_sync = nullptr;
 	QPushButton *m_remove = nullptr;
 	bool m_busy = false;
+	bool m_usingBuiltIn = false;
 };
 
 } // namespace organizer

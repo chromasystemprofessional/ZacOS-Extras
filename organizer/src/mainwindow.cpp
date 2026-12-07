@@ -157,7 +157,7 @@ MainWindow::MainWindow(QWidget *parent)
 	m_googleTimer = new QTimer(this);
 	m_googleTimer->setInterval(15 * 60 * 1000);
 	QObject::connect(m_googleTimer, &QTimer::timeout, this, [this] { syncGoogle(true); });
-	if (m_google.configured() && m_google.autoSync()) {
+	if (m_google.hasAccount() && m_google.autoSync()) {
 		m_googleTimer->start();
 		QTimer::singleShot(3000, this, [this] { syncGoogle(true); });
 	}
@@ -468,7 +468,7 @@ void MainWindow::phoneChanged()
 
 void MainWindow::refreshGoogleStatus()
 {
-	if (!m_google.configured()) {
+	if (!m_google.hasAccount()) {
 		m_googleStatus->setText(QStringLiteral("Google: not connected"));
 		m_googleStatus->setToolTip(QStringLiteral("Calendars ▸ Google Calendar Account…"));
 		return;
@@ -505,7 +505,7 @@ void MainWindow::googleAccount()
 	refreshCalendar();
 	refreshGoogleStatus();
 	if (m_googleTimer) {
-		if (m_google.configured() && m_google.autoSync()) {
+		if (m_google.hasAccount() && m_google.autoSync()) {
 			m_googleTimer->start();
 			if (m_google.lastSync().isNull()) {
 				QTimer::singleShot(0, this, [this] { syncGoogle(true); });
@@ -521,7 +521,7 @@ void MainWindow::syncGoogle(bool quiet)
 	if (m_googleSyncing) {
 		return;
 	}
-	if (!m_google.configured()) {
+	if (!m_google.hasAccount()) {
 		m_googleStatus->setText(QStringLiteral("Google: not connected"));
 		if (!quiet) {
 			QMessageBox::information(this, QStringLiteral("Google Calendar"),
@@ -635,7 +635,7 @@ void MainWindow::newEvent(const QDateTime &when, bool allDay)
 
 void MainWindow::createGoogleEvent(const Event &event, const QString &calendarId)
 {
-	if (!m_google.configured()) {
+	if (!m_google.hasAccount()) {
 		QMessageBox::warning(this, QStringLiteral("Google Calendar"),
 			QStringLiteral("Connect a Google Calendar account first from Calendars ▸ Google "
 				"Calendar Account…"));

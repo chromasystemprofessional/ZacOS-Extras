@@ -31,6 +31,9 @@ command -v gh >/dev/null || die "gh isn't installed (sudo apt install gh)."
 gh auth status >/dev/null 2>&1 || die "not logged in to GitHub: run gh auth login."
 [ "$(git rev-parse --abbrev-ref HEAD)" = main ] || die "releases are made from main."
 [ -z "$(git status --porcelain)" ] || die "commit or stash your changes first."
+if [ "$extra" = organizer ] && [ ! -f "organizer/data/google-client.json" ]; then
+	die "organizer/data/google-client.json is missing; the release would have no built-in Google client."
+fi
 git fetch -q origin
 [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || die "main isn't the same as origin/main; pull or push first."
 git rev-parse -q --verify "refs/tags/$tag" >/dev/null && die "$tag already exists."
