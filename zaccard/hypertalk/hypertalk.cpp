@@ -754,6 +754,7 @@ struct Engine::Impl {
 		if (c.atEnd() || c.accept("forever")) {
 			while (true) {
 				step();
+				host.pumpEvents();
 				if (!body(out)) return out;
 			}
 		}
@@ -762,6 +763,7 @@ struct Engine::Impl {
 			const size_t start = c.pos;
 			while (true) {
 				step();
+				host.pumpEvents();
 				c.pos = start;
 				const bool cond = truth(expression(c, frame));
 				if (cond == until) return Flow::Normal;
@@ -778,6 +780,7 @@ struct Engine::Impl {
 			const double to = number(expression(c, frame));
 			for (double i = from; down ? i >= to : i <= to; i += down ? -1 : 1) {
 				step();
+				host.pumpEvents();
 				setVariable(frame, var.lower, formatNumber(i));
 				if (!body(out)) return out;
 			}
@@ -788,6 +791,7 @@ struct Engine::Impl {
 		c.accept("times");
 		for (long i = 0; i < long(times); i++) {
 			step();
+			host.pumpEvents();
 			if (!body(out)) return out;
 		}
 		return Flow::Normal;
@@ -1190,6 +1194,30 @@ struct Engine::Impl {
 				l = boolean(compare(l, concatenation(c, f)) >= 0);
 			} else if (c.accept("contains")) {
 				l = boolean(lower(l).find(lower(concatenation(c, f))) != std::string::npos);
+			} else if (c.is("is") && (c.is("within", 1) || (c.is("not", 1) && c.is("within", 2)))) {
+				/* "the mouseLoc is within the rect of target": a point
+				 * inside a rectangle, as ReadyMade Buttons tests while
+				 * tracking the mouse. */
+				c.pos++;
+				const bool negate = c.accept("not");
+				c.pos++;
+				const std::string r = concatenation(c, f);
+				std::vector<double> p, box;
+				const auto numbers = [](const std::string &s, std::vector<double> &out) {
+					size_t start = 0;
+					for (size_t i = 0; i <= s.size(); i++) {
+						if (i == s.size() || s[i] == ',') {
+							double n = 0;
+							if (!toNumber(s.substr(start, i - start), n)) return false;
+							out.push_back(n);
+							start = i + 1;
+						}
+					}
+					return out.size() >= 2;
+				};
+				const bool inside = numbers(l, p) && numbers(r, box) && box.size() >= 4
+					&& p[0] >= box[0] && p[0] <= box[2] && p[1] >= box[1] && p[1] <= box[3];
+				l = boolean(inside != negate);
 			} else if (c.is("is") && (c.is("in", 1) || (c.is("not", 1) && c.is("in", 2)))) {
 				c.pos++;
 				const bool negate = c.accept("not");
@@ -1382,7 +1410,10 @@ struct Engine::Impl {
 					|| c.peek(2)->lower == "buttons" || c.peek(2)->lower == "btns"
 					|| c.peek(2)->lower == "fields" || c.peek(2)->lower == "flds"
 					|| c.peek(2)->lower == "backgrounds" || c.peek(2)->lower == "bkgnds"
-					|| c.peek(2)->lower == "bgs" || c.peek(2)->lower == "this")) {
+					|| c.peek(2)->lower == "bgs" || c.peek(2)->lower == "this"
+					|| c.peek(2)->lower == "chars" || c.peek(2)->lower == "characters"
+					|| c.peek(2)->lower == "words" || c.peek(2)->lower == "items"
+					|| c.peek(2)->lower == "lines")) {
 			c.pos += 2;
 			return numberOf(c, f);
 		}
@@ -1391,7 +1422,8 @@ struct Engine::Impl {
 			"showname", "autohilite", "locktext", "dontwrap", "showlines",
 			"icon", "text", "contents", "name", "id", "number", "script", "style",
 			"rect", "rectangle", "loc", "location", "left", "top", "right", "bottom",
-			"width", "height", "textalign", "cantdelete",
+			"width", "height", "textalign", "textheight", "textsize", "textfont",
+			"textstyle", "cantdelete",
 			"cantmodify", "cantabort", "dontsearch", "showpict", "marked",
 			"size", "freesize", "version",
 		};
@@ -1466,6 +1498,12 @@ struct Engine::Impl {
 			if (prop == "version" && c.isAny({ "quicktime", "quicktimeplayer" })) {
 				c.pos++;
 				return "0.0";
+			}
+			/* Color Tools inspects Home's script from its own window. */
+			if (prop == "script" && c.is("stack")) {
+				c.pos++;
+				const std::string name = factor(c, f);
+				return host.stackScript(name);
 			}
 			ObjectRef ref;
 			objectReference(c, f, ref, true);
@@ -1602,6 +1640,16 @@ struct Engine::Impl {
 			if (prop == "mousev" || prop == "clickv") return std::to_string(v);
 			if (prop == "mouseh" || prop == "clickh") return std::to_string(h);
 			return std::to_string(h) + "," + std::to_string(v);
+		}
+		if (prop == "selectedline" || prop == "selectedtext" || prop == "selectedchunk"
+				|| prop == "selectedfield") {
+			if (!e.m_selectionPart.valid()) return "";
+			const std::string fieldExpr = std::string(e.m_selectionPart.backgroundPart
+				? "bkgnd field" : "card field") + " id " + std::to_string(e.m_selectionPart.partId);
+			if (prop == "selectedtext") return e.m_selectionText;
+			if (prop == "selectedchunk") return e.m_selectionChunk;
+			if (prop == "selectedfield") return fieldExpr;
+			return "line " + std::to_string(e.m_selectionLine) + " of " + fieldExpr;
 		}
 		if (prop == "commandkey" || prop == "optionkey" || prop == "shiftkey") return "up";
 		if (kQuietGlobals.count(prop)) return "false"; /* not changed here */
@@ -2016,9 +2064,35 @@ struct Engine::Impl {
 			return Flow::Normal;
 		}
 		if (name == "select") {
-			/* Selecting a text range is harmless to skip while opening a
-			 * stack; ZacCard does not need it to show the card. */
-			c.pos = c.t.size();
+			if (c.accept("empty")) {
+				endOfCommand(c, name);
+				e.m_selectionPart = ObjectRef();
+				e.m_selectionText.clear();
+				e.m_selectionChunk.clear();
+				return Flow::Normal;
+			}
+			/* "select char 1 to 25 of line 3 of card field id 6": the
+			 * Select command records a text selection; the selectedLine,
+			 * selectedText, selectedChunk and selectedField functions read
+			 * it (handbook pages 740-752). */
+			Container k = container(c, f);
+			endOfCommand(c, name);
+			if (k.kind != Container::Part) return Flow::Normal;
+			const std::string whole = containerBase(k, f);
+			int line = 1, lineTo = 1;
+			for (const ChunkSpec &spec : k.chunks) {
+				if (spec.type == ChunkType::Line) {
+					resolveChunk(spec, whole, line, lineTo);
+					break;
+				}
+			}
+			e.m_selectionPart = k.part;
+			e.m_selectionLine = line;
+			e.m_selectionText = containerValue(k, f);
+			const std::string fieldExpr = std::string(k.part.backgroundPart ? "bkgnd field" : "card field")
+				+ " id " + std::to_string(k.part.partId);
+			e.m_selectionChunk = std::string("line ") + std::to_string(line)
+				+ (lineTo > line ? " to " + std::to_string(lineTo) : "") + " of " + fieldExpr;
 			return Flow::Normal;
 		}
 		if ((name == "start" || name == "stop") && c.accept("using")) {
@@ -2119,11 +2193,21 @@ struct Engine::Impl {
 			}
 			return Flow::Normal;
 		}
+		/* AddColor is Apple's color XCMD.  ZacCard's renderer is 1-bit, so
+		 * there is nothing to apply; accepting the command lets Color
+		 * Tools' informational cards open and navigate. */
+		if (name.rfind("addcolor", 0) == 0) {
+			c.pos = c.t.size();
+			return Flow::Normal;
+		}
 		/* Anything else is a message, sent up the path from me. */
 		const std::vector<std::string> args = handlerArguments(c, f);
 		endOfCommand(c, name);
 		std::string value;
-		if (dispatch(f.me, name, args, false, f.me, value)) {
+		/* `target` stays the object that received the original message
+		 * through handlers the first one calls; ReadyMade Buttons uses
+		 * "top of target" inside currentLine, called from goCard. */
+		if (dispatch(f.me, name, args, false, f.target, value)) {
 			e.m_result = value;
 			return Flow::Normal;
 		}

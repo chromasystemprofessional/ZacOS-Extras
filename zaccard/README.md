@@ -127,6 +127,10 @@ at a local copy (test `zaccard-render`).
     frontmost first; `the menus` and `there is a menu` see the real menu bar.
   - The Home stack's menu calls (`create menu`, `menuItem` check marks,
     enabled state and ⌘ keys) reach the window's menu bar.
+  - Text selection: `select` records the field and line, and
+    `the selectedText`, `the selectedLine`, `the selectedChunk` and
+    `the selectedField` read it; `is within` compares a point with a
+    rectangle. ReadyMade Buttons' title lists use these.
   - `go home` and `go help` open Apple's Home and Help stacks when they are
     next to the current stack (or in `ZACCARD_STACK_PATH`); otherwise
     ZacCard's own Home and Help windows. `go stack "name"` opens a stack by
@@ -142,6 +146,9 @@ at a local copy (test `zaccard-render`).
 - New Link can choose a file and create its button, but the `open` command
   is not implemented: buttons linked to applications or documents report
   that, while buttons linked to stacks use `go` and work.
+- Color Tools opens and its Main Menu, Install, About and Demo cards
+  navigate, but `AddColor` is accepted without doing anything: the screen
+  and stacks are 1-bit, so the color editor cannot apply colors.
 - Object references can name another card or background in the same open
   stack, but not an object in a different stack (Home's `of stack "Home"`
   works while Home is the current stack). HyperCard's `destination()` and

@@ -1814,6 +1814,17 @@ bool ZacCardWindow::hasWindow(const std::string &name) {
 	return false;
 }
 
+std::string ZacCardWindow::stackScript(const std::string &name) {
+	const QString wanted = QString::fromStdString(name);
+	for (ZacCardWindow *w : s_windows) {
+		if (w->shortStackName().compare(wanted, Qt::CaseInsensitive) == 0
+				|| w->stackName().compare(wanted, Qt::CaseInsensitive) == 0) {
+			return w->m_stack->script;
+		}
+	}
+	return {};
+}
+
 bool ZacCardWindow::fontExists(const std::string &name, const std::string &size) {
 	(void)size;
 	/* ZacCard substitutes Mac fonts (see CardRenderer::fontFamily); a font
@@ -1882,6 +1893,10 @@ bool ZacCardWindow::mouseDown() {
 long long ZacCardWindow::freeDiskSpace() {
 	const QStorageInfo info(QDir::rootPath());
 	return info.isValid() ? info.bytesAvailable() : 0;
+}
+
+void ZacCardWindow::pumpEvents() {
+	QApplication::processEvents(QEventLoop::AllEvents, 5);
 }
 
 void ZacCardWindow::chooseTool(const std::string &name) {

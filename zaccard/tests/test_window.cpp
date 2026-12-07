@@ -102,6 +102,21 @@ int main(int argc, char **argv) {
 	CHECK(w->runMessageBox("go cd 1 of this bg").ok);
 	CHECK(w->currentCard() == 0);
 
+	/* Select records a text selection; selectedLine is the chunk
+	 * expression ReadyMade Buttons evaluates with value() (handbook
+	 * pages 740-752). */
+	CHECK(w->runMessageBox("select char 1 to 5 of line 1 of bg fld \"Title\"").ok);
+	CHECK(w->runMessageBox("the selectedLine").value == "line 1 of bkgnd field id 1");
+	CHECK(w->runMessageBox("the selectedText").value == "First");
+	CHECK(w->runMessageBox("the value of the selectedLine").value == "First card");
+	CHECK(w->runMessageBox("select empty").ok);
+	CHECK(w->runMessageBox("the selectedLine").value.empty());
+	/* "is within" is a point inside a rectangle. */
+	CHECK(w->runMessageBox("put \"5,5\" is within \"0,0,10,10\" into msg").ok);
+	CHECK(MessageBox::instance()->text() == "true");
+	CHECK(w->runMessageBox("put \"15,5\" is within \"0,0,10,10\" into msg").ok);
+	CHECK(MessageBox::instance()->text() == "false");
+
 	/* The Home stack's bookkeeping: open stacks and menu titles. */
 	w->runMessageBox("put the stacks into msg");
 	CHECK(MessageBox::instance()->text().contains("Navigation"));

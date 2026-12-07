@@ -102,9 +102,10 @@ struct MockHost : Host {
 	bool resolve(const ObjectSpec &s, ObjectRef &out) override {
 		if (s.type == ObjectSpec::Type::Stack) { out = stack(); return true; }
 		if (s.type == ObjectSpec::Type::Field) {
-			if (s.layer == ObjectSpec::Layer::Card) return false;
 			if ((s.by == ObjectSpec::By::Number && s.value == "1") || (s.by == ObjectSpec::By::Name && s.value == "Notes")) {
 				out = field();
+				out.backgroundPart = s.layer != ObjectSpec::Layer::Card;
+				out.cardId = cards[size_t(current)].id;
 				return true;
 			}
 			return false;

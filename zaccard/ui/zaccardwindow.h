@@ -123,6 +123,7 @@ public:
 	std::string menuNames() override;
 	bool hasMenu(const std::string &name) override;
 	bool hasWindow(const std::string &name) override;
+	std::string stackScript(const std::string &name) override;
 	bool fontExists(const std::string &name, const std::string &size) override;
 	void setMenuItem(const std::string &menu, const std::string &item,
 		const std::string &property, const std::string &value) override;
@@ -132,6 +133,7 @@ public:
 	bool mouseDown() override;
 	long long freeDiskSpace() override;
 	void chooseTool(const std::string &name) override;
+	void pumpEvents() override;
 	void showHome() override;
 	void showHelp() override;
 	void closeStack() override;

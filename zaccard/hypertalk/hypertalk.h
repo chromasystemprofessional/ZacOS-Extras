@@ -138,6 +138,8 @@ public:
 	virtual std::string menuNames() { return {}; }
 	virtual bool hasMenu(const std::string &name) { (void)name; return false; }
 	virtual bool hasWindow(const std::string &name) { (void)name; return false; }
+	/* "the script of stack "Home"" while another stack is in front. */
+	virtual std::string stackScript(const std::string &name) { (void)name; return {}; }
 	/* FontExists(), an XFCN in Apple's Home stack. */
 	virtual bool fontExists(const std::string &name, const std::string &size) {
 		(void)name; (void)size;
@@ -161,6 +163,9 @@ public:
 	virtual long long freeDiskSpace() { return 1024LL * 1024 * 1024; }
 	/* `choose browse tool` and its relatives. */
 	virtual void chooseTool(const std::string &name) { (void)name; }
+	/* Let the window handle pending input during repeat loops, so
+	 * "repeat until the mouse is up" can see the release. */
+	virtual void pumpEvents() {}
 	/* `go home` and `go help`. */
 	virtual void showHome() {}
 	virtual void showHelp() {}
@@ -227,6 +232,11 @@ private:
 	bool m_blindTyping = false;
 	bool m_powerKeys = false;
 	bool m_textArrows = false;
+	/* The last Select command's field, line and text (handbook p. 752). */
+	ObjectRef m_selectionPart;
+	int m_selectionLine = 0;
+	std::string m_selectionText;
+	std::string m_selectionChunk;
 	long m_steps = 0;
 	long m_stepLimit = 2000000;
 	int m_depth = 0;
