@@ -607,6 +607,7 @@ const std::set<std::string> kBuiltinCommands = {
 	"global", "exit", "pass", "return", "next", "save", "mark", "unmark",
 	"help", "reset", "close", "sort", "find", "choose", "create", "delete", "domenu",
 	"enable", "disable", "addcolor", "addcolorpalette", "addcolormode", "addcolorclose",
+	"opencolortools",
 };
 
 const std::set<std::string> kOneArgFunctions = {
@@ -2305,6 +2306,11 @@ struct Engine::Impl {
 			host.showGeneralPalette(center, x, y);
 			e.m_globals["havegeneralpalette"] = "true";
 			e.m_globals["generalpaletteloc"] = std::to_string(x) + "," + std::to_string(y);
+			return Flow::Normal;
+		}
+		if (name == "opencolortools") {
+			c.pos = c.t.size();
+			host.addColor("palette", {});
 			return Flow::Normal;
 		}
 		/* AddColor: the selector is the first argument, then comma-separated

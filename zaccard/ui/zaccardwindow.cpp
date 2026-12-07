@@ -519,6 +519,23 @@ void ZacCardWindow::buildMenus() {
 	objects->addAction("New Button", this, [this] { newPart(true); });
 	objects->addAction("New Field", this, [this] { newPart(false); });
 	objects->addAction("New Background", this, [this] { newBackground(); });
+
+	QMenu *color = menuBar()->addMenu("Color");
+	color->addAction("Open Color Tools", this, [this] { showAddColorPalette(); });
+	color->addAction("Close Color Tools", this, [this] {
+		if (m_addColorPalette) m_addColorPalette->hide();
+		m_addColorActive = false;
+	});
+	QAction *overlay = color->addAction("Color Overlay");
+	overlay->setCheckable(true);
+	overlay->setChecked(true);
+	connect(overlay, &QAction::toggled, this, [this](bool on) {
+		m_state.color = on;
+		refresh();
+	});
+	color->addSeparator();
+	color->addAction("Install Color Tools in Home", this, [this] { installColorTools(true); });
+	color->addAction("Remove Color Tools from Home", this, [this] { installColorTools(false); });
 }
 
 void ZacCardWindow::updateMenus() {
@@ -971,6 +988,17 @@ Result ZacCardWindow::sendMessage(const ObjectRef &target, const std::string &me
 		const std::vector<std::string> &args, bool system) {
 	if (!scriptsEnabled) {
 		return Result{};
+	}
+	/* Apple's Color Tools installer copies buttons and edits Home's script
+	 * with authoring menu commands.  Do the same job natively. */
+	if (message == "mouseUp" && shortStackName().compare("Color Tools", Qt::CaseInsensitive) == 0
+			&& card().name == "install XCMD" && target.kind == ObjectRef::Kind::Button) {
+		const Part *part = findPart(target);
+		if (part && part->id == 18) {
+			installColorTools(part->name != "Remove");
+			sendMessage(thisCard(), "openCard", {}, true);
+			return Result{};
+		}
 	}
 	Result r = m_engine.send(target, message, args);
 	if (!r.ok) {
@@ -2136,9 +2164,75 @@ void ZacCardWindow::showGeneralPalette(const std::string &center, int x, int y) 
 	m_generalPalette = panel;
 }
 
+void ZacCardWindow::installColorTools(bool install) {
+	ZacCardWindow *home = nullptr;
+	for (ZacCardWindow *w : s_windows) {
+		if (w->shortStackName().compare("Home", Qt::CaseInsensitive) == 0) home = w;
+	}
+	if (!home && openStack("Home")) {
+		for (ZacCardWindow *w : s_windows) {
+			if (w->shortStackName().compare("Home", Qt::CaseInsensitive) == 0) home = w;
+		}
+	}
+	if (!home || home->m_stack->cards.empty()) return;
+	Card &first = home->m_stack->cards[0];
+	first.parts.erase(std::remove_if(first.parts.begin(), first.parts.end(),
+		[](const Part &part) {
+			return part.isButton && (part.name == "Color Tools"
+				|| part.name == "Color Tools are ON" || part.name == "Color Tools are OFF");
+		}), first.parts.end());
+	const std::string marker = "-- Start Color Tools\r"
+		"on StartColorTools\r  openColorTools\rend StartColorTools\r"
+		"-- End Color Tools\r";
+	const std::string start = "-- Start Color Tools";
+	const std::string end = "-- End Color Tools";
+	size_t at = home->m_stack->script.find(start);
+	if (at != std::string::npos) {
+		size_t finish = home->m_stack->script.find(end, at);
+		if (finish != std::string::npos) {
+			finish = home->m_stack->script.find('\r', finish);
+			home->m_stack->script.erase(at, finish == std::string::npos
+				? std::string::npos : finish - at + 1);
+		}
+	}
+	if (install) {
+		Part button;
+		int id = std::max(first.nextPartId, 1);
+		for (const Part &part : first.parts) id = std::max(id, part.id + 1);
+		first.nextPartId = id + 1;
+		button.id = id;
+		button.isButton = true;
+		button.rect = Rect{ 56, 198, 104, 302 };
+		button.style = PartStyle::Standard;
+		button.showName = true;
+		button.autoHilite = true;
+		button.fontId = 3;
+		button.textSize = 12;
+		button.lineHeight = 16;
+		button.name = "Color Tools";
+		button.script = "on mouseUp\r  openColorTools\rend mouseUp";
+		first.parts.push_back(button);
+		home->m_stack->script += marker;
+	}
+	home->m_engine.clearCache();
+	home->touch();
+	home->refresh();
+}
+
 void ZacCardWindow::addColorClick(QPoint at) {
 	if (!m_addColorActive) return;
-	sendMessage(thisCard(), "AddColorClick", { std::to_string(at.x()), std::to_string(at.y()) }, false);
+	Result r = sendMessage(thisCard(), "AddColorClick",
+		{ std::to_string(at.x()), std::to_string(at.y()) }, true);
+	if (r.ok && r.handled) {
+		refresh();
+		return;
+	}
+	bool background = false;
+	const Part *part = m_view ? m_view->partAt(at, background) : nullptr;
+	if (!part) return;
+	if (m_addColorMode == 1 && !part->isButton) return;
+	if (m_addColorMode == 2 && part->isButton) return;
+	m_addColorTarget = partRef(*part, background);
 	refresh();
 }
 
@@ -2155,10 +2249,43 @@ void ZacCardWindow::showAddColorPalette() {
 	auto *layout = new QVBoxLayout(panel);
 	layout->setContentsMargins(5, 5, 5, 5);
 	layout->setSpacing(3);
+	auto *hint = new QLabel("Click a button or field, then choose a color.", panel);
+	layout->addWidget(hint);
 	auto *modes = new QHBoxLayout;
 	const auto sendMode = [this](int mode) {
 		m_addColorMode = mode;
-		sendMessage(thisCard(), "AddColorMode", { std::to_string(mode) }, false);
+		sendMessage(thisCard(), "AddColorMode", { std::to_string(mode) }, true);
+	};
+	const auto applyColor = [this](const QColor &color) {
+		if (!m_addColorTarget.valid()) return;
+		const Part *part = findPart(m_addColorTarget);
+		if (!part) return;
+		ColorRGB rgb{ uint16_t(color.red() * 257), uint16_t(color.green() * 257),
+			uint16_t(color.blue() * 257) };
+		std::vector<ColorObject> &objects = m_addColorTarget.backgroundPart
+			? m_stack->colorBackgrounds[m_addColorTarget.layerId]
+			: m_stack->colorCards[m_addColorTarget.layerId];
+		const ColorObject::Type type = part->isButton ? ColorObject::Type::Button
+			: ColorObject::Type::Field;
+		bool found = false;
+		for (ColorObject &object : objects) {
+			if (object.type == type && object.id == part->id) {
+				object.color = rgb;
+				object.hidden = false;
+				found = true;
+			}
+		}
+		beginUndo("Color Object");
+		if (!found) {
+			ColorObject object;
+			object.type = type;
+			object.id = part->id;
+			object.color = rgb;
+			objects.push_back(object);
+		}
+		m_colorDirty = true;
+		touch();
+		refresh();
 	};
 	for (const auto &[label, mode] : std::vector<std::pair<const char *, int>>{
 			{ "Button", 1 }, { "Field", 2 }, { "Picture", 3 }, { "Rect", 4 } }) {
@@ -2187,10 +2314,11 @@ void ZacCardWindow::showAddColorPalette() {
 		swatch->setFixedSize(13, 13);
 		swatch->setFlat(true);
 		swatch->setStyleSheet(QString("background:%1; border:0;").arg(color.name()));
-		QObject::connect(swatch, &QPushButton::clicked, panel, [this, color] {
+		QObject::connect(swatch, &QPushButton::clicked, panel, [this, color, applyColor] {
 			const int r = color.red() * 257, g = color.green() * 257, b = color.blue() * 257;
-			sendMessage(thisCard(), "AddColorColor",
-				{ std::to_string(r), std::to_string(g), std::to_string(b) }, false);
+			Result result = sendMessage(thisCard(), "AddColorColor",
+				{ std::to_string(r), std::to_string(g), std::to_string(b) }, true);
+			if (!result.handled) applyColor(color);
 			refresh();
 		});
 		grid->addWidget(swatch, i / 16, i % 16);
@@ -2198,7 +2326,7 @@ void ZacCardWindow::showAddColorPalette() {
 	layout->addLayout(grid);
 	auto *close = new QPushButton("Close Palette", panel);
 	QObject::connect(close, &QPushButton::clicked, panel, [this, panel] {
-		sendMessage(thisCard(), "AddColorClose", { "0", "0" }, false);
+		sendMessage(thisCard(), "AddColorClose", { "0", "0" }, true);
 		panel->hide();
 		m_addColorActive = false;
 	});

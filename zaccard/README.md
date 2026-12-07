@@ -159,6 +159,8 @@ at a local copy (test `zaccard-render`).
   stack's resource fork. The core AddColor selectors for adding, changing,
   removing and layering color objects are implemented, and `AddColorpalette`
   opens a native 256-color palette with Button/Field/Picture/Rectangle modes.
+  The Color menu opens it in any stack, and Color Tools' Install button adds
+  a Color Tools button to Home plus the Home script marker.
 
 ## Known gaps
 
@@ -166,10 +168,12 @@ at a local copy (test `zaccard-render`).
 - New Link can choose a file and create its button, but the `open` command
   is not implemented: buttons linked to applications or documents report
   that, while buttons linked to stacks use `go` and work.
-- AddColor color databases (`HCcd`/`HCbg`) are read and written, and color
-  overlays for buttons, fields and rectangles are drawn under the
-  black-and-white card and saved with the stack. Color Tools itself still
-  needs the palette/message-hierarchy integration and PICT color pictures.
+- Color Tools' Install button adds a Color Tools button to Home and the
+  Home script marker, and every stack window has a Color menu with Open
+  Color Tools, Close Color Tools and overlay control. The native palette
+  can color a selected button or field directly. The rest of Apple's
+  Color Tools editor (picture editing, temporary previews, transitions)
+  and PICT color pictures are still missing.
 - Object references can name another card or background in the same open
   stack, but not an object in a different stack (Home's `of stack "Home"`
   works while Home is the current stack). HyperCard's `destination()` and

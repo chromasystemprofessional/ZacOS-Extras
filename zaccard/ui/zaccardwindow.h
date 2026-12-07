@@ -227,6 +227,8 @@ private:
 	void showSuperGrouper();
 	void showWindowManager();
 	void showAddColorPalette();
+	void installColorTools(bool install);
+	zaccard::hypertalk::ObjectRef m_addColorTarget;
 	void updateGroupPalette();
 	void refreshWindowList();
 	ZacCardWindow *selectedWindow();
