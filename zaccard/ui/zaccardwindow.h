@@ -13,6 +13,7 @@
 
 #include <QMainWindow>
 #include <QPointer>
+#include <QTimer>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -183,6 +184,8 @@ private:
 	void buildMenus();
 	void updateMenus();
 	void updateTitle();
+	void scheduleAutoSave();
+	void autoSave();
 	bool resolveIn(const zaccard::hypertalk::ObjectSpec &spec,
 		const zaccard::hypertalk::ObjectRef *owner, zaccard::hypertalk::ObjectRef &out);
 	zaccard::Part *findPart(const zaccard::hypertalk::ObjectRef &ref, zaccard::Layer **layer = nullptr);
@@ -196,6 +199,7 @@ private:
 	QString m_path;
 	bool m_modified = false;
 	bool m_colorDirty = false;
+	QTimer m_autoSave;
 	std::unique_ptr<zaccard::Stack> m_stack;
 	zaccard::MacFile m_info;
 	zaccard::CardRenderer m_renderer;

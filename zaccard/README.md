@@ -38,12 +38,13 @@ at a local copy (test `zaccard-render`).
 
 ## Safety
 
-- Files are read when opened; **Save** writes the stack back, and **Save As**
-  writes a new one. Nothing is written without one of those commands, and
-  closing a changed stack asks first.
-- Saves write a HyperCard 2.x data fork and keep the original resource fork
-  in a `.rsrc` file beside it. MacBinary or AppleSingle containers come back
-  as a raw data fork plus that resource file.
+- Files are read when opened. Existing writable stacks save themselves a
+  couple of seconds after a change and again on close, without asking, as
+  HyperCard did; a new untitled stack still asks where to save. **Save** and
+  **Save As** are available for an immediate copy.
+- Saves write a HyperCard 2.x data fork and the resource fork in a `.rsrc`
+  file beside it (or inside MacBinary/AppleSingle). Color resources are
+  updated when colors change.
 - Every read is bounds-checked (`Reader`), and sizes and counts are capped.
   Corruption is fuzzed in `zaccard-core`.
 - Private Access stacks are refused rather than decrypted.
@@ -108,8 +109,9 @@ at a local copy (test `zaccard-render`).
     pixel selection; drag it to move it, Cut/Copy/Paste it, Delete to clear
     it, or Escape to drop it.
   - Button and Field tools: drag out a new part, move it, double-click for
-    an editable Info box (name, style, rectangle, flags, script, field
-    text), Delete to remove it, and Cut/Copy/Paste/Clear.
+    an editable Info box (name, style, icon, family, rectangle, font, text
+    size/style/alignment, flags, script, field text), Delete to remove it,
+    and Cut/Copy/Paste/Clear.
   - Clicking an unlocked field with the Browse tool edits its text in place;
     Return commits a single-line field, Control-Return a multi-line one,
     Escape cancels. Text Style applies font, size, style and alignment to

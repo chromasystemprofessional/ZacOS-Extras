@@ -216,6 +216,9 @@ ZacCardWindow::ZacCardWindow(const QString &path, std::unique_ptr<Stack> stack, 
 	setCentralWidget(m_view);
 	buildMenus();
 	updateMenus();
+	m_autoSave.setSingleShot(true);
+	m_autoSave.setInterval(2000);
+	QObject::connect(&m_autoSave, &QTimer::timeout, this, [this] { autoSave(); });
 	/* HyperCard's card window is exactly the card: no resizing, no zooming past it */
 	layout()->setSizeConstraint(QLayout::SetFixedSize);
 	m_view->setFocus();
@@ -256,6 +259,27 @@ void ZacCardWindow::touch() {
 		m_modified = true;
 		updateTitle();
 	}
+	scheduleAutoSave();
+}
+
+/* HyperCard wrote a stack back without asking.  Save a little after the
+ * last change, but never while a field editor is open: its text is committed
+ * on the next card change or close. */
+void ZacCardWindow::scheduleAutoSave() {
+	if (m_path.isEmpty() || m_stack->cantModify || !QFileInfo(m_path).isWritable()) return;
+	m_autoSave.start();
+}
+
+void ZacCardWindow::autoSave() {
+	if (!m_modified || m_path.isEmpty() || m_stack->cantModify
+			|| !QFileInfo(m_path).isWritable()) {
+		return;
+	}
+	if (m_view && m_view->editingField()) {
+		m_autoSave.start();
+		return;
+	}
+	if (!saveTo(m_path)) m_autoSave.stop();
 }
 
 ZacCardWindow *ZacCardWindow::createBlank(int width, int height) {
@@ -2221,12 +2245,10 @@ void ZacCardWindow::installColorTools(bool install) {
 
 void ZacCardWindow::addColorClick(QPoint at) {
 	if (!m_addColorActive) return;
-	Result r = sendMessage(thisCard(), "AddColorClick",
+	sendMessage(thisCard(), "AddColorClick",
 		{ std::to_string(at.x()), std::to_string(at.y()) }, true);
-	if (r.ok && r.handled) {
-		refresh();
-		return;
-	}
+	/* Keep our own target too: if the stack's AddColorClick handler is
+	 * missing or does not select anything, the swatch still has an object. */
 	bool background = false;
 	const Part *part = m_view ? m_view->partAt(at, background) : nullptr;
 	if (!part) return;
@@ -2241,8 +2263,13 @@ void ZacCardWindow::showAddColorPalette() {
 		m_addColorPalette->show();
 		m_addColorPalette->raise();
 		m_addColorActive = true;
+		setTool(Tool::Browse);
 		return;
 	}
+	setTool(Tool::Browse);
+	m_state.color = true;
+	m_addColorMode = 1;
+	m_addColorTarget = ObjectRef();
 	auto *panel = new QWidget(this, Qt::Tool | Qt::FramelessWindowHint
 		| Qt::WindowStaysOnTopHint);
 	panel->setWindowTitle("AddColor");
@@ -2316,9 +2343,12 @@ void ZacCardWindow::showAddColorPalette() {
 		swatch->setStyleSheet(QString("background:%1; border:0;").arg(color.name()));
 		QObject::connect(swatch, &QPushButton::clicked, panel, [this, color, applyColor] {
 			const int r = color.red() * 257, g = color.green() * 257, b = color.blue() * 257;
-			Result result = sendMessage(thisCard(), "AddColorColor",
+			sendMessage(thisCard(), "AddColorColor",
 				{ std::to_string(r), std::to_string(g), std::to_string(b) }, true);
-			if (!result.handled) applyColor(color);
+			/* Also apply through the native database, so a stack with no
+			 * Color Tools handlers (or a handler that did not select an
+			 * object) still colors the button/field that was clicked. */
+			applyColor(color);
 			refresh();
 		});
 		grid->addWidget(swatch, i / 16, i % 16);
@@ -3461,16 +3491,26 @@ void ZacCardWindow::wait(int ticks) {
 
 void ZacCardWindow::closeEvent(QCloseEvent *event) {
 	if (m_modified) {
-		const Alert::Choice choice = Alert::choose(
-			QString("Save changes to “%1” before closing?").arg(stackName()),
-			"Save", "Cancel", "Don’t Save");
-		if (choice == Alert::Cancel) {
-			event->ignore();
-			return;
-		}
-		if (choice == Alert::Ok && !save()) {
-			event->ignore();
-			return;
+		m_autoSave.stop();
+		if (m_path.isEmpty()) {
+			/* A new stack has no file yet; HyperCard asked where to put it. */
+			const Alert::Choice choice = Alert::choose(
+				QString("Save “%1” before closing?").arg(stackName()),
+				"Save", "Cancel", "Don’t Save");
+			if (choice == Alert::Cancel) {
+				event->ignore();
+				return;
+			}
+			if (choice == Alert::Ok && !save()) {
+				event->ignore();
+				return;
+			}
+		} else if (!m_stack->cantModify) {
+			/* Existing writable stacks save themselves; no prompt. */
+			if (!save()) {
+				event->ignore();
+				return;
+			}
 		}
 	}
 	if (!m_engine.messagesLocked()) {
@@ -3503,8 +3543,16 @@ void ZacCardWindow::showInfo(bool background, int partId) {
 	if (const PartContent *content = partText(*m_stack, card(), *p, background)) {
 		text = toQString(content->text);
 	}
+	std::vector<std::pair<int, std::string>> icons;
+	for (const Resource &resource : m_stack->resources.all()) {
+		if (resource.type == fourCC("ICON")) {
+			icons.push_back({ resource.id, resource.name.empty()
+				? "ID " + std::to_string(resource.id) : resource.name });
+		}
+	}
 	if (!editPartDialog(this, toQString(p->name) + " Info", edited, text,
-			[this](const QString &source) { return m_engine.check(source.toStdString()); })) {
+			[this](const QString &source) { return m_engine.check(source.toStdString()); },
+			m_stack->fonts, icons)) {
 		return;
 	}
 	beginUndo("Part Info");

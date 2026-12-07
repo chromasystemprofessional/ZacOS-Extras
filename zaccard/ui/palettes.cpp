@@ -368,11 +368,15 @@ static void addScriptCheck(QDialogButtonBox *buttons, QDialog *dialog, QPlainTex
 }
 
 bool editPartDialog(QWidget *parent, const QString &title, zaccard::Part &part, QString &text,
-		const std::function<std::string(const QString &)> &checkScript) {
+		const std::function<std::string(const QString &)> &checkScript,
+		const std::map<int, std::string> &fonts,
+		const std::vector<std::pair<int, std::string>> &icons) {
 	using namespace zaccard;
 	QDialog dialog(parent);
 	dialog.setWindowTitle(title);
 	auto *layout = new QVBoxLayout(&dialog);
+	layout->addWidget(new QLabel(QString("%1 ID %2").arg(part.isButton ? "Button" : "Field")
+		.arg(part.id), &dialog));
 	auto *form = new QFormLayout();
 	auto *name = new QLineEdit(toQString(part.name), &dialog);
 	form->addRow("Name:", name);
@@ -382,6 +386,24 @@ bool editPartDialog(QWidget *parent, const QString &title, zaccard::Part &part, 
 	}
 	style->setCurrentIndex(int(part.style));
 	form->addRow("Style:", style);
+	QComboBox *icon = nullptr;
+	QSpinBox *family = nullptr;
+	if (part.isButton) {
+		icon = new QComboBox(&dialog);
+		icon->addItem("None", 0);
+		bool current = part.iconId == 0;
+		for (const auto &[id, iconName] : icons) {
+			icon->addItem(QString("%1 (ID %2)").arg(toQString(iconName)).arg(id), id);
+			if (id == part.iconId) current = true;
+		}
+		if (!current) icon->addItem(QString("ID %1").arg(part.iconId), part.iconId);
+		icon->setCurrentIndex(icon->findData(part.iconId));
+		form->addRow("Icon:", icon);
+		family = new QSpinBox(&dialog);
+		family->setRange(0, 32767);
+		family->setValue(part.family);
+		form->addRow("Family:", family);
+	}
 	auto *rectRow = new QWidget(&dialog);
 	auto *rectLayout = new QHBoxLayout(rectRow);
 	rectLayout->setContentsMargins(0, 0, 0, 0);
@@ -398,6 +420,19 @@ bool editPartDialog(QWidget *parent, const QString &title, zaccard::Part &part, 
 	QSpinBox *bottom = spin("Bottom", part.rect.bottom);
 	QSpinBox *right = spin("Right", part.rect.right);
 	form->addRow("Rectangle:", rectRow);
+	auto *font = new QComboBox(&dialog);
+	std::map<int, std::string> fontChoices = fonts;
+	if (fontChoices.empty()) {
+		fontChoices = { { 0, "Chicago" }, { 1, "Geneva" }, { 2, "New York" }, { 3, "Geneva" },
+			{ 4, "Monaco" }, { 16, "Palatino" }, { 20, "Times" }, { 21, "Helvetica" },
+			{ 22, "Courier" }, { 23, "Symbol" } };
+	}
+	if (!fontChoices.count(part.fontId)) fontChoices[part.fontId] = "Font " + std::to_string(part.fontId);
+	for (const auto &[id, name] : fontChoices) {
+		font->addItem(QString("%1 (%2)").arg(toQString(name)).arg(id), id);
+	}
+	font->setCurrentIndex(font->findData(part.fontId));
+	form->addRow("Font:", font);
 	auto *textSize = new QSpinBox(&dialog);
 	textSize->setRange(4, 127);
 	textSize->setValue(part.textSize);
@@ -406,6 +441,20 @@ bool editPartDialog(QWidget *parent, const QString &title, zaccard::Part &part, 
 	align->addItems({ "Left", "Center", "Right" });
 	align->setCurrentIndex(int(part.textAlign));
 	form->addRow("Align:", align);
+	layout->addLayout(form);
+
+	auto *textStyle = new QGroupBox("Text style", &dialog);
+	auto *textStyleGrid = new QGridLayout(textStyle);
+	const char *styleNames[8] = { "Bold", "Italic", "Underline", "Outline", "Shadow",
+		"Condense", "Extend", "Group" };
+	std::vector<QCheckBox *> styleBoxes;
+	for (int i = 0; i < 8; i++) {
+		auto *box = new QCheckBox(styleNames[i], textStyle);
+		box->setChecked(part.textStyle & (1 << i));
+		textStyleGrid->addWidget(box, i / 4, i % 4);
+		styleBoxes.push_back(box);
+	}
+	layout->addWidget(textStyle);
 
 	auto *settings = new QGroupBox("Settings", &dialog);
 	auto *grid = new QGridLayout(settings);
@@ -472,10 +521,17 @@ bool editPartDialog(QWidget *parent, const QString &title, zaccard::Part &part, 
 	part.name = fromQString(name->text());
 	part.style = PartStyle(style->currentIndex());
 	part.rect = Rect{ top->value(), left->value(), bottom->value(), right->value() };
+	part.fontId = font->currentData().toInt();
 	part.textSize = textSize->value();
 	part.textAlign = Align(align->currentIndex());
+	part.textStyle = 0;
+	for (int i = 0; i < 8; i++) {
+		if (styleBoxes[size_t(i)]->isChecked()) part.textStyle |= uint8_t(1 << i);
+	}
 	part.visible = visible->isChecked();
 	if (part.isButton) {
+		part.iconId = icon->currentData().toInt();
+		part.family = family->value();
 		part.enabled = enabled->isChecked();
 		part.showName = showName->isChecked();
 		part.autoHilite = autoHilite->isChecked();

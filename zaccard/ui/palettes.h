@@ -95,7 +95,9 @@ public:
  * field) its text. Changes are written to `part` and `text` only when the
  * dialog is accepted. */
 bool editPartDialog(QWidget *parent, const QString &title, zaccard::Part &part, QString &text,
-	const std::function<std::string(const QString &)> &check = {});
+	const std::function<std::string(const QString &)> &check = {},
+	const std::map<int, std::string> &fonts = {},
+	const std::vector<std::pair<int, std::string>> &icons = {});
 
 /* Edit a card's, background's or stack's name and script; `facts` is a
  * read-only summary shown above them. `check` returns a compile error, or
