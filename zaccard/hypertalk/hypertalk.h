@@ -137,6 +137,7 @@ public:
 	virtual std::string openStacks() { return {}; }
 	virtual std::string menuNames() { return {}; }
 	virtual bool hasMenu(const std::string &name) { (void)name; return false; }
+	virtual bool hasWindow(const std::string &name) { (void)name; return false; }
 	/* FontExists(), an XFCN in Apple's Home stack. */
 	virtual bool fontExists(const std::string &name, const std::string &size) {
 		(void)name; (void)size;

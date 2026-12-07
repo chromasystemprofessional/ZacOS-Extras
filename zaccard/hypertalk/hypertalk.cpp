@@ -1287,6 +1287,10 @@ struct Engine::Impl {
 				const std::string name = c.atEnd() ? std::string() : expression(c, f);
 				return boolean(host.hasMenu(name) != negate);
 			}
+			if (c.accept("window")) {
+				const std::string name = c.atEnd() ? std::string() : expression(c, f);
+				return boolean(host.hasWindow(name) != negate);
+			}
 			ObjectRef ref;
 			bool exists;
 			try {

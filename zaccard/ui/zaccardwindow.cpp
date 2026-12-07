@@ -1800,6 +1800,20 @@ bool ZacCardWindow::hasMenu(const std::string &name) {
 	return false;
 }
 
+bool ZacCardWindow::hasWindow(const std::string &name) {
+	const QString wanted = QString::fromStdString(name);
+	for (ZacCardWindow *w : s_windows) {
+		if (w->windowTitle().compare(wanted, Qt::CaseInsensitive) == 0
+				|| w->shortStackName().compare(wanted, Qt::CaseInsensitive) == 0) {
+			return true;
+		}
+	}
+	for (QWidget *widget : QApplication::topLevelWidgets()) {
+		if (widget->windowTitle().compare(wanted, Qt::CaseInsensitive) == 0) return true;
+	}
+	return false;
+}
+
 bool ZacCardWindow::fontExists(const std::string &name, const std::string &size) {
 	(void)size;
 	/* ZacCard substitutes Mac fonts (see CardRenderer::fontFamily); a font
