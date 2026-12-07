@@ -122,6 +122,7 @@ public:
 	bool saveStack() override;
 	void markCard(bool marked) override;
 	std::string openStacks() override;
+	std::string openWindows() override;
 	std::string menuNames() override;
 	bool hasMenu(const std::string &name) override;
 	bool hasWindow(const std::string &name) override;
@@ -132,6 +133,7 @@ public:
 	std::string clickChunk() override;
 	void showTemplatePalette(const std::string &top, const std::string &bottom,
 		int x, int y) override;
+	void showGeneralPalette(const std::string &center, int x, int y) override;
 	std::string windowLocation() override;
 	bool windowVisible(const std::string &name) override;
 	void showWindow(const std::string &name) override;
@@ -197,6 +199,7 @@ private:
 	zaccard::hypertalk::ObjectRef m_clickPart;
 	QPoint m_clickAt;
 	QWidget *m_templatePalette = nullptr;
+	QWidget *m_generalPalette = nullptr;
 	std::unique_ptr<zaccard::Part> m_clipboard;
 	std::string m_clipboardText;
 	std::unique_ptr<zaccard::Card> m_cardClipboard;

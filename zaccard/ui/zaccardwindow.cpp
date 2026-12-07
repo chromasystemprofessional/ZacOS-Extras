@@ -1851,6 +1851,16 @@ std::string ZacCardWindow::openStacks() {
 	return out;
 }
 
+std::string ZacCardWindow::openWindows() {
+	QStringList names;
+	for (ZacCardWindow *w : s_windows) names << w->windowTitle();
+	for (QWidget *widget : QApplication::topLevelWidgets()) {
+		const QString title = widget->windowTitle();
+		if (!title.isEmpty() && !names.contains(title) && widget->isVisible()) names << title;
+	}
+	return fromQString(names.join('\r'));
+}
+
 std::string ZacCardWindow::menuNames() {
 	std::string out;
 	for (QAction *action : menuBar()->actions()) {
@@ -2051,31 +2061,89 @@ bool ZacCardWindow::windowVisible(const std::string &name) {
 	if (m_templatePalette && m_templatePalette->windowTitle().compare(wanted, Qt::CaseInsensitive) == 0) {
 		return m_templatePalette->isVisible();
 	}
+	if (m_generalPalette && m_generalPalette->windowTitle().compare(wanted, Qt::CaseInsensitive) == 0) {
+		return m_generalPalette->isVisible();
+	}
 	for (QWidget *widget : QApplication::topLevelWidgets()) {
 		if (widget->windowTitle().compare(wanted, Qt::CaseInsensitive) == 0) return widget->isVisible();
 	}
 	return false;
 }
 
+void ZacCardWindow::showGeneralPalette(const std::string &center, int x, int y) {
+	if (m_generalPalette) {
+		m_generalPalette->show();
+		m_generalPalette->raise();
+		return;
+	}
+	auto *panel = new QWidget(this, Qt::Tool | Qt::FramelessWindowHint
+		| Qt::WindowStaysOnTopHint);
+	panel->setWindowTitle("GeneralPalette");
+	auto *layout = new QVBoxLayout(panel);
+	layout->setContentsMargins(4, 4, 4, 4);
+	layout->setSpacing(3);
+	auto send = [this](const char *message) {
+		sendMessage(thisCard(), message, {}, false);
+	};
+	auto *categories = new QPushButton(toQString(center), panel);
+	categories->setMinimumHeight(32);
+	QObject::connect(categories, &QPushButton::clicked, panel, [send] { send("goCategories"); });
+	layout->addWidget(categories);
+	auto *nav = new QHBoxLayout;
+	auto *prev = new QPushButton("◀", panel);
+	auto *next = new QPushButton("▶", panel);
+	QObject::connect(prev, &QPushButton::clicked, panel, [send] { send("goPrev"); });
+	QObject::connect(next, &QPushButton::clicked, panel, [send] { send("goNext"); });
+	nav->addWidget(prev);
+	nav->addWidget(next);
+	layout->addLayout(nav);
+	auto *hide = new QPushButton("Hide Palette", panel);
+	QObject::connect(hide, &QPushButton::clicked, panel, [this, panel, send] {
+		send("paletteDismiss");
+		panel->hide();
+	});
+	layout->addWidget(hide);
+	panel->adjustSize();
+	if (x == 0 && y == 0) {
+		panel->move(geometry().right() - panel->width() - 20, geometry().bottom() - panel->height() - 40);
+	} else {
+		panel->move(x, y);
+	}
+	panel->show();
+	m_generalPalette = panel;
+}
+
 void ZacCardWindow::showWindow(const std::string &name) {
-	if (!m_templatePalette) return;
-	if (QString::fromStdString(name).compare("StackTemplatePal", Qt::CaseInsensitive) != 0) return;
-	m_templatePalette->show();
-	m_templatePalette->raise();
+	const QString wanted = QString::fromStdString(name);
+	if (m_templatePalette && wanted.compare("StackTemplatePal", Qt::CaseInsensitive) == 0) {
+		m_templatePalette->show();
+		m_templatePalette->raise();
+	} else if (m_generalPalette && wanted.compare("GeneralPalette", Qt::CaseInsensitive) == 0) {
+		m_generalPalette->show();
+		m_generalPalette->raise();
+	}
 }
 
 void ZacCardWindow::hideWindow(const std::string &name) {
-	if (!m_templatePalette) return;
-	if (QString::fromStdString(name).compare("StackTemplatePal", Qt::CaseInsensitive) != 0) return;
-	m_templatePalette->hide();
+	const QString wanted = QString::fromStdString(name);
+	if (m_templatePalette && wanted.compare("StackTemplatePal", Qt::CaseInsensitive) == 0) {
+		m_templatePalette->hide();
+	} else if (m_generalPalette && wanted.compare("GeneralPalette", Qt::CaseInsensitive) == 0) {
+		m_generalPalette->hide();
+	}
 }
 
 void ZacCardWindow::closeWindow(const std::string &name) {
-	if (!m_templatePalette) return;
-	if (QString::fromStdString(name).compare("StackTemplatePal", Qt::CaseInsensitive) != 0) return;
-	m_templatePalette->hide();
-	m_templatePalette->deleteLater();
-	m_templatePalette = nullptr;
+	const QString wanted = QString::fromStdString(name);
+	if (m_templatePalette && wanted.compare("StackTemplatePal", Qt::CaseInsensitive) == 0) {
+		m_templatePalette->hide();
+		m_templatePalette->deleteLater();
+		m_templatePalette = nullptr;
+	} else if (m_generalPalette && wanted.compare("GeneralPalette", Qt::CaseInsensitive) == 0) {
+		m_generalPalette->hide();
+		m_generalPalette->deleteLater();
+		m_generalPalette = nullptr;
+	}
 }
 
 bool ZacCardWindow::askFile(const std::string &prompt, const std::string &initial,

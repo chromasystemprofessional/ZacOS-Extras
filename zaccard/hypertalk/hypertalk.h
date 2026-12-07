@@ -135,6 +135,7 @@ public:
 	 * "the stacks" is one open stack per line, frontmost first; "the menus"
 	 * is the menu titles. */
 	virtual std::string openStacks() { return {}; }
+	virtual std::string openWindows() { return {}; }
 	virtual std::string menuNames() { return {}; }
 	virtual bool hasMenu(const std::string &name) { (void)name; return false; }
 	virtual bool hasWindow(const std::string &name) { (void)name; return false; }
@@ -149,6 +150,9 @@ public:
 	/* Stack Templates' palette XCMD, and the window commands it uses. */
 	virtual void showTemplatePalette(const std::string &top, const std::string &bottom,
 		int x, int y) { (void)top; (void)bottom; (void)x; (void)y; }
+	virtual void showGeneralPalette(const std::string &center, int x, int y) {
+		(void)center; (void)x; (void)y;
+	}
 	/* "loc of cd window": the card window's screen position. */
 	virtual std::string windowLocation() { return "0,0"; }
 	virtual bool windowVisible(const std::string &name) { (void)name; return false; }

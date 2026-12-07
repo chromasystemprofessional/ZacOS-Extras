@@ -146,6 +146,8 @@ int main(int argc, char **argv) {
 	CHECK(MessageBox::instance()->text().contains("Navigation"));
 	w->runMessageBox("put the menus into msg");
 	CHECK(MessageBox::instance()->text().contains("File"));
+	w->runMessageBox("put the windows into msg");
+	CHECK(MessageBox::instance()->text().contains("Navigation"));
 
 	/* Card renaming is a card property (handbook page 501). */
 	CHECK(w->runMessageBox("set name of this cd to \"Renamed\"").ok);

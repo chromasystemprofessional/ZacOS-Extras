@@ -1645,6 +1645,7 @@ struct Engine::Impl {
 		if (prop == "textarrows") return boolean(e.m_textArrows);
 		if (prop == "itemdelimiter") return e.m_itemDelimiter;
 		if (prop == "menus" || prop == "menu") return host.menuNames();
+		if (prop == "windows") return host.openWindows();
 		if (prop == "stacks") return host.openStacks();
 		if (prop == "lockmessages") return boolean(e.m_lockMessages);
 		if (prop == "lockscreen") return "false";
@@ -2269,6 +2270,19 @@ struct Engine::Impl {
 			host.showTemplatePalette(top, bottom, x, y);
 			e.m_globals["havestacktemplatepal"] = "true";
 			e.m_globals["stacktemplatepalloc"] = std::to_string(x) + "," + std::to_string(y);
+			return Flow::Normal;
+		}
+		/* Power Tools' GeneralPalette XCMD: the navigation palette. */
+		if (name == "generalpalette") {
+			const std::vector<std::string> args = argumentList(c, f);
+			endOfCommand(c, name);
+			const std::string center = args.size() > 0 ? args[0] : "List of Tools";
+			int x = 0, y = 0;
+			if (args.size() > 1) x = int(number(args[1]));
+			if (args.size() > 2) y = int(number(args[2]));
+			host.showGeneralPalette(center, x, y);
+			e.m_globals["havegeneralpalette"] = "true";
+			e.m_globals["generalpaletteloc"] = std::to_string(x) + "," + std::to_string(y);
 			return Flow::Normal;
 		}
 		/* AddColor is Apple's color XCMD.  ZacCard's renderer is 1-bit, so

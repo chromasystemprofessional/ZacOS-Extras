@@ -89,6 +89,9 @@ at a local copy (test `zaccard-render`).
   preferences. The Stack Templates gallery navigates by `clickLine`, and
   its native palette (Create Stack, prev/next, Templates, Home, About)
   writes a new one-card stack from the current template background.
+  Power Tools opens its topics and its List of Tools navigation palette
+  (previous, next, categories); its individual tool palettes are separate
+  XCMDs and are not emulated.
 - Authoring:
   - The floating 3 × 6 **Tools** palette opens with the first stack. There
     is no Tools menu; **Control-Shift-T** shows or hides the palette.
@@ -137,6 +140,7 @@ at a local copy (test `zaccard-render`).
   - Menu items by name or place (`last menuItem`), quoted words stay one
     word even when an HFS path contains spaces, and `the stacks` lists
     open stacks as colon paths, which Apple's `wrongStack()` tests compare.
+    `the windows` lists the open windows for Power Tools' palette tests.
   - `go home` and `go help` open Apple's Home and Help stacks when they are
     next to the current stack (or in `ZACCARD_STACK_PATH`); otherwise
     ZacCard's own Home and Help windows. `go stack "name"` opens a stack by
