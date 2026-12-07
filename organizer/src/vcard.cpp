@@ -359,6 +359,11 @@ Contact parseCard(const QList<Prop> &props)
 				contact.modified.setTimeZone(QTimeZone::UTC);
 				contact.modified = contact.modified.toLocalTime();
 			}
+		} else if (prop.name == QStringLiteral("X-GOOGLE-RESOURCE-NAME")) {
+			contact.googleResourceName = propText(prop).trimmed();
+			contact.google = !contact.googleResourceName.isEmpty();
+		} else if (prop.name == QStringLiteral("X-GOOGLE-ETAG")) {
+			contact.googleEtag = propText(prop).trimmed();
 		}
 	}
 	if (contact.firstName.isEmpty() && contact.lastName.isEmpty() && !fullName.isEmpty()) {
@@ -410,6 +415,14 @@ QByteArray writeContacts(const QList<Contact> &contacts)
 		card += QStringLiteral("BEGIN:VCARD\r\n");
 		card += QStringLiteral("VERSION:3.0\r\n");
 		card += QStringLiteral("UID:") + escapeText(contact.uid) + QStringLiteral("\r\n");
+		if (!contact.googleResourceName.isEmpty()) {
+			card += QStringLiteral("X-GOOGLE-RESOURCE-NAME:")
+				+ escapeText(contact.googleResourceName) + QStringLiteral("\r\n");
+		}
+		if (!contact.googleEtag.isEmpty()) {
+			card += QStringLiteral("X-GOOGLE-ETAG:") + escapeText(contact.googleEtag)
+				+ QStringLiteral("\r\n");
+		}
 		card += QStringLiteral("N:") + escapeText(contact.lastName) + QLatin1Char(';')
 			+ escapeText(contact.firstName) + QStringLiteral(";;;\r\n");
 		card += QStringLiteral("FN:") + escapeText(contact.displayName()) + QStringLiteral("\r\n");

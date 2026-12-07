@@ -9,7 +9,7 @@ its public interfaces (D-Bus, settings files, XDG autostart).
 | `hue/` | **Hue lights in The Collar**: the Philips Hue rooms and zones you choose as Collar modules (on/off, brightness, scenes) | [hue/README.md](hue/README.md) |
 | `turntable/` | **A turntable in The Collar**: plays a USB turntable through the sound output, switched on and off from a Collar module | [turntable/README.md](turntable/README.md) |
 | `phone/` | **Phone**: KDE Connect and Syncthing for your phone: notifications, file sharing, clipboard, photo sync and the `.ics` calendar export zacOrganizer reads | [phone/README.md](phone/README.md) |
-| `organizer/` | **zacOrganizer**: Calendar, Contacts, Tasks and Notes in the Claris Organizer spirit, with a two-way Google Calendar account that needs no OAuth setup, and the phone's `.ics` calendar read through Phone or imported over USB and kept read-only | [organizer/README.md](organizer/README.md) |
+| `organizer/` | **zacOrganizer**: Calendar, Contacts, Tasks and Notes in the Claris Organizer spirit, with a two-way Google account for Calendar and Contacts that needs no OAuth setup, and the phone's `.ics` calendar read through Phone or imported over USB and kept read-only | [organizer/README.md](organizer/README.md) |
 | `gameplayer/` | **Game Player**: plays NES, Super NES, Sega, Game Boy, Game Boy Advance, PlayStation and Nintendo 64 cartridges and discs; double-click a game file, or launch from the Collar module while one runs | [gameplayer/README.md](gameplayer/README.md) |
 | `steam/` | **Steam games in The Collar**: lists the games installed by a native or Flatpak Steam and launches them through that Steam | — |
 | `frontdesk/` | **Front Desk**: a shared-computer session shell with a tabbed app/document panel, a Front Desk login and an At Ease-style setup; uses the real accounts and the existing program allowlist | [frontdesk/README.md](frontdesk/README.md) |
@@ -71,7 +71,7 @@ released for this computer.
 ## Requirements
 
 - Qt 6 (Core, Gui, Network, DBus, Widgets), Meson, Ninja. These are the same packages ZacOS builds with.
-- `libsecret-tools` for zacOrganizer's Google Calendar token (`secret-tool`).
+- `libsecret-tools` for zacOrganizer's Google token (`secret-tool`).
 - `qt6-webengine-dev` for Netzac (`sudo apt install qt6-webengine-dev`).
 - Collar extensions need a ZacOS build that includes The Collar's extension
   client (`shell/collar/extensions.cpp`; see "Extensions" in

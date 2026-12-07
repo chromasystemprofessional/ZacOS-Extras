@@ -1,5 +1,6 @@
 #include "googleaccountdialog.h"
 
+#include "googlecontacts.h"
 #include "platinum.h"
 
 #include <QApplication>
@@ -19,15 +20,17 @@
 
 namespace organizer {
 
-GoogleAccountDialog::GoogleAccountDialog(GoogleCalendar *google, QWidget *parent)
+GoogleAccountDialog::GoogleAccountDialog(GoogleCalendar *google, GoogleContacts *googleContacts,
+	QWidget *parent)
 	: QDialog(parent)
 	, m_google(google)
+	, m_googleContacts(googleContacts)
 {
-	setWindowTitle(QStringLiteral("Google Calendar Account"));
-	setMinimumSize(700, 560);
+	setWindowTitle(QStringLiteral("Google Account"));
+	setMinimumSize(700, 600);
 	auto *layout = new QVBoxLayout(this);
 
-	auto *heading = new QLabel(QStringLiteral("Connect a Google Calendar account"), this);
+	auto *heading = new QLabel(QStringLiteral("Connect a Google account"), this);
 	heading->setFont(uiFont(14, true));
 	layout->addWidget(heading);
 
@@ -99,9 +102,25 @@ GoogleAccountDialog::GoogleAccountDialog(GoogleCalendar *google, QWidget *parent
 		[this](bool on) { m_google->setAutoSync(on); });
 	layout->addWidget(m_autoSync);
 
-	m_firstTime = new QLabel(QStringLiteral("First time: enable Google Calendar API, set "
-		"the OAuth consent screen to External and add your Gmail as a test user, then create "
-		"an OAuth client of type Desktop app."), this);
+	m_contactsSync = new QCheckBox(QStringLiteral("Sync contacts with Google"), this);
+	m_contactsSync->setChecked(!m_googleContacts || m_googleContacts->autoSync());
+	m_google->setContactsScope(m_contactsSync->isChecked());
+	QObject::connect(m_contactsSync, &QCheckBox::toggled, this, [this](bool on) {
+		m_google->setContactsScope(on);
+		if (m_googleContacts) {
+			m_googleContacts->setAutoSync(on);
+		}
+		updateContactsStatus();
+	});
+	layout->addWidget(m_contactsSync);
+	m_contactsStatus = new QLabel(this);
+	m_contactsStatus->setWordWrap(true);
+	m_contactsStatus->setFont(uiFont(10));
+	layout->addWidget(m_contactsStatus);
+
+	m_firstTime = new QLabel(QStringLiteral("First time: enable Google Calendar API and "
+		"People API, set the OAuth consent screen to External and add your Gmail as a test "
+		"user, then create an OAuth client of type Desktop app."), this);
 	m_firstTime->setTextFormat(Qt::PlainText);
 	m_firstTime->setWordWrap(true);
 	m_firstTime->setFont(uiFont(10));
@@ -128,6 +147,7 @@ GoogleAccountDialog::GoogleAccountDialog(GoogleCalendar *google, QWidget *parent
 	fillFields();
 	setBuiltInMode(m_google->usingBuiltInClient());
 	populateCalendars();
+	updateContactsStatus();
 	if (m_google->hasAccount()) {
 		fetchCalendars();
 	} else if (m_google->hasBuiltInClient()) {
@@ -158,7 +178,8 @@ void GoogleAccountDialog::fillFields()
 {
 	m_clientId->setText(m_google->clientId());
 	m_clientSecret->setText(m_google->clientSecret());
-	m_remove->setEnabled(m_google->hasAccount());
+	m_remove->setEnabled(m_google->hasAccount()
+		|| (m_googleContacts && m_googleContacts->hasAccount()));
 }
 
 void GoogleAccountDialog::setStatus(const QString &text)
@@ -175,8 +196,10 @@ void GoogleAccountDialog::setBusy(bool busy)
 	m_load->setEnabled(!busy);
 	m_save->setEnabled(!busy);
 	m_sync->setEnabled(!busy);
-	m_remove->setEnabled(!busy && m_google->hasAccount());
+	m_remove->setEnabled(!busy && (m_google->hasAccount()
+		|| (m_googleContacts && m_googleContacts->hasAccount())));
 	m_calendars->setEnabled(!busy);
+	m_contactsSync->setEnabled(!busy);
 }
 
 void GoogleAccountDialog::populateCalendars()
@@ -224,6 +247,7 @@ void GoogleAccountDialog::signIn()
 		}
 		m_google->setCredentials(clientId, clientSecret);
 	}
+	m_google->setContactsScope(m_contactsSync->isChecked());
 	setBusy(true);
 	setStatus(QStringLiteral("Complete the Google sign-in in your browser…"));
 	QPointer<GoogleAccountDialog> self(this);
@@ -241,6 +265,7 @@ void GoogleAccountDialog::signIn()
 			return;
 		}
 		self->m_google->saveConfig();
+		self->m_syncContactsAfterCalendars = self->m_contactsSync->isChecked();
 		self->setStatus(QStringLiteral("Signed in.  Loading the calendar list…"));
 		self->fetchCalendars();
 	});
@@ -267,9 +292,14 @@ void GoogleAccountDialog::fetchCalendars()
 			return;
 		}
 		self->populateCalendars();
+		self->updateContactsStatus();
 		const int count = self->m_google->calendars().size();
 		self->setStatus(QStringLiteral("Loaded %1 calendar%2.  Tick the ones to keep in sync.")
 			.arg(count).arg(count == 1 ? QString() : QStringLiteral("s")));
+		if (self->m_syncContactsAfterCalendars) {
+			self->m_syncContactsAfterCalendars = false;
+			self->syncContacts();
+		}
 	});
 }
 
@@ -331,7 +361,72 @@ void GoogleAccountDialog::syncNow()
 		self->setStatus(QStringLiteral("Synced %1 event%2 at %3.")
 			.arg(count).arg(count == 1 ? QString() : QStringLiteral("s"))
 			.arg(self->m_google->lastSync().toString(QStringLiteral("h:mm AP"))));
+		if (self->m_contactsSync->isChecked() && self->m_googleContacts) {
+			self->syncContacts();
+		}
 	});
+}
+
+void GoogleAccountDialog::syncContacts()
+{
+	if (!m_googleContacts || !m_contactsSync->isChecked()) {
+		updateContactsStatus();
+		return;
+	}
+	if (m_busy) {
+		return;
+	}
+	m_googleContacts->load();
+	m_googleContacts->setAutoSync(true);
+	setBusy(true);
+	setStatus(QStringLiteral("Syncing contacts with Google…"));
+	QPointer<GoogleAccountDialog> self(this);
+	m_googleContacts->syncNow([self](bool ok, const QString &error) {
+		if (!self) {
+			return;
+		}
+		self->setBusy(false);
+		self->updateContactsStatus();
+		if (!ok) {
+			self->setStatus(QStringLiteral("Google Contacts: %1").arg(error));
+			QMessageBox::warning(self, QStringLiteral("Google Contacts"), error);
+			return;
+		}
+		const int count = self->m_googleContacts->contacts().size();
+		self->setStatus(QStringLiteral("Synced %1 contact%2 at %3.")
+			.arg(count).arg(count == 1 ? QString() : QStringLiteral("s"))
+			.arg(self->m_googleContacts->lastSync().toString(QStringLiteral("h:mm AP"))));
+	});
+}
+
+void GoogleAccountDialog::updateContactsStatus()
+{
+	if (!m_contactsStatus) {
+		return;
+	}
+	if (!m_contactsSync->isChecked()) {
+		m_contactsStatus->setText(QStringLiteral("Contacts: not syncing."));
+		return;
+	}
+	if (!m_googleContacts || !m_googleContacts->hasAccount()) {
+		m_contactsStatus->setText(m_google->hasAccount()
+			? QStringLiteral("Contacts: not synced yet.  Choose Sync Now to bring them over.")
+			: QStringLiteral("Contacts: not connected.  Sign in, then sync to bring them over."));
+		return;
+	}
+	const int count = m_googleContacts->contacts().size();
+	QString text = QStringLiteral("Contacts: %1 contact%2").arg(count)
+		.arg(count == 1 ? QString() : QStringLiteral("s"));
+	if (m_googleContacts->lastSync().isValid()) {
+		text += QStringLiteral(" · synced %1")
+			.arg(m_googleContacts->lastSync().toString(QStringLiteral("h:mm AP")));
+	} else {
+		text += QStringLiteral(" · not synced");
+	}
+	if (!m_googleContacts->lastError().isEmpty()) {
+		text += QStringLiteral(" · %1").arg(m_googleContacts->lastError());
+	}
+	m_contactsStatus->setText(text);
 }
 
 void GoogleAccountDialog::removeAccount()
@@ -340,15 +435,19 @@ void GoogleAccountDialog::removeAccount()
 		return;
 	}
 	if (QMessageBox::question(this, QStringLiteral("Remove Google Account"),
-			QStringLiteral("Remove the Google account and its cached events?  The Google "
-				"calendar itself is not changed."),
+			QStringLiteral("Remove the Google account and its cached events and contacts?  "
+				"The Google calendar and contacts themselves are not changed."),
 			QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) {
 		return;
 	}
 	m_google->removeAccount();
+	if (m_googleContacts) {
+		m_googleContacts->removeAccount();
+	}
 	fillFields();
 	setBuiltInMode(m_google->usingBuiltInClient());
 	populateCalendars();
+	updateContactsStatus();
 	m_remove->setEnabled(false);
 	setStatus(QStringLiteral("Google account removed."));
 }

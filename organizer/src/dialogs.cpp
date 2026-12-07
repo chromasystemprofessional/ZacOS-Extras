@@ -444,11 +444,13 @@ bool TaskDialog::edit(Task &task, QWidget *parent)
 
 class ContactEditor : public QDialog {
 public:
-	ContactEditor(Contact &contact, QWidget *parent)
+	ContactEditor(const Contact &source, const QList<ContactOption> &destinations,
+		QWidget *parent)
 		: QDialog(parent)
-		, m_contact(contact)
+		, m_contact(source)
+		, m_destinations(destinations)
 	{
-		setWindowTitle(contact.uid.isEmpty() ? QStringLiteral("New Contact")
+		setWindowTitle(source.uid.isEmpty() ? QStringLiteral("New Contact")
 			: QStringLiteral("Contact"));
 		setMinimumSize(480, 430);
 		auto *layout = new QVBoxLayout(this);
@@ -472,12 +474,29 @@ public:
 		layout->addLayout(buttons);
 	}
 
+	Contact contact() const { return m_contact; }
+
+	QString destinationId() const
+	{
+		if (m_destination) {
+			return m_destination->currentData().toString();
+		}
+		return m_destinations.isEmpty() ? QStringLiteral("local") : m_destinations.first().id;
+	}
+
 private:
 	QWidget *nameTab()
 	{
 		auto *page = new QWidget(this);
 		auto *form = new QFormLayout(page);
 		form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+		if (m_destinations.size() > 1) {
+			m_destination = new QComboBox(page);
+			for (const ContactOption &option : m_destinations) {
+				m_destination->addItem(option.name, option.id);
+			}
+			form->addRow(QStringLiteral("Save to:"), m_destination);
+		}
 		m_first = line(m_contact.firstName, page);
 		m_last = line(m_contact.lastName, page);
 		m_company = line(m_contact.company, page);
@@ -595,6 +614,14 @@ private:
 		m_contact.url = m_url->text().trimmed();
 		m_contact.birthday = m_birthday->text().trimmed();
 		m_contact.notes = m_notes->toPlainText();
+		/* The card file shows four phones, two emails and two addresses.  A
+		 * Google contact can have more; keep the entries the form doesn't
+		 * show instead of dropping them on save. */
+		const QList<ContactPhone> extraPhones = m_contact.phones.mid(m_phoneNumbers.size());
+		const QList<QPair<QString, QString>> extraEmails =
+			m_contact.emails.mid(m_emails.size());
+		const QList<ContactAddress> extraAddresses =
+			m_contact.addresses.mid(m_streets.size());
 		m_contact.phones.clear();
 		for (int i = 0; i < m_phoneNumbers.size(); i++) {
 			const QString number = m_phoneNumbers.at(i)->text().trimmed();
@@ -603,6 +630,7 @@ private:
 					number });
 			}
 		}
+		m_contact.phones += extraPhones;
 		m_contact.emails.clear();
 		for (int i = 0; i < m_emails.size(); i++) {
 			const QString email = m_emails.at(i)->text().trimmed();
@@ -611,6 +639,7 @@ private:
 					email });
 			}
 		}
+		m_contact.emails += extraEmails;
 		m_contact.addresses.clear();
 		for (int i = 0; i < m_streets.size(); i++) {
 			ContactAddress address;
@@ -626,6 +655,7 @@ private:
 				m_contact.addresses.append(address);
 			}
 		}
+		m_contact.addresses += extraAddresses;
 		m_contact.modified = QDateTime::currentDateTime();
 		if (m_contact.uid.isEmpty()) {
 			m_contact.uid = newUid();
@@ -633,7 +663,9 @@ private:
 		accept();
 	}
 
-	Contact &m_contact;
+	Contact m_contact;
+	QList<ContactOption> m_destinations;
+	QComboBox *m_destination = nullptr;
 	QLineEdit *m_first = nullptr;
 	QLineEdit *m_last = nullptr;
 	QLineEdit *m_company = nullptr;
@@ -653,10 +685,35 @@ private:
 	QPlainTextEdit *m_notes = nullptr;
 };
 
+ContactEditResult ContactDialog::edit(const Contact &source,
+	const QList<ContactOption> &destinations, QWidget *parent)
+{
+	ContactEditor editor(source, destinations, parent);
+	ContactEditResult result;
+	if (editor.exec() == QDialog::Accepted) {
+		result.accepted = true;
+		result.contact = editor.contact();
+		result.destinationId = editor.destinationId();
+		for (const ContactOption &option : destinations) {
+			if (option.id == result.destinationId) {
+				result.google = option.google;
+				break;
+			}
+		}
+	}
+	return result;
+}
+
 bool ContactDialog::edit(Contact &contact, QWidget *parent)
 {
-	ContactEditor editor(contact, parent);
-	return editor.exec() == QDialog::Accepted;
+	const ContactEditResult result = edit(contact,
+		{ ContactOption{ QStringLiteral("local"), QStringLiteral("My Contacts"), false } },
+		parent);
+	if (!result.accepted) {
+		return false;
+	}
+	contact = result.contact;
+	return true;
 }
 
 } // namespace organizer

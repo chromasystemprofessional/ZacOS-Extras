@@ -126,6 +126,7 @@ MainWindow::MainWindow(QWidget *parent)
 	: QMainWindow(parent)
 	, m_phone(m_store.directory())
 	, m_google(m_store.directory())
+	, m_googleContacts(m_store.directory())
 {
 	setWindowTitle(QStringLiteral("zacOrganizer"));
 	setWindowIcon(QIcon::fromTheme(QStringLiteral("zacos9-organizer"), applicationIcon()));
@@ -135,6 +136,7 @@ MainWindow::MainWindow(QWidget *parent)
 	QString loadError;
 	m_store.load(&loadError);
 	m_google.load();
+	m_googleContacts.load();
 
 	buildMenus();
 	buildModuleBar();
@@ -156,10 +158,17 @@ MainWindow::MainWindow(QWidget *parent)
 
 	m_googleTimer = new QTimer(this);
 	m_googleTimer->setInterval(15 * 60 * 1000);
-	QObject::connect(m_googleTimer, &QTimer::timeout, this, [this] { syncGoogle(true); });
-	if (m_google.hasAccount() && m_google.autoSync()) {
+	QObject::connect(m_googleTimer, &QTimer::timeout, this, [this] {
+		syncGoogle(true);
+		syncGoogleContacts(true);
+	});
+	if ((m_google.hasAccount() && m_google.autoSync())
+			|| (m_googleContacts.hasAccount() && m_googleContacts.autoSync())) {
 		m_googleTimer->start();
-		QTimer::singleShot(3000, this, [this] { syncGoogle(true); });
+		QTimer::singleShot(3000, this, [this] {
+			syncGoogle(true);
+			syncGoogleContacts(true);
+		});
 	}
 	refreshAll();
 
@@ -249,10 +258,16 @@ void MainWindow::buildMenus()
 		});
 
 	QMenu *accounts = menuBar()->addMenu(QStringLiteral("&Calendars"));
-	menuAction(accounts, QStringLiteral("Google Calendar Account…"), QKeySequence(), this,
+	menuAction(accounts, QStringLiteral("Google Account…"), QKeySequence(), this,
 		[this] { googleAccount(); });
 	menuAction(accounts, QStringLiteral("Sync Google Calendar Now"), QKeySequence(QStringLiteral("F6")),
 		this, [this] { syncGoogle(false); });
+
+	QMenu *contacts = menuBar()->addMenu(QStringLiteral("&Contacts"));
+	menuAction(contacts, QStringLiteral("Sync Google Contacts Now"),
+		QKeySequence(QStringLiteral("F7")), this, [this] { syncGoogleContacts(false); });
+	menuAction(contacts, QStringLiteral("Google Account…"), QKeySequence(), this,
+		[this] { googleAccount(); });
 
 	QMenu *phone = menuBar()->addMenu(QStringLiteral("&Phone"));
 	menuAction(phone, QStringLiteral("Sync Calendar Now"), QKeySequence(QStringLiteral("F5")),
@@ -315,7 +330,8 @@ void MainWindow::buildModuleBar()
 void MainWindow::buildPages()
 {
 	m_calendar = new CalendarPage(m_pages);
-	m_contacts = new ContactsPage(&m_store.contacts, m_pages);
+	m_contacts = new ContactsPage(&m_store.contacts, &m_googleContacts.contacts(),
+		&m_googleContacts, m_pages);
 	m_tasks = new TasksPage(&m_store.tasks, m_pages);
 	m_notes = new NotesPage(&m_store.notes, m_pages);
 
@@ -468,28 +484,55 @@ void MainWindow::phoneChanged()
 
 void MainWindow::refreshGoogleStatus()
 {
-	if (!m_google.hasAccount()) {
+	const bool calendar = m_google.hasAccount();
+	const bool contacts = m_googleContacts.hasAccount();
+	if (!calendar && !contacts) {
 		m_googleStatus->setText(QStringLiteral("Google: not connected"));
-		m_googleStatus->setToolTip(QStringLiteral("Calendars ▸ Google Calendar Account…"));
+		m_googleStatus->setToolTip(QStringLiteral("Calendars ▸ Google Account…"));
 		return;
 	}
-	const int count = m_google.events().size();
-	QString text = QStringLiteral("Google: %1 event%2")
-		.arg(count).arg(count == 1 ? QString() : QStringLiteral("s"));
-	if (m_google.lastSync().isValid()) {
-		text += QStringLiteral(" · synced %1")
-			.arg(m_google.lastSync().toString(QStringLiteral("h:mm AP")));
+	QStringList counts;
+	if (calendar) {
+		const int count = m_google.events().size();
+		counts.append(QStringLiteral("%1 event%2").arg(count)
+			.arg(count == 1 ? QString() : QStringLiteral("s")));
+	}
+	if (contacts) {
+		const int count = m_googleContacts.contacts().size();
+		counts.append(QStringLiteral("%1 contact%2").arg(count)
+			.arg(count == 1 ? QString() : QStringLiteral("s")));
+	}
+	QDateTime last;
+	if (calendar) {
+		last = m_google.lastSync();
+	}
+	if (contacts && (!last.isValid() || m_googleContacts.lastSync() > last)) {
+		last = m_googleContacts.lastSync();
+	}
+	QString text = QStringLiteral("Google: %1").arg(counts.join(QStringLiteral(" · ")));
+	if (last.isValid()) {
+		text += QStringLiteral(" · synced %1").arg(last.toString(QStringLiteral("h:mm AP")));
 	} else {
 		text += QStringLiteral(" · not synced");
 	}
 	m_googleStatus->setText(text);
 	QStringList tip;
-	if (!m_google.accountLabel().isEmpty()) {
-		tip.append(m_google.accountLabel());
+	const QString account = !m_google.accountLabel().isEmpty()
+		? m_google.accountLabel() : m_googleContacts.accountLabel();
+	if (!account.isEmpty()) {
+		tip.append(account);
 	}
-	tip.append(QStringLiteral("Calendars ▸ Sync Google Calendar Now"));
+	if (calendar) {
+		tip.append(QStringLiteral("Calendars ▸ Sync Google Calendar Now (F6)"));
+	}
+	if (contacts) {
+		tip.append(QStringLiteral("Contacts ▸ Sync Google Contacts Now (F7)"));
+	}
 	if (!m_google.lastError().isEmpty()) {
-		tip.append(m_google.lastError());
+		tip.append(QStringLiteral("Calendar: %1").arg(m_google.lastError()));
+	}
+	if (!m_googleContacts.lastError().isEmpty()) {
+		tip.append(QStringLiteral("Contacts: %1").arg(m_googleContacts.lastError()));
 	}
 	m_googleStatus->setToolTip(tip.join(QLatin1Char('\n')));
 }
@@ -499,16 +542,23 @@ void MainWindow::googleAccount()
 	if (m_googleTimer) {
 		m_googleTimer->stop();
 	}
-	GoogleAccountDialog dialog(&m_google, this);
+	GoogleAccountDialog dialog(&m_google, &m_googleContacts, this);
 	dialog.exec();
 	m_google.load();
+	m_googleContacts.load();
+	m_contacts->refresh();
 	refreshCalendar();
 	refreshGoogleStatus();
 	if (m_googleTimer) {
-		if (m_google.hasAccount() && m_google.autoSync()) {
+		const bool any = (m_google.hasAccount() && m_google.autoSync())
+			|| (m_googleContacts.hasAccount() && m_googleContacts.autoSync());
+		if (any) {
 			m_googleTimer->start();
-			if (m_google.lastSync().isNull()) {
+			if (m_google.lastSync().isNull() && m_google.hasAccount()) {
 				QTimer::singleShot(0, this, [this] { syncGoogle(true); });
+			}
+			if (m_googleContacts.lastSync().isNull() && m_googleContacts.hasAccount()) {
+				QTimer::singleShot(0, this, [this] { syncGoogleContacts(true); });
 			}
 		} else {
 			m_googleTimer->stop();
@@ -522,16 +572,15 @@ void MainWindow::syncGoogle(bool quiet)
 		return;
 	}
 	if (!m_google.hasAccount()) {
-		m_googleStatus->setText(QStringLiteral("Google: not connected"));
+		refreshGoogleStatus();
 		if (!quiet) {
 			QMessageBox::information(this, QStringLiteral("Google Calendar"),
-				QStringLiteral("Add a Google Calendar account first from Calendars ▸ Google "
-					"Calendar Account…"));
+				QStringLiteral("Add a Google account first from Calendars ▸ Google Account…"));
 		}
 		return;
 	}
 	m_googleSyncing = true;
-	m_googleStatus->setText(QStringLiteral("Google: syncing…"));
+	m_googleStatus->setText(QStringLiteral("Google: syncing calendar…"));
 	m_google.syncNow([this, quiet](bool ok, const QString &error) {
 		m_googleSyncing = false;
 		refreshCalendar();
@@ -540,6 +589,35 @@ void MainWindow::syncGoogle(bool quiet)
 			statusBar()->showMessage(QStringLiteral("Google Calendar synced."), 3000);
 		} else if (!quiet) {
 			QMessageBox::warning(this, QStringLiteral("Google Calendar"), error);
+		} else {
+			m_googleStatus->setText(QStringLiteral("Google: %1").arg(error));
+		}
+	});
+}
+
+void MainWindow::syncGoogleContacts(bool quiet)
+{
+	if (m_googleContactsSyncing) {
+		return;
+	}
+	if (!m_googleContacts.hasAccount() && !m_google.hasAccount()) {
+		refreshGoogleStatus();
+		if (!quiet) {
+			QMessageBox::information(this, QStringLiteral("Google Contacts"),
+				QStringLiteral("Connect a Google account first from Contacts ▸ Google Account…"));
+		}
+		return;
+	}
+	m_googleContactsSyncing = true;
+	m_googleStatus->setText(QStringLiteral("Google: syncing contacts…"));
+	m_googleContacts.syncNow([this, quiet](bool ok, const QString &error) {
+		m_googleContactsSyncing = false;
+		m_contacts->refresh();
+		refreshGoogleStatus();
+		if (ok) {
+			statusBar()->showMessage(QStringLiteral("Google Contacts synced."), 3000);
+		} else if (!quiet) {
+			QMessageBox::warning(this, QStringLiteral("Google Contacts"), error);
 		} else {
 			m_googleStatus->setText(QStringLiteral("Google: %1").arg(error));
 		}
@@ -637,8 +715,8 @@ void MainWindow::createGoogleEvent(const Event &event, const QString &calendarId
 {
 	if (!m_google.hasAccount()) {
 		QMessageBox::warning(this, QStringLiteral("Google Calendar"),
-			QStringLiteral("Connect a Google Calendar account first from Calendars ▸ Google "
-				"Calendar Account…"));
+			QStringLiteral("Connect a Google account first from Calendars ▸ Google "
+				"Account…"));
 		return;
 	}
 	m_googleStatus->setText(QStringLiteral("Google: saving…"));

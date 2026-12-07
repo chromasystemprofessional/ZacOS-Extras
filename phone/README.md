@@ -24,8 +24,8 @@ starts two services:
 ## The calendar, with zacOrganizer
 
 If the phone's calendar is a Google account, the **zacOrganizer** extra can
-connect to Google Calendar directly with OAuth (Calendars ▸ Google Calendar
-Account…); the phone isn't needed for that.  The export route below is for
+connect to Google directly with OAuth (Calendars ▸ Google Account…); the phone
+isn't needed for that.  The export route below is for
 phone-local calendars and for getting an `.ics` copy over this connection.
 
 The **zacOrganizer** extra reads the phone's calendar exports through this
@@ -54,6 +54,14 @@ again immediately.
 The phone is the source of the phone appointments: editing one in zacOrganizer
 offers **Duplicate to My Calendar**, which makes an editable copy.  Two-way
 sync is not part of this version.
+
+## Contacts
+
+The Phone extra does not read the phone's contact database.  If the phone's
+contacts are stored in a Google account, connect that account in zacOrganizer
+(**Contacts ▸ Google Account…**) and they sync two-way through Google, the same
+way the phone syncs them.  Contacts that exist only on the phone must be copied
+into Google first.
 
 ## Removing it
 

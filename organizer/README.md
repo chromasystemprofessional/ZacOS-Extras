@@ -12,7 +12,9 @@ extra; no Claris artwork or code is used.
   also shows Claris Organizer's task list for that day.  Daily, weekly, monthly
   and yearly repeating appointments and all-day events are supported.
 - **Contacts**: a card file with two addresses, four phone numbers, two email
-  addresses, web page, birthday and notes, with search.
+  addresses, web page, birthday and notes, with search.  A Google account adds
+  its contacts two-way beside your own; they are marked **Google Contacts** in
+  violet and are created, edited and deleted in place.
 - **Tasks**: five priority levels, due dates, completion and a show-completed
   switch; overdue tasks are red.
 - **Notes**: a title and free text for each note, saved as you type.
@@ -21,9 +23,10 @@ extra; no Claris artwork or code is used.
   teal and stay read-only; **Duplicate to My Calendar** makes an editable copy.
   **Phone ▸ Import Calendar from USB Phone…** also reads an export from a
   phone's MTP storage when it is plugged in by cable.
-- **Google Calendar account**: an optional two-way Google Calendar account
-  through the Google Calendar API and OAuth 2.0.  Google appointments appear in
-  violet; creating, editing or deleting one is sent to Google immediately.
+- **Google account**: an optional two-way Google Calendar and Google Contacts
+  account through the Google APIs and OAuth 2.0.  Google appointments and
+  contacts appear in violet; creating, editing or deleting one is sent to
+  Google immediately.
 - **Open files**: your own modules are stored as iCalendar, vCard 3.0 and JSON
   under `~/.local/share/zacos9/organizer/`, so other programs can read them.
 
@@ -68,17 +71,23 @@ and **Phone ▸ Sync Calendar Now** checks immediately.  If the Phone extra is
 not installed, the organizer still works with the local Calendar, Contacts,
 Tasks and Notes.
 
-## Google Calendar account (two-way)
+## Google account: Calendar and Contacts (two-way)
 
 Google stopped accepting passwords for CalDAV, so this uses the **Google
-Calendar API v3** with OAuth 2.0 for desktop applications.  Nothing needs to be
-installed on the phone; the account is read and written directly.
+Calendar API v3** and the **People API** with OAuth 2.0 for desktop
+applications.  Nothing needs to be installed on the phone; the account is read
+and written directly.  If the phone's contacts are stored in the same Google
+account, Google syncs them to the phone as usual, so edits in zacOrganizer
+reach the phone through Google.
 
 ### Signing in
 
-1. Choose **Calendars ▸ Google Calendar Account…**.
-2. Choose **Sign in with Google…** and finish in the browser.
-3. Tick the calendars to keep in sync and choose **Save and Sync**.
+1. Choose **Calendars ▸ Google Account…** or **Contacts ▸ Google Account…**.
+2. Choose **Sign in with Google…** and finish in the browser.  The consent
+   screen asks for Calendar and Contacts; leave **Sync contacts with Google**
+   ticked to include contacts.
+3. Tick the calendars to keep in sync and choose **Save and Sync**.  Contacts
+   sync at the same time.
 
 Release packages ship with zacOrganizer's own Google OAuth client, so there is
 no client ID or secret to create or paste.  A source build without that client
@@ -107,11 +116,14 @@ ZacOS Google Cloud project, which owns the OAuth consent screen and the API
 quota.  Before offering it to the general public:
 
 - Publish the OAuth consent screen and complete Google's verification for the
-  sensitive `calendar` scope.  An unverified app shows Google's warning page
-  and may be blocked for new users.
+  sensitive `calendar` and `contacts` scopes.  An unverified app shows Google's
+  warning page and may be blocked for new users.
 - While the consent screen is in **Testing**, only listed test users can sign
   in and refresh tokens expire after 7 days.
-- Watch the Calendar API quota and the project's usage limits.
+- Enable both the **Google Calendar API** and the **People API**, and watch
+  their quotas and the project's usage limits.
+- Existing users who signed in before contacts were added must sign in again
+  once to grant the contacts scope.
 - Set `ZACOS9_GOOGLE_CLIENT_FILE` to test another client file without
   reinstalling.
 
@@ -133,8 +145,24 @@ quota.  Before offering it to the general public:
   yet; the series follows its `RRULE`.  Recurring series edited in a different
   time zone are written with this computer's time zone.
 
+### Google Contacts
+
+- **Contacts ▸ Sync Google Contacts Now** (F7) syncs immediately; the
+  automatic 15-minute sync covers contacts too.
+- A new contact can be saved to **My Contacts** or to Google from the **Save
+  to** popup.  Google contacts carry a violet **Google Contacts** badge;
+  editing or deleting one updates Google immediately.
+- Google's ETag is sent with updates.  If the contact changed on another
+  device, Google returns a conflict and zacOrganizer asks you to sync and try
+  again rather than overwriting it.
+- The cache in `google-contacts.vcf` is shown when offline; a create, edit or
+  delete that cannot reach Google is reported and not queued.
+- The phone's local contacts are not read directly.  Contacts stored in the
+  same Google account sync through Google; contacts that exist only on the
+  phone must be copied into Google first.
+
 Only one Google account is supported in this version; it can contain several
-calendars.
+calendars and all of the account's contacts.
 
 ## Files
 
@@ -147,6 +175,8 @@ calendars.
 | `notes.json` | notes |
 | `phone-imports.json` | which `.ics` files were imported and their contents' fingerprints |
 | `google.ics` | the Google events cache, with Google's id and ETag |
+| `google-contacts.vcf` | the Google contacts cache, with the People API resource name and ETag |
+| `google-contacts.json` | contacts sync setting, last sync and incremental sync token |
 | `google-account.json` | chosen calendars, last sync and sync setting (client id/secret only when using your own OAuth client) |
 
 The directory is `~/.local/share/zacos9/organizer/`; set
@@ -158,14 +188,15 @@ directory; it is in the Secret Service keychain.
 
 ```sh
 scripts/build.sh organizer/zacos9-organizer
-meson test -C build organizer-ical organizer-vcard organizer-store organizer-phone organizer-google organizer
+meson test -C build organizer-ical organizer-vcard organizer-store organizer-phone organizer-google organizer-google-contacts organizer
 ```
 
 The tests cover the iCalendar reader/writer and recurrence expansion, vCard 3.0
 and 2.1 reading, the store, the Syncthing/KDE Connect folder watcher, Google
-Calendar against a local fake Google server (token refresh, full sync,
-create/update/delete), and an offscreen window that opens every module.  The window test writes screenshots
-to the temporary folder (or `$ZACOS9_ORGANIZER_SCREENSHOT_DIR`).
+Calendar and Google Contacts against local fake Google servers (token refresh,
+full and incremental sync, create/update/delete), and an offscreen window that
+opens every module.  The window test writes screenshots to the temporary folder
+(or `$ZACOS9_ORGANIZER_SCREENSHOT_DIR`).
 
 To install just this extra for the current user:
 
@@ -182,13 +213,15 @@ own ID to get a folder in Applications.
 ## Limits in this version
 
 - The phone calendar is one-way and read-only on the desktop side.
-- Google Calendar is one account, multiple calendars, full-sync only; there is
-  no offline edit queue, no Google Tasks, and no exception expansion for
-  repeating series.
+- Google is one account: Calendar syncs multiple calendars and Contacts syncs
+  the account's contacts.  Calendar is full-sync only; there is no offline edit
+  queue, no Google Tasks, and no exception expansion for repeating series.
 - Recurrence covers the common RRULE forms (daily, weekly, monthly, yearly with
   `INTERVAL`, `COUNT`, `UNTIL`, `BYDAY`, `BYMONTHDAY` and `BYMONTH`).  A phone
   rule outside those keeps its original text when edited, but is displayed
   from its start time only.
 - No printing, alarms, categories or attachments yet.
+- The contact card edits four phones, two emails and two addresses; extra
+  Google values are kept but not shown in the card.
 - The month view shows a multi-day appointment on each day it covers rather
   than as one continuous banner.

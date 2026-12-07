@@ -7,6 +7,7 @@
 
 #include "model.h"
 #include "googlecalendar.h"
+#include "googlecontacts.h"
 #include "phone.h"
 #include "store.h"
 
@@ -52,6 +53,7 @@ private:
 	void phoneChanged();
 	void googleAccount();
 	void syncGoogle(bool quiet = false);
+	void syncGoogleContacts(bool quiet = false);
 	void saveCalendar();
 	void saveTasks();
 	void saveContacts();
@@ -80,6 +82,7 @@ private:
 	Store m_store;
 	PhoneCalendar m_phone;
 	GoogleCalendar m_google;
+	GoogleContacts m_googleContacts;
 	QStackedWidget *m_pages = nullptr;
 	CalendarPage *m_calendar = nullptr;
 	ContactsPage *m_contacts = nullptr;
@@ -93,6 +96,7 @@ private:
 	QTimer *m_googleTimer = nullptr;
 	int m_module = 0;
 	bool m_googleSyncing = false;
+	bool m_googleContactsSyncing = false;
 };
 
 } // namespace organizer

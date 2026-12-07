@@ -36,9 +36,24 @@ public:
 	static bool edit(Task &task, QWidget *parent);
 };
 
+struct ContactOption {
+	QString id;
+	QString name;
+	bool google = false;
+};
+
+struct ContactEditResult {
+	bool accepted = false;
+	Contact contact;
+	QString destinationId;
+	bool google = false;
+};
+
 class ContactDialog {
 public:
 	static bool edit(Contact &contact, QWidget *parent);
+	static ContactEditResult edit(const Contact &source,
+		const QList<ContactOption> &destinations, QWidget *parent);
 };
 
 } // namespace organizer
