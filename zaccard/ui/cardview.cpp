@@ -2,6 +2,7 @@
 
 #include "zaccardwindow.h"
 
+#include <QCursor>
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QMenu>
@@ -100,6 +101,7 @@ void CardView::refresh() {
 	}
 	m_image = m_window->renderer().render(m_window->currentCard(), m_window->renderState());
 	update();
+	if (underMouse()) updateCursor(mapFromGlobal(QCursor::pos()));
 }
 
 void CardView::paintEvent(QPaintEvent *) {
@@ -1193,13 +1195,54 @@ void CardView::updateHover(QPoint pos) {
 	m_window->sendMessage(m_window->partRef(*part, background), "mouseEnter");
 }
 
+void CardView::updateCursor(QPoint pos) {
+	if (m_editor) {
+		setCursor(Qt::IBeamCursor);
+		return;
+	}
+	const Tool tool = ZacCardWindow::tool();
+	if (tool != Tool::Browse) {
+		if (paintTool(tool) || tool == Tool::Select || tool == Tool::Lasso
+				|| tool == Tool::RegularPolygon || tool == Tool::Polygon) {
+			setCursor(Qt::CrossCursor);
+		} else if (tool == Tool::Text) {
+			setCursor(Qt::IBeamCursor);
+		} else {
+			setCursor(Qt::ArrowCursor);
+		}
+		return;
+	}
+	bool background = false;
+	const Part *part = partAt(pos, background);
+	if (!part) {
+		setCursor(Qt::ArrowCursor);
+		return;
+	}
+	if (part->isButton) {
+		setCursor(part->enabled ? Qt::PointingHandCursor : Qt::ArrowCursor);
+	} else if (!part->lockText) {
+		setCursor(Qt::IBeamCursor);
+	} else if (!part->script.empty()) {
+		/* A locked field with its own handler behaves like a link. */
+		setCursor(Qt::PointingHandCursor);
+	} else {
+		setCursor(Qt::ArrowCursor);
+	}
+}
+
 void CardView::leaveEvent(QEvent *) {
 	m_hoverPart = 0;
+	unsetCursor();
+}
+
+void CardView::enterEvent(QEnterEvent *) {
+	updateCursor(mapFromGlobal(QCursor::pos()));
 }
 
 void CardView::mouseMoveEvent(QMouseEvent *e) {
 	const QPoint pos = e->position().toPoint();
 	m_activity.restart();
+	updateCursor(pos);
 	if (m_selecting || m_movingSelection) {
 		selectionMove(pos);
 		return;

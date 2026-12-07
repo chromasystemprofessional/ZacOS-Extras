@@ -38,6 +38,7 @@ protected:
 	void paintEvent(QPaintEvent *) override;
 	void mousePressEvent(QMouseEvent *) override;
 	void mouseMoveEvent(QMouseEvent *) override;
+	void enterEvent(QEnterEvent *) override;
 	void mouseReleaseEvent(QMouseEvent *) override;
 	void mouseDoubleClickEvent(QMouseEvent *) override;
 	void wheelEvent(QWheelEvent *) override;
@@ -78,6 +79,7 @@ private:
 	void clearSelectedPixels();
 	bool selectionContains(QPoint pos) const;
 	void updateHover(QPoint pos);
+	void updateCursor(QPoint pos);
 
 	/* Field text, edited in place while the Browse tool is chosen. */
 	void beginFieldEdit(const zaccard::Part &part, bool background);
