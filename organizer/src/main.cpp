@@ -45,7 +45,7 @@ int main(int argc, char *argv[])
 	QApplication::setApplicationName(QStringLiteral("zacOrganizer"));
 	QApplication::setApplicationDisplayName(QStringLiteral("zacOrganizer"));
 	QApplication::setOrganizationName(QStringLiteral("ZacOS 9"));
-	QGuiApplication::setDesktopFileName(QStringLiteral("zacos9-organizer"));
+	QGuiApplication::setDesktopFileName(QStringLiteral("zacorganizer"));
 	QApplication::setDoubleClickInterval(doubleClickMs());
 	QApplication::setWindowIcon(QIcon::fromTheme(QStringLiteral("zacos9-organizer"),
 		organizer::applicationIcon()));
