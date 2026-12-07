@@ -39,6 +39,15 @@ esac
 work=$(mktemp -d /tmp/zacos9-extra-deb.XXXXXX)
 trap 'rm -rf "$work"' EXIT
 git archive HEAD | tar -x -C "$work" --one-top-level=src
+# The organizer's built-in Google client is deliberately untracked.  A
+# release build copies the maintainer's local file into the package; a source
+# build without it simply offers the advanced per-user OAuth client.
+if [ -f "$root/$extra/data/google-client.json" ]; then
+	install -Dm644 "$root/$extra/data/google-client.json" \
+		"$work/src/$extra/data/google-client.json"
+elif [ "$extra" = organizer ]; then
+	echo "build-deb.sh: $extra/data/google-client.json is missing; the package will use per-user OAuth clients." >&2
+fi
 meson setup "$work/build" "$work/src" --prefix=/usr --sysconfdir=/etc --buildtype=release >"$work/setup.log" 2>&1 ||
 	{ cat "$work/setup.log" >&2; die "meson setup failed."; }
 ninja -C "$work/build" >"$work/ninja.log" 2>&1 || { cat "$work/ninja.log" >&2; die "the build failed."; }

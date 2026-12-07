@@ -52,6 +52,11 @@ organizer)
 	icons="$HOME/.local/share/icons/hicolor"
 	install -Dm755 build/organizer/zacos9-organizer "$bin/zacos9-organizer"
 	install -Dm644 organizer/data/zacorganizer.desktop "$apps/zacorganizer.desktop"
+	if [ -f organizer/data/google-client.json ]; then
+		install -Dm644 organizer/data/google-client.json "$HOME/.local/share/zacos9/google-client.json"
+	else
+		echo "No organizer/data/google-client.json; Google sign-in will ask for your own OAuth client."
+	fi
 	for size in 16 32 64; do
 		install -Dm644 "organizer/data/zacos9-organizer-$size.png" \
 			"$icons/${size}x${size}/apps/zacos9-organizer.png"

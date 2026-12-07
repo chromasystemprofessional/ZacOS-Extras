@@ -48,6 +48,13 @@ install_data('data/zacorganizer.desktop',
   install_dir: get_option('datadir') / 'applications',
   install_tag: 'organizer',
 )
+organizer_fs = import('fs')
+if organizer_fs.exists('data/google-client.json')
+  install_data('data/google-client.json',
+    install_dir: get_option('datadir') / 'zacos9',
+    install_tag: 'organizer',
+  )
+endif
 foreach size : ['16', '32', '64']
   install_data('data/zacos9-organizer-' + size + '.png',
     rename: 'zacos9-organizer.png',

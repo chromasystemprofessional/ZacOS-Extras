@@ -41,6 +41,10 @@ public:
 
 	void load();
 	bool configured() const { return !m_clientId.isEmpty(); }
+	bool hasBuiltInClient() const { return !m_builtInClientId.isEmpty()
+		&& !m_builtInClientSecret.isEmpty(); }
+	bool usingBuiltInClient() const { return m_usingBuiltIn; }
+	bool hasAccount() const { return !m_calendars.isEmpty(); }
 	bool signedIn() const { return !m_token.refresh.isEmpty(); }
 	QString clientId() const { return m_clientId; }
 	QString clientSecret() const { return m_clientSecret; }
@@ -77,6 +81,7 @@ private:
 	};
 
 	void ensureToken(const std::function<void(bool, const QString &)> &done);
+	void loadBuiltInClient();
 	void loadToken(const std::function<void(bool, const QString &)> &done);
 	void saveToken(const std::function<void(bool, const QString &)> &done);
 	void clearToken();
@@ -110,6 +115,9 @@ private:
 	QString tokenStoreLabel() const;
 
 	QString m_dataDirectory;
+	QString m_builtInClientId;
+	QString m_builtInClientSecret;
+	bool m_usingBuiltIn = false;
 	QString m_clientId;
 	QString m_clientSecret;
 	QString m_accountLabel;

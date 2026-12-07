@@ -91,13 +91,48 @@ GoogleCalendar::GoogleCalendar(const QString &dataDirectory, QObject *parent)
 		| QFileDevice::ExeOwner);
 }
 
+void GoogleCalendar::loadBuiltInClient()
+{
+	m_builtInClientId.clear();
+	m_builtInClientSecret.clear();
+	QStringList paths;
+	const QString override = qEnvironmentVariable("ZACOS9_GOOGLE_CLIENT_FILE");
+	if (!override.isEmpty()) {
+		paths.append(override);
+	}
+	paths += QStandardPaths::locateAll(QStandardPaths::GenericDataLocation,
+		QStringLiteral("zacos9/google-client.json"));
+	paths.removeDuplicates();
+	for (const QString &path : paths) {
+		QFile file(path);
+		if (!file.open(QIODevice::ReadOnly)) {
+			continue;
+		}
+		const QJsonObject object = QJsonDocument::fromJson(file.readAll()).object();
+		const QString id = object.value(QStringLiteral("client_id")).toString();
+		const QString secret = object.value(QStringLiteral("client_secret")).toString();
+		if (!id.isEmpty() && !secret.isEmpty()) {
+			m_builtInClientId = id;
+			m_builtInClientSecret = secret;
+			return;
+		}
+	}
+}
+
 void GoogleCalendar::load()
 {
 	m_lastError.clear();
+	loadBuiltInClient();
 	m_events.clear();
 	m_calendars.clear();
 	m_clientId.clear();
 	m_clientSecret.clear();
+	m_usingBuiltIn = false;
+	if (!m_builtInClientId.isEmpty()) {
+		m_clientId = m_builtInClientId;
+		m_clientSecret = m_builtInClientSecret;
+		m_usingBuiltIn = true;
+	}
 	m_accountLabel.clear();
 	m_lastSync = QDateTime();
 	m_autoSync = true;
@@ -126,8 +161,21 @@ void GoogleCalendar::load()
 		return;
 	}
 	const QJsonObject object = document.object();
-	m_clientId = object.value(QStringLiteral("client_id")).toString();
-	m_clientSecret = object.value(QStringLiteral("client_secret")).toString();
+	const QString configuredId = object.value(QStringLiteral("client_id")).toString();
+	const QString configuredSecret = object.value(QStringLiteral("client_secret")).toString();
+	if (!configuredId.isEmpty() && configuredId == m_builtInClientId) {
+		m_clientId = m_builtInClientId;
+		m_clientSecret = m_builtInClientSecret;
+		m_usingBuiltIn = true;
+	} else if (!configuredId.isEmpty()) {
+		m_clientId = configuredId;
+		m_clientSecret = configuredSecret;
+		m_usingBuiltIn = false;
+	} else if (!m_builtInClientId.isEmpty()) {
+		m_clientId = m_builtInClientId;
+		m_clientSecret = m_builtInClientSecret;
+		m_usingBuiltIn = true;
+	}
 	m_accountLabel = object.value(QStringLiteral("account")).toString();
 	m_autoSync = object.value(QStringLiteral("auto_sync")).toBool(true);
 	m_lastSync = QDateTime::fromString(object.value(QStringLiteral("last_sync")).toString(),
@@ -149,8 +197,8 @@ void GoogleCalendar::load()
 bool GoogleCalendar::saveConfig()
 {
 	QJsonObject object;
-	object.insert(QStringLiteral("client_id"), m_clientId);
-	object.insert(QStringLiteral("client_secret"), m_clientSecret);
+	object.insert(QStringLiteral("client_id"), m_usingBuiltIn ? QString() : m_clientId);
+	object.insert(QStringLiteral("client_secret"), m_usingBuiltIn ? QString() : m_clientSecret);
 	object.insert(QStringLiteral("account"), m_accountLabel);
 	object.insert(QStringLiteral("auto_sync"), m_autoSync);
 	object.insert(QStringLiteral("last_sync"), m_lastSync.toString(Qt::ISODate));
@@ -188,6 +236,8 @@ void GoogleCalendar::setCredentials(const QString &clientId, const QString &clie
 	}
 	m_clientId = clientId;
 	m_clientSecret = clientSecret;
+	m_usingBuiltIn = !m_builtInClientId.isEmpty()
+		&& clientId == m_builtInClientId && clientSecret == m_builtInClientSecret;
 }
 
 void GoogleCalendar::setAutoSync(bool enabled)
@@ -1213,8 +1263,9 @@ void GoogleCalendar::removeAccount()
 	m_lastError.clear();
 	saveCache();
 	QFile::remove(m_dataDirectory + QStringLiteral("/google-account.json"));
-	m_clientId.clear();
-	m_clientSecret.clear();
+	m_clientId = m_builtInClientId;
+	m_clientSecret = m_builtInClientSecret;
+	m_usingBuiltIn = !m_builtInClientId.isEmpty();
 }
 
 } // namespace organizer

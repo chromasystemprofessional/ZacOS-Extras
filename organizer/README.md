@@ -74,25 +74,46 @@ Google stopped accepting passwords for CalDAV, so this uses the **Google
 Calendar API v3** with OAuth 2.0 for desktop applications.  Nothing needs to be
 installed on the phone; the account is read and written directly.
 
-### One-time Google Cloud setup
+### Signing in
 
-1. Open <https://console.cloud.google.com/>, create a project (any name).
-2. **APIs & Services ▸ Library**, find **Google Calendar API**, and enable it.
-3. **OAuth consent screen**: choose **External**, give the app a name, and add
-   your Gmail address as a **test user**.  While the app is in testing, Google
-   expires its refresh token after 7 days; for a stable connection, publish the
-   consent screen (an unverified personal app shows Google's warning page).
-4. **Credentials ▸ Create credentials ▸ OAuth client ID ▸ Desktop app**.
-   Desktop clients accept the local loopback redirect; there is no redirect
-   URI to add.
-5. In zacOrganizer choose **Calendars ▸ Google Calendar Account…**, paste the
-   client ID and client secret, and choose **Sign in with Google…**.
-6. Tick the calendars to keep in sync and choose **Save and Sync**.
+1. Choose **Calendars ▸ Google Calendar Account…**.
+2. Choose **Sign in with Google…** and finish in the browser.
+3. Tick the calendars to keep in sync and choose **Save and Sync**.
 
-The client secret is stored in `google-account.json` (owner-only) and is not a
-confidential secret for a desktop app.  The refresh token is kept in the
-Secret Service keychain through `secret-tool`, never in the organizer's files;
-if the keychain is locked, unlock it from The Collar's Keychain module first.
+Release packages ship with zacOrganizer's own Google OAuth client, so there is
+no client ID or secret to create or paste.  A source build without that client
+offers the advanced path below.  The refresh token is kept in the Secret
+Service keychain through `secret-tool`, never in the organizer's files; if the
+keychain is locked, unlock it from The Collar's Keychain module first.
+
+### Using your own OAuth client (advanced)
+
+Forks, testers and self-hosted builds can use their own Google Cloud project:
+create an OAuth client of type **Desktop app**, then in the account window
+choose **Use my own OAuth client** and paste the client ID and secret.  The
+client secret is stored in `google-account.json` (owner-only); it is not
+confidential for an installed desktop app.
+
+### Notes for the project maintainer
+
+The shipped client lives in `data/google-client.json` and installs to
+`/usr/share/zacos9/google-client.json`.  It is deliberately untracked: the
+public tree carries `data/google-client.example.json` instead, so the client
+secret is not in git.  Put the real file in place before building a release;
+`scripts/release.sh` refuses to publish the organizer without it, and
+`scripts/build-deb.sh` copies it into the package.  A source build without it
+still works and offers the advanced per-user client.  The client belongs to the
+ZacOS Google Cloud project, which owns the OAuth consent screen and the API
+quota.  Before offering it to the general public:
+
+- Publish the OAuth consent screen and complete Google's verification for the
+  sensitive `calendar` scope.  An unverified app shows Google's warning page
+  and may be blocked for new users.
+- While the consent screen is in **Testing**, only listed test users can sign
+  in and refresh tokens expire after 7 days.
+- Watch the Calendar API quota and the project's usage limits.
+- Set `ZACOS9_GOOGLE_CLIENT_FILE` to test another client file without
+  reinstalling.
 
 ### How the sync behaves
 
@@ -126,7 +147,7 @@ calendars.
 | `notes.json` | notes |
 | `phone-imports.json` | which `.ics` files were imported and their contents' fingerprints |
 | `google.ics` | the Google events cache, with Google's id and ETag |
-| `google-account.json` | the Google client id/secret, chosen calendars, last sync and sync setting |
+| `google-account.json` | chosen calendars, last sync and sync setting (client id/secret only when using your own OAuth client) |
 
 The directory is `~/.local/share/zacos9/organizer/`; set
 `ZACOS9_ORGANIZER_DIR` to use another one.  Writes go through `QSaveFile`, so a
