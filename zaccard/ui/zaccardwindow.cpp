@@ -35,9 +35,14 @@
 #include <QSaveFile>
 #include <QScreen>
 #include <QSpinBox>
+#include <QStandardPaths>
 #include <QStorageInfo>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <cerrno>
+#ifdef Q_OS_LINUX
+#include <sys/xattr.h>
+#endif
 #include <cstdlib>
 #include <random>
 
@@ -359,6 +364,26 @@ bool ZacCardWindow::saveTo(const QString &path) {
 		Alert::ask(QString("“%1” couldn’t be saved.").arg(info.fileName()), "OK", QString());
 		return false;
 	}
+#ifdef Q_OS_LINUX
+	/* The Sniffer shows a document's icon as a page with the default
+	 * application's icon on it.  A stack is its own document icon, so give
+	 * it the blank-card icon the HyperCard workspace installs; the Finder
+	 * then shows the stack alone.  A custom icon the user chose wins. */
+	const QString stackIcon = QStandardPaths::locate(QStandardPaths::GenericDataLocation,
+		"icons/hicolor/32x32/apps/hypercard2-stack.png");
+	if (!stackIcon.isEmpty()) {
+		QFile icon(stackIcon);
+		if (icon.open(QIODevice::ReadOnly)) {
+			const QByteArray png = icon.readAll();
+			const QByteArray name = QFile::encodeName(path);
+			if (!png.isEmpty() && getxattr(name.constData(), "user.zacos9.custom-icon",
+					nullptr, 0) < 0 && errno == ENODATA) {
+				setxattr(name.constData(), "user.zacos9.custom-icon",
+					png.constData(), size_t(png.size()), 0);
+			}
+		}
+	}
+#endif
 	if (!macBinary && !appleSingle && !m_info.resourceFork.empty()) {
 		const QString stem = info.completeBaseName();
 		const QString sidecar = info.absolutePath() + "/" + stem + ".rsrc";
