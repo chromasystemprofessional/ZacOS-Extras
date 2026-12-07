@@ -15,6 +15,14 @@ int main(int argc, char *argv[]) {
 	QProcess::startDetached(QStringLiteral("syncthing"),
 		QStringList() << QStringLiteral("serve") << QStringLiteral("--no-browser"));
 
+	/* zacOrganizer reads the phone's .ics exports from the shared folder.  A
+	 * Calendar subfolder makes the place to put them obvious, but only if the
+	 * user's Syncthing "ZacOS Share" folder already exists. */
+	const QString share = QDir::homePath() + QStringLiteral("/Documents/ZacOS Share");
+	if (QDir(share).exists()) {
+		QDir().mkpath(share + QStringLiteral("/Calendar"));
+	}
+
 	/* Open Syncthing's web interface once, the first time this runs. */
 	const QString stateDir = QStandardPaths::writableLocation(QStandardPaths::StateLocation);
 	QDir().mkpath(stateDir);

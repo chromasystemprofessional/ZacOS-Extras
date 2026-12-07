@@ -4,7 +4,12 @@
 #   scripts/build-deb.sh hue 0.1.0     # build/packages/zacos9-extra-hue_0.1.0_amd64.deb
 #
 # What goes in is EXTRA/package.conf plus the files meson installs with the
-# extra's install tag (to /usr and /etc).
+# extra's install tag (to /usr and /etc).  A package.conf may set
+# `requires="pkg ..."` (and optionally `requires_hint="Phone"`) for extras
+# that need another extra at run time; the generated preinst refuses the
+# install with a plain-language alert when one is missing.  `warns="pkg ..."`
+# (and `warns_hint`) prints the same kind of alert but lets the install
+# continue, for a feature that is optional.
 set -eu
 self=$(realpath "$0")
 cd "$(dirname "$self")/.."
@@ -65,6 +70,39 @@ mkdir -p "$stage/DEBIAN"
 } >"$stage/DEBIAN/control"
 find "$stage/etc" -type f 2>/dev/null | sed "s|^$stage||" >"$stage/DEBIAN/conffiles"
 [ -s "$stage/DEBIAN/conffiles" ] || rm "$stage/DEBIAN/conffiles"
+if [ -n "${warns:-}" ]; then
+	{
+		printf '#!/bin/sh\nset -e\n'
+		printf 'if [ "$1" = install ] || [ "$1" = upgrade ]; then\n'
+		for p in $warns; do
+			hint=${warns_hint:-$p}
+			cat <<EOF
+if ! dpkg-query -W -f='\${Status}' $p 2>/dev/null | grep -q 'install ok installed'; then
+	echo "$name: the $hint extra isn't installed.  The wireless phone calendar import needs it (Software > Extras); My Calendar, a Google Calendar account and the USB import work without it." >&2
+fi
+EOF
+		done
+		printf 'fi\n'
+	} >"$stage/DEBIAN/preinst"
+	chmod 755 "$stage/DEBIAN/preinst"
+fi
+if [ -n "${requires:-}" ]; then
+	{
+		printf '#!/bin/sh\nset -e\n'
+		printf 'if [ "$1" = install ] || [ "$1" = upgrade ]; then\n'
+		for p in $requires; do
+			hint=${requires_hint:-$p}
+			cat <<EOF
+if ! dpkg-query -W -f='\${Status}' $p 2>/dev/null | grep -q 'install ok installed'; then
+	echo "$name needs the $hint extra, which is not installed. Open Software > Extras, install $hint, then try again." >&2
+	exit 1
+fi
+EOF
+		done
+		printf 'fi\n'
+	} >"$stage/DEBIAN/preinst"
+	chmod 755 "$stage/DEBIAN/preinst"
+fi
 if [ -n "${programs:-}" ]; then
 	{
 		printf '#!/bin/sh\nset -e\n'

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=zacOrganizer
+Comment=Calendar, contacts, tasks and notes
+Exec=zacos9-organizer
+Icon=zacos9-organizer
+Terminal=false
+Categories=Office;Utility;
+OnlyShowIn=ZacOS9;

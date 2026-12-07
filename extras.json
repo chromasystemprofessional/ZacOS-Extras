@@ -10,8 +10,12 @@
       "packages": ["zacos9-extra-turntable"], "extra": { "id": "turntable", "start": "zacos9-collar-turntable" } },
 
     { "id": "extra-phone", "name": "Phone", "category": "Extras",
-      "blurb": "KDE Connect and Syncthing for your phone: notifications, file sharing, clipboard and photo sync. Installs KDE Connect and Syncthing; Syncthing's web interface opens the first time to pair the phone.",
+      "blurb": "KDE Connect and Syncthing for your phone: notifications, file sharing, clipboard and photo sync, and the .ics calendar export that zacOrganizer reads. Installs KDE Connect and Syncthing; Syncthing's web interface opens the first time to pair the phone.",
       "packages": ["zacos9-extra-phone"], "extra": { "id": "phone", "start": "zacos9-extra-phone" } },
+
+    { "id": "extra-organizer", "name": "zacOrganizer", "category": "Extras",
+      "blurb": "Calendar, Contacts, Tasks and Notes in the four-module spirit of Claris Organizer. Connects a Google Calendar account two-way with OAuth, and reads the .ics calendar that the Phone extra brings over with Syncthing or KDE Connect, or a phone export imported over USB. Phone appointments stay read-only beside your own. Requires Phone for the wireless phone import.",
+      "packages": ["zacos9-extra-organizer"], "extra": { "id": "organizer" } },
 
     { "id": "extra-gameplayer", "name": "Game Player", "category": "Extras",
       "blurb": "Play NES, Super NES, Sega, Game Boy, Game Boy Advance, PlayStation, PlayStation 2, PlayStation 3 and Nintendo 64 games in ZacOS 9: double-click a game file or a PlayStation 3 game folder in the Sniffer and it runs in a Platinum-framed window, with a Game Player module in The Collar to quit it. The engines are RetroArch, mednafen, PCSX2, mupen64plus and RPCS3; the extra installs RetroArch, mednafen and mupen64plus. Game Player makes your Games folder, and a PlayStation or PlayStation 2 BIOS .bin dropped there is moved into place automatically. PlayStation 3 firmware is installed in RPCS3; Nintendo 64 firmware is yours to supply.",

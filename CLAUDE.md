@@ -19,6 +19,12 @@ has its own CLAUDE.md; read it before touching anything there).
 | Turntable tests (stand-in `pactl` + private session bus) | `turntable/tests/` | Python (dbus-python) |
 | Netzac Navigator (`zacos9-netzac`), an upstream import | `netzac/` | C++ / Qt6 WebEngine |
 | ZacCard (`zacos9-zaccard`), HyperCard stacks read-only | `zaccard/` | C++ / Qt6 |
+| zacOrganizer (`zacos9-organizer`), Calendar/Contacts/Tasks/Notes | `organizer/src/` | C++ / Qt6 |
+| └ iCalendar, vCard, notes and file store | `organizer/src/ical.*`, `vcard.*`, `store.*` | |
+| └ Phone `.ics` watcher (Syncthing folders, KDE Connect Downloads and USB MTP) | `organizer/src/phone.*`, `usbphone.*` | |
+| └ Google Calendar two-way account (OAuth 2.0, Calendar API, Secret Service token) | `organizer/src/googlecalendar.*`, `googleaccountdialog.*` | |
+| └ Window, module pages, dialogs, Platinum drawing | `organizer/src/mainwindow.*`, `calendarpage.*`, `calendarview.*`, `contactspage.*`, `taskspage.*`, `notes_page.*`, `dialogs.*`, `platinum.*` | |
+| Phone extra (`zacos9-extra-phone`): KDE Connect + Syncthing, and the Calendar drop folder | `phone/` | C++ / Qt6 |
 | The Software window's extras list (read at runtime, no ZacOS release) | `extras.json` | JSON |
 | Build and install helpers | `scripts/` | sh |
 
