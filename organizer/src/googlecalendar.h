@@ -49,6 +49,8 @@ public:
 	QString clientId() const { return m_clientId; }
 	QString clientSecret() const { return m_clientSecret; }
 	void setCredentials(const QString &clientId, const QString &clientSecret);
+	void setContactsScope(bool enabled) { m_contactsScope = enabled; }
+	bool contactsScope() const { return m_contactsScope; }
 	QString accountLabel() const { return m_accountLabel; }
 	QList<GoogleCalendarInfo> calendars() const { return m_calendars; }
 	QList<GoogleCalendarInfo> writableCalendars() const;
@@ -118,6 +120,7 @@ private:
 	QString m_builtInClientId;
 	QString m_builtInClientSecret;
 	bool m_usingBuiltIn = false;
+	bool m_contactsScope = true;
 	QString m_clientId;
 	QString m_clientSecret;
 	QString m_accountLabel;

@@ -3,12 +3,17 @@
  * folder and a sample phone calendar. */
 
 #include "dialogs.h"
+#include "googleaccountdialog.h"
+#include "googlecalendar.h"
+#include "googlecontacts.h"
 #include "ical.h"
 #include "mainwindow.h"
 #include "platinum.h"
 #include "store.h"
+#include "vcard.h"
 
 #include <QAction>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QApplication>
@@ -128,6 +133,29 @@ int main(int argc, char **argv)
 		QStringLiteral("Canada") });
 	contact.notes = QStringLiteral("Prefers afternoon calls.");
 	store.contacts.append(contact);
+
+	Contact googleContact;
+	googleContact.uid = QStringLiteral("google:people/demo");
+	googleContact.google = true;
+	googleContact.googleResourceName = QStringLiteral("people/demo");
+	googleContact.googleEtag = QStringLiteral("\"etag-demo\"");
+	googleContact.firstName = QStringLiteral("Grace");
+	googleContact.lastName = QStringLiteral("Hopper");
+	googleContact.company = QStringLiteral("US Navy");
+	googleContact.jobTitle = QStringLiteral("Rear Admiral");
+	googleContact.phones.append({ QStringLiteral("Work"), QStringLiteral("555-0108") });
+	googleContact.emails.append({ QStringLiteral("Work"), QStringLiteral("grace@example.com") });
+	QFile googleContactsFile(dataDir + QStringLiteral("/google-contacts.vcf"));
+	if (googleContactsFile.open(QIODevice::WriteOnly)) {
+		googleContactsFile.write(writeContacts({ googleContact }));
+		googleContactsFile.close();
+	}
+	QFile googleContactsConfig(dataDir + QStringLiteral("/google-contacts.json"));
+	if (googleContactsConfig.open(QIODevice::WriteOnly)) {
+		googleContactsConfig.write("{\"connected\":true,\"auto_sync\":false,"
+			"\"account\":\"Home\"}");
+		googleContactsConfig.close();
+	}
 
 	Note note;
 	note.uid = QStringLiteral("demo-note");
@@ -256,6 +284,48 @@ int main(int argc, char **argv)
 		{ local, google }, &window);
 	CHECK(!dialogResult.accepted);
 	CHECK(sawCalendars);
+
+	/* A new contact can be saved locally or to Google. */
+	const ContactOption localDestination{ QStringLiteral("local"), QStringLiteral("My Contacts"), false };
+	const ContactOption googleDestination{ QStringLiteral("google"), QStringLiteral("Google — Test"), true };
+	bool sawContactDestinations = false;
+	QTimer::singleShot(100, [&] {
+		for (QWidget *widget : QApplication::topLevelWidgets()) {
+			auto *dialog = qobject_cast<QDialog *>(widget);
+			if (!dialog) {
+				continue;
+			}
+			for (QComboBox *combo : dialog->findChildren<QComboBox *>()) {
+				if (combo->findText(QStringLiteral("My Contacts")) >= 0
+						&& combo->findText(QStringLiteral("Google — Test")) >= 0) {
+					sawContactDestinations = true;
+				}
+			}
+			dialog->reject();
+		}
+	});
+	const ContactEditResult contactResult = ContactDialog::edit(Contact(),
+		{ localDestination, googleDestination }, &window);
+	CHECK(!contactResult.accepted);
+	CHECK(sawContactDestinations);
+
+	/* The account window offers the contacts switch. */
+	GoogleCalendar googleAccount(dataDir);
+	googleAccount.load();
+	GoogleContacts googleContacts(dataDir);
+	googleContacts.load();
+	GoogleAccountDialog accountDialog(&googleAccount, &googleContacts, &window);
+	bool sawContactsSwitch = false;
+	QTimer::singleShot(100, [&] {
+		for (QCheckBox *check : accountDialog.findChildren<QCheckBox *>()) {
+			if (check->text().contains(QStringLiteral("contacts"), Qt::CaseInsensitive)) {
+				sawContactsSwitch = true;
+			}
+		}
+		accountDialog.reject();
+	});
+	accountDialog.exec();
+	CHECK(sawContactsSwitch);
 
 	window.close();
 	return failures ? 1 : 0;

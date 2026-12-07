@@ -10,6 +10,7 @@ organizer_core = static_library('organizer-core',
   'src/store.cpp',
   'src/phone.cpp',
   'src/googlecalendar.cpp',
+  'src/googlecontacts.cpp',
   dependencies: qt6,
   cpp_args: ['-std=c++17'],
 )
@@ -85,6 +86,11 @@ test('organizer-phone',
 )
 test('organizer-google',
   executable('test-organizer-google', 'tests/test_google.cpp',
+    dependencies: qt6, include_directories: organizer_inc, link_with: organizer_core,
+    cpp_args: ['-std=c++17']),
+)
+test('organizer-google-contacts',
+  executable('test-organizer-google-contacts', 'tests/test_googlecontacts.cpp',
     dependencies: qt6, include_directories: organizer_inc, link_with: organizer_core,
     cpp_args: ['-std=c++17']),
 )

@@ -1,15 +1,16 @@
 #include "contactspage.h"
 
 #include "dialogs.h"
+#include "googlecontacts.h"
 #include "platinum.h"
 
-#include <QApplication>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QPointer>
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QToolButton>
@@ -47,9 +48,12 @@ QLabel *cardLabel(QWidget *parent, const QString &text, bool bold = false, int s
 
 } // namespace
 
-ContactsPage::ContactsPage(QList<Contact> *contacts, QWidget *parent)
+ContactsPage::ContactsPage(QList<Contact> *contacts, QList<Contact> *googleContacts,
+	GoogleContacts *google, QWidget *parent)
 	: QWidget(parent)
 	, m_contacts(contacts)
+	, m_googleContacts(googleContacts)
+	, m_google(google)
 {
 	auto *layout = new QHBoxLayout(this);
 	layout->setContentsMargins(8, 6, 8, 6);
@@ -130,33 +134,40 @@ void ContactsPage::rebuildList(const QString &selectedUid)
 	m_list->clear();
 	const QString filter = m_search->text().trimmed();
 	QList<const Contact *> shown;
-	for (const Contact &contact : *m_contacts) {
-		if (!filter.isEmpty()) {
-			const QString haystack = QStringList{ contact.displayName(), contact.company,
-				contact.jobTitle, contact.notes }.join(QLatin1Char(' '));
-			bool found = haystack.contains(filter, Qt::CaseInsensitive);
-			if (!found) {
-				for (const ContactPhone &phone : contact.phones) {
-					if (phone.number.contains(filter, Qt::CaseInsensitive)) {
-						found = true;
-						break;
-					}
-				}
-			}
-			if (!found) {
-				for (const auto &email : contact.emails) {
-					if (email.second.contains(filter, Qt::CaseInsensitive)) {
-						found = true;
-						break;
-					}
-				}
-			}
-			if (!found) {
-				continue;
-			}
+	auto collect = [&](const QList<Contact> *contacts) {
+		if (!contacts) {
+			return;
 		}
-		shown.append(&contact);
-	}
+		for (const Contact &contact : *contacts) {
+			if (!filter.isEmpty()) {
+				const QString haystack = QStringList{ contact.displayName(), contact.company,
+					contact.jobTitle, contact.notes }.join(QLatin1Char(' '));
+				bool found = haystack.contains(filter, Qt::CaseInsensitive);
+				if (!found) {
+					for (const ContactPhone &phone : contact.phones) {
+						if (phone.number.contains(filter, Qt::CaseInsensitive)) {
+							found = true;
+							break;
+						}
+					}
+				}
+				if (!found) {
+					for (const auto &email : contact.emails) {
+						if (email.second.contains(filter, Qt::CaseInsensitive)) {
+							found = true;
+							break;
+						}
+					}
+				}
+				if (!found) {
+					continue;
+				}
+			}
+			shown.append(&contact);
+		}
+	};
+	collect(m_contacts);
+	collect(m_googleContacts);
 	std::sort(shown.begin(), shown.end(), [](const Contact *a, const Contact *b) {
 		return a->sortName().localeAwareCompare(b->sortName()) < 0;
 	});
@@ -167,6 +178,10 @@ void ContactsPage::rebuildList(const QString &selectedUid)
 		if (!contact->jobTitle.isEmpty()) {
 			detail = detail.isEmpty() ? contact->jobTitle
 						  : detail + QStringLiteral(" · ") + contact->jobTitle;
+		}
+		if (contact->google) {
+			detail = detail.isEmpty() ? QStringLiteral("Google")
+						  : detail + QStringLiteral(" · Google");
 		}
 		if (!detail.isEmpty()) {
 			item->setText(item->text() + QLatin1Char('\n') + detail);
@@ -234,6 +249,11 @@ void ContactsPage::showContact(const Contact &contact)
 	}
 	if (!sub.isEmpty()) {
 		m_cardLayout->addWidget(cardLabel(card, sub));
+	}
+	if (contact.google) {
+		auto *badge = cardLabel(card, QStringLiteral("Google Contacts"), true, 10);
+		badge->setStyleSheet(QStringLiteral("color: #6b4fb5;"));
+		m_cardLayout->addWidget(badge);
 	}
 	auto *line = new QFrame(card);
 	line->setFrameShape(QFrame::HLine);
@@ -315,54 +335,161 @@ Contact *ContactsPage::contactByUid(const QString &uid)
 			return &contact;
 		}
 	}
+	if (m_googleContacts) {
+		for (Contact &contact : *m_googleContacts) {
+			if (contact.uid == uid) {
+				return &contact;
+			}
+		}
+	}
 	return nullptr;
+}
+
+void ContactsPage::setBusy(bool busy)
+{
+	m_busy = busy;
+	setEnabled(!busy);
+}
+
+void ContactsPage::showError(const QString &title, const QString &message)
+{
+	QMessageBox box(QMessageBox::Warning, title, message, QMessageBox::Ok, this);
+	box.setTextInteractionFlags(Qt::TextSelectableByMouse);
+	box.exec();
 }
 
 void ContactsPage::newContact()
 {
-	Contact contact;
-	if (!ContactDialog::edit(contact, this)) {
+	if (m_busy) {
 		return;
 	}
-	m_contacts->append(contact);
+	QList<ContactOption> options = {
+		{ QStringLiteral("local"), QStringLiteral("My Contacts"), false }
+	};
+	const bool google = m_google && m_google->hasAccount();
+	if (google) {
+		QString name = m_google->accountLabel();
+		if (name.isEmpty()) {
+			name = QStringLiteral("Google Contacts");
+		}
+		options.append({ QStringLiteral("google"), QStringLiteral("Google — %1").arg(name), true });
+	}
+	const ContactEditResult result = ContactDialog::edit(Contact(), options, this);
+	if (!result.accepted) {
+		return;
+	}
+	if (result.google) {
+		if (!m_google) {
+			return;
+		}
+		setBusy(true);
+		QPointer<ContactsPage> self(this);
+		m_google->createContact(result.contact,
+			[self](bool ok, Contact created, const QString &error) {
+				if (!self) {
+					return;
+				}
+				self->setBusy(false);
+				if (!ok) {
+					self->showError(QStringLiteral("Google Contacts"), error);
+					return;
+				}
+				self->rebuildList(created.uid);
+			});
+		return;
+	}
+	m_contacts->append(result.contact);
 	if (changed) {
 		changed();
 	}
-	rebuildList(contact.uid);
+	rebuildList(result.contact.uid);
 }
 
 void ContactsPage::editSelected()
 {
-	if (m_selectedUid.isEmpty()) {
+	if (m_busy || m_selectedUid.isEmpty()) {
 		return;
 	}
 	Contact *contact = contactByUid(m_selectedUid);
 	if (!contact) {
 		return;
 	}
-	Contact edited = *contact;
-	if (!ContactDialog::edit(edited, this)) {
+	if (contact->google) {
+		if (!m_google) {
+			return;
+		}
+		const QList<ContactOption> options = {
+			{ QStringLiteral("google"), QStringLiteral("Google Contacts"), true }
+		};
+		const ContactEditResult result = ContactDialog::edit(*contact, options, this);
+		if (!result.accepted) {
+			return;
+		}
+		setBusy(true);
+		QPointer<ContactsPage> self(this);
+		m_google->updateContact(result.contact,
+			[self](bool ok, Contact updated, const QString &error) {
+				if (!self) {
+					return;
+				}
+				self->setBusy(false);
+				if (!ok) {
+					self->showError(QStringLiteral("Google Contacts"), error);
+					return;
+				}
+				self->rebuildList(updated.uid);
+			});
 		return;
 	}
-	*contact = edited;
+	const QList<ContactOption> options = {
+		{ QStringLiteral("local"), QStringLiteral("My Contacts"), false }
+	};
+	const ContactEditResult result = ContactDialog::edit(*contact, options, this);
+	if (!result.accepted) {
+		return;
+	}
+	*contact = result.contact;
 	if (changed) {
 		changed();
 	}
-	rebuildList(edited.uid);
+	rebuildList(result.contact.uid);
 }
 
 void ContactsPage::deleteSelected()
 {
-	if (m_selectedUid.isEmpty()) {
+	if (m_busy || m_selectedUid.isEmpty()) {
 		return;
 	}
 	Contact *contact = contactByUid(m_selectedUid);
 	if (!contact) {
 		return;
 	}
-	if (QMessageBox::question(this, QStringLiteral("Delete Contact"),
-			QStringLiteral("Delete “%1”?").arg(contact->displayName()),
+	const QString question = contact->google
+		? QStringLiteral("Delete “%1” from Google Contacts?").arg(contact->displayName())
+		: QStringLiteral("Delete “%1”?").arg(contact->displayName());
+	if (QMessageBox::question(this, QStringLiteral("Delete Contact"), question,
 			QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) {
+		return;
+	}
+	if (contact->google) {
+		if (!m_google) {
+			return;
+		}
+		const Contact copy = *contact;
+		setBusy(true);
+		QPointer<ContactsPage> self(this);
+		m_google->deleteContact(copy, [self](bool ok, const QString &error) {
+			if (!self) {
+				return;
+			}
+			self->setBusy(false);
+			if (!ok) {
+				self->showError(QStringLiteral("Google Contacts"), error);
+				return;
+			}
+			self->m_selectedUid.clear();
+			self->refresh();
+		});
 		return;
 	}
 	for (int i = 0; i < m_contacts->size(); i++) {

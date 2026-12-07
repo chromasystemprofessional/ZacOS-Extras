@@ -18,9 +18,12 @@ class QVBoxLayout;
 
 namespace organizer {
 
+class GoogleContacts;
+
 class ContactsPage : public QWidget {
 public:
-	explicit ContactsPage(QList<Contact> *contacts, QWidget *parent = nullptr);
+	explicit ContactsPage(QList<Contact> *contacts, QList<Contact> *googleContacts,
+		GoogleContacts *google, QWidget *parent = nullptr);
 
 	void refresh();
 	void newContact();
@@ -35,14 +38,19 @@ private:
 	void showContact(const Contact &contact);
 	void clearCard();
 	Contact *contactByUid(const QString &uid);
+	void setBusy(bool busy);
+	void showError(const QString &title, const QString &message);
 
 	QList<Contact> *m_contacts = nullptr;
+	QList<Contact> *m_googleContacts = nullptr;
+	GoogleContacts *m_google = nullptr;
 	QLineEdit *m_search = nullptr;
 	QListWidget *m_list = nullptr;
 	QVBoxLayout *m_cardLayout = nullptr;
 	QLabel *m_empty = nullptr;
 	QString m_selectedUid;
 	bool m_rebuilding = false;
+	bool m_busy = false;
 };
 
 } // namespace organizer

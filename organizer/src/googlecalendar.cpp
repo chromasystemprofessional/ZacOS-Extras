@@ -28,6 +28,7 @@ namespace organizer {
 namespace {
 
 const char *Scope = "https://www.googleapis.com/auth/calendar";
+const char *ContactsScope = "https://www.googleapis.com/auth/contacts";
 const char *TokenService = "zacos9-organizer";
 const char *TokenAccount = "google-calendar";
 
@@ -565,7 +566,11 @@ void GoogleCalendar::beginSignIn(const std::function<void(bool, const QString &)
 	query.addQueryItem(QStringLiteral("client_id"), m_clientId);
 	query.addQueryItem(QStringLiteral("redirect_uri"), m_oauthRedirect);
 	query.addQueryItem(QStringLiteral("response_type"), QStringLiteral("code"));
-	query.addQueryItem(QStringLiteral("scope"), QString::fromLatin1(Scope));
+	QString scope = QString::fromLatin1(Scope);
+	if (m_contactsScope) {
+		scope += QLatin1Char(' ') + QString::fromLatin1(ContactsScope);
+	}
+	query.addQueryItem(QStringLiteral("scope"), scope);
 	query.addQueryItem(QStringLiteral("access_type"), QStringLiteral("offline"));
 	query.addQueryItem(QStringLiteral("prompt"), QStringLiteral("consent"));
 	query.addQueryItem(QStringLiteral("include_granted_scopes"), QStringLiteral("true"));

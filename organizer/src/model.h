@@ -94,6 +94,12 @@ struct Contact {
 	QString birthday;
 	QString notes;
 	QDateTime modified;
+	/* A contact in the Google account.  The resource name and ETag are the
+	 * People API's identity and conflict check; they are cached in
+	 * google-contacts.vcf so edits work offline. */
+	bool google = false;
+	QString googleResourceName;
+	QString googleEtag;
 
 	QString displayName() const;
 	QString sortName() const;
