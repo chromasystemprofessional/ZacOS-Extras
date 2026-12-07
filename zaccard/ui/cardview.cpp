@@ -8,7 +8,6 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
-#include <QPainterPath>
 #include <QPixmap>
 #include <QRandomGenerator>
 #include <QTextBlock>
@@ -43,30 +42,36 @@ bool paintTool(Tool tool) {
 	}
 }
 
-/* HyperCard's browse cursor: a white hand with the index finger pointing,
- * rather than the desktop theme's open hand. */
+/* HyperCard's browse cursor: the classic Macintosh 16x16 "Finger" cursor,
+ * a white hand with the index finger pointing.  HyperCard's Browse tool
+ * icon uses the same hand. */
 QCursor handCursor() {
 	static const QCursor cursor = [] {
-		QImage image(32, 32, QImage::Format_ARGB32);
+		static const unsigned char kImage[32] = {
+			0x03, 0x00, 0x04, 0x80, 0x04, 0x80, 0x04, 0x80,
+			0x04, 0xe0, 0x04, 0xb8, 0x64, 0xae, 0x94, 0xaa,
+			0x8c, 0x0a, 0x44, 0x02, 0x24, 0x02, 0x20, 0x02,
+			0x10, 0x04, 0x08, 0x04, 0x04, 0x08, 0x04, 0x08
+		};
+		static const unsigned char kMask[32] = {
+			0x03, 0x00, 0x07, 0x80, 0x07, 0x80, 0x07, 0x80,
+			0x07, 0xe0, 0x07, 0xf8, 0x67, 0xfe, 0xf7, 0xfe,
+			0xff, 0xfe, 0x7f, 0xfe, 0x3f, 0xfe, 0x3f, 0xfe,
+			0x1f, 0xfc, 0x0f, 0xfc, 0x07, 0xf8, 0x07, 0xf8
+		};
+		QImage image(16, 16, QImage::Format_ARGB32);
 		image.fill(Qt::transparent);
-		QPainter p(&image);
-		p.setRenderHint(QPainter::Antialiasing, true);
-		QPainterPath hand;
-		hand.addRoundedRect(QRectF(10, 1, 5, 16), 2, 2);   /* index finger */
-		hand.addRoundedRect(QRectF(8, 13, 18, 16), 3, 3);  /* palm */
-		hand.addEllipse(QRectF(3, 16, 8, 10));             /* thumb */
-		hand.addRoundedRect(QRectF(15, 11, 5, 8), 2, 2);   /* curled fingers */
-		hand.addRoundedRect(QRectF(19, 13, 4, 7), 2, 2);
-		hand.addRoundedRect(QRectF(22, 15, 4, 6), 2, 2);
-		p.setPen(QPen(Qt::black, 2));
-		p.setBrush(Qt::white);
-		p.drawPath(hand);
-		p.setPen(QPen(Qt::black, 1));
-		p.drawLine(QPointF(15, 15), QPointF(15, 21));
-		p.drawLine(QPointF(19, 16), QPointF(19, 22));
-		p.drawLine(QPointF(22, 18), QPointF(22, 22));
-		p.end();
-		return QCursor(QPixmap::fromImage(image), 12, 1);
+		for (int y = 0; y < 16; ++y) {
+			for (int x = 0; x < 16; ++x) {
+				const int byte = y * 2 + x / 8;
+				const int bit = 7 - (x % 8);
+				if ((kMask[byte] >> bit) & 1) {
+					image.setPixelColor(x, y,
+						((kImage[byte] >> bit) & 1) ? Qt::black : Qt::white);
+				}
+			}
+		}
+		return QCursor(QPixmap::fromImage(image), 7, 0);
 	}();
 	return cursor;
 }

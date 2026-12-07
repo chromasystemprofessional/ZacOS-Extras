@@ -72,6 +72,9 @@ at a local copy (test `zaccard-render`).
   - All 12 button styles and 5 field styles, styled text, show lines,
     scrolling fields, and auto-select lists.
   - Icons from the stack's resource fork.
+  - The classic Macintosh pointing-hand cursor over enabled buttons and
+    scripted locked fields, an I-beam over editable text, and an arrow
+    elsewhere.
 - Messages: `mouseDown`/`mouseUp` (with autoHilite, check-box and radio
   families, pop-ups), `arrowKey`, `mouseEnter`/`mouseWithin`, `idle`, and
   open/close for stack, background and card.
