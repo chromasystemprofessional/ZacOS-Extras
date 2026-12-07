@@ -1847,7 +1847,11 @@ bool ZacCardWindow::answerFile(const std::string &prompt, const std::string &fil
 		selected = QFileDialog::getOpenFileName(this, title, QFileInfo(m_path).absolutePath());
 	}
 	if (selected.isEmpty()) return false;
-	path = fromQString(selected);
+	/* HyperTalk stacks parse file names with HFS colons: Home's
+	 * lastHCItem(":", name) expects the short name after the last colon.
+	 * ZacCard shows the picker in Unix paths, so give scripts the colon
+	 * form they were written for. */
+	path = fromQString(QString(selected).replace('/', ':'));
 	return true;
 }
 
