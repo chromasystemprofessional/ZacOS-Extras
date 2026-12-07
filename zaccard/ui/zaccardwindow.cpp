@@ -19,6 +19,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QInputDialog>
@@ -305,6 +306,17 @@ bool ZacCardWindow::saveTo(const QString &path) {
 		Alert::ask(QString("The stack couldn’t be written. %1").arg(toQString(error)), "OK", QString());
 		return false;
 	}
+	if (m_colorDirty) {
+		m_stack->syncColorResources();
+		std::string resourceError;
+		Bytes fork = m_stack->resources.serialize(resourceError);
+		if (fork.empty()) {
+			Alert::ask(QString("The color resources couldn’t be written. %1")
+				.arg(toQString(resourceError)), "OK", QString());
+			return false;
+		}
+		m_info.resourceFork = std::move(fork);
+	}
 	const QFileInfo info(path);
 	const bool macBinary = m_info.container == "MacBinary";
 	const bool appleSingle = m_info.container == "AppleSingle" || m_info.container == "AppleDouble";
@@ -338,6 +350,7 @@ bool ZacCardWindow::saveTo(const QString &path) {
 	}
 	m_path = path;
 	m_modified = false;
+	m_colorDirty = false;
 	updateTitle();
 	return true;
 }
@@ -1309,7 +1322,7 @@ bool ZacCardWindow::property(const ObjectRef &o, const std::string &rawName, std
 		else if (name == "script") value = m_stack->script;
 		else if (name == "size") value = std::to_string(m_stack->fileSize);
 		else if (name == "freesize") value = std::to_string(m_stack->freeSize);
-		else if (name == "cantmodify") value = "true"; /* read-only in ZacCard */
+		else if (name == "cantmodify") value = m_stack->cantModify ? "true" : "false";
 		else if (name == "cantpeek") value = m_stack->cantPeek ? "true" : "false";
 		else if (name == "cantabort") value = m_stack->cantAbort ? "true" : "false";
 		else if (name == "version") value = versionString(m_stack->createdVersion);
@@ -1860,6 +1873,10 @@ std::string ZacCardWindow::openStacks() {
 std::string ZacCardWindow::openWindows() {
 	QStringList names;
 	for (ZacCardWindow *w : s_windows) names << w->windowTitle();
+	for (const char *standard : { "Message", "Message Watcher", "Variable Watcher", "Tools",
+			"Patterns", "Scroll", "FatBits" }) {
+		if (!names.contains(standard)) names << standard;
+	}
 	for (QWidget *widget : QApplication::topLevelWidgets()) {
 		const QString title = widget->windowTitle();
 		if (!title.isEmpty() && !names.contains(title) && widget->isVisible()) names << title;
@@ -2119,6 +2136,80 @@ void ZacCardWindow::showGeneralPalette(const std::string &center, int x, int y) 
 	m_generalPalette = panel;
 }
 
+void ZacCardWindow::addColorClick(QPoint at) {
+	if (!m_addColorActive) return;
+	sendMessage(thisCard(), "AddColorClick", { std::to_string(at.x()), std::to_string(at.y()) }, false);
+	refresh();
+}
+
+void ZacCardWindow::showAddColorPalette() {
+	if (m_addColorPalette) {
+		m_addColorPalette->show();
+		m_addColorPalette->raise();
+		m_addColorActive = true;
+		return;
+	}
+	auto *panel = new QWidget(this, Qt::Tool | Qt::FramelessWindowHint
+		| Qt::WindowStaysOnTopHint);
+	panel->setWindowTitle("AddColor");
+	auto *layout = new QVBoxLayout(panel);
+	layout->setContentsMargins(5, 5, 5, 5);
+	layout->setSpacing(3);
+	auto *modes = new QHBoxLayout;
+	const auto sendMode = [this](int mode) {
+		m_addColorMode = mode;
+		sendMessage(thisCard(), "AddColorMode", { std::to_string(mode) }, false);
+	};
+	for (const auto &[label, mode] : std::vector<std::pair<const char *, int>>{
+			{ "Button", 1 }, { "Field", 2 }, { "Picture", 3 }, { "Rect", 4 } }) {
+		auto *button = new QPushButton(label, panel);
+		QObject::connect(button, &QPushButton::clicked, panel, [sendMode, mode] { sendMode(mode); });
+		modes->addWidget(button);
+	}
+	layout->addLayout(modes);
+	auto *grid = new QGridLayout;
+	grid->setSpacing(0);
+	std::vector<QColor> colors;
+	for (int r = 0; r < 6; r++) {
+		for (int g = 0; g < 6; g++) {
+			for (int b = 0; b < 6; b++) {
+				colors.emplace_back(r * 255 / 5, g * 255 / 5, b * 255 / 5);
+			}
+		}
+	}
+	for (int i = 0; i < 40; i++) {
+		const int gray = i * 255 / 39;
+		colors.emplace_back(gray, gray, gray);
+	}
+	for (int i = 0; i < int(colors.size()); i++) {
+		const QColor color = colors[size_t(i)];
+		auto *swatch = new QPushButton(panel);
+		swatch->setFixedSize(13, 13);
+		swatch->setFlat(true);
+		swatch->setStyleSheet(QString("background:%1; border:0;").arg(color.name()));
+		QObject::connect(swatch, &QPushButton::clicked, panel, [this, color] {
+			const int r = color.red() * 257, g = color.green() * 257, b = color.blue() * 257;
+			sendMessage(thisCard(), "AddColorColor",
+				{ std::to_string(r), std::to_string(g), std::to_string(b) }, false);
+			refresh();
+		});
+		grid->addWidget(swatch, i / 16, i % 16);
+	}
+	layout->addLayout(grid);
+	auto *close = new QPushButton("Close Palette", panel);
+	QObject::connect(close, &QPushButton::clicked, panel, [this, panel] {
+		sendMessage(thisCard(), "AddColorClose", { "0", "0" }, false);
+		panel->hide();
+		m_addColorActive = false;
+	});
+	layout->addWidget(close);
+	panel->adjustSize();
+	panel->move(geometry().right() - panel->width() - 20, geometry().bottom() - panel->height() - 20);
+	panel->show();
+	m_addColorPalette = panel;
+	m_addColorActive = true;
+}
+
 bool ZacCardWindow::showPowerPalette(const std::string &name) {
 	const QString which = QString::fromStdString(name).trimmed();
 	if (which.compare("Super Grouper", Qt::CaseInsensitive) == 0) {
@@ -2142,6 +2233,279 @@ bool ZacCardWindow::showPowerPalette(const std::string &name) {
 		return true;
 	}
 	return false;
+}
+
+std::string ZacCardWindow::addColor(const std::string &rawSelector,
+		const std::vector<std::string> &args) {
+	const std::string selector = lowerAscii(rawSelector);
+	const auto arg = [&](size_t i) { return i < args.size() ? args[i] : std::string(); };
+	const auto isBackground = [](const std::string &layer) {
+		const std::string l = lowerAscii(layer);
+		return l == "bg" || l == "bkgnd" || l == "background";
+	};
+	int layerId = 0;
+	const auto layer = [&](const std::string &name) -> std::vector<ColorObject> * {
+		if (isBackground(name)) {
+			layerId = background().id;
+			return &m_stack->colorBackgrounds[layerId];
+		}
+		layerId = card().id;
+		return &m_stack->colorCards[layerId];
+	};
+	const auto layerFor = [&](int id, bool bg) -> const Layer * {
+		if (bg) return m_stack->background(id);
+		const int i = m_stack->cardIndexById(id);
+		return i >= 0 ? &m_stack->cards[size_t(i)] : nullptr;
+	};
+	const auto partRect = [&](const ColorObject &object, bool bg, QRect &rect) {
+		const Layer *l = layerFor(layerId, bg);
+		if (!l) return false;
+		for (const Part &part : l->parts) {
+			if (part.id == object.id) {
+				rect = QRect(part.rect.left, part.rect.top, part.rect.width(), part.rect.height());
+				return true;
+			}
+		}
+		return false;
+	};
+	const auto objectRect = [&](const ColorObject &object, bool bg, QRect &rect) {
+		if (object.type == ColorObject::Type::Button || object.type == ColorObject::Type::Field) {
+			return partRect(object, bg, rect);
+		}
+		rect = QRect(object.rect.left, object.rect.top, object.rect.width(), object.rect.height());
+		return true;
+	};
+	const auto parseColor = [](const std::string &text, ColorRGB &color) {
+		std::vector<int> values;
+		if (!parseInts(text, values) || values.size() < 3) return false;
+		color.red = uint16_t(std::clamp(values[0], 0, 65535));
+		color.green = uint16_t(std::clamp(values[1], 0, 65535));
+		color.blue = uint16_t(std::clamp(values[2], 0, 65535));
+		return true;
+	};
+	const auto parseRect = [](const std::string &text, Rect &rect) {
+		std::vector<int> v;
+		if (!parseInts(text, v) || v.size() < 4) return false;
+		/* AddColor's rectangles are left,top,right,bottom. */
+		rect = Rect{ v[1], v[0], v[3], v[2] };
+		return true;
+	};
+	const auto colorText = [](const ColorRGB &color) {
+		return std::to_string(color.red) + "," + std::to_string(color.green) + ","
+			+ std::to_string(color.blue);
+	};
+	const auto typeText = [](ColorObject::Type type) -> std::string {
+		switch (type) {
+		case ColorObject::Type::Button: return "btn";
+		case ColorObject::Type::Field: return "fld";
+		case ColorObject::Type::Rectangle: return "rect";
+		default: return "pict";
+		}
+	};
+	const auto typeNumber = [](ColorObject::Type type) { return int(type); };
+	const auto indexOf = [](const std::vector<ColorObject> &objects, int index) {
+		if (index < 1 || index > int(objects.size())) return -1;
+		return index - 1;
+	};
+	const auto insertAt = [](std::vector<ColorObject> &objects, ColorObject object, int index) {
+		if (index < 0 || index >= int(objects.size())) {
+			objects.push_back(std::move(object));
+		} else {
+			objects.insert(objects.begin() + index, std::move(object));
+		}
+	};
+	const auto changed = [this] {
+		m_colorDirty = true;
+		touch();
+		refresh();
+	};
+
+	if (selector == "install") {
+		m_state.color = true;
+		refresh();
+		return {};
+	}
+	if (selector == "remove") {
+		m_state.color = false;
+		refresh();
+		return {};
+	}
+	if (selector == "enable") {
+		m_state.color = true;
+		refresh();
+		return {};
+	}
+	if (selector == "disable") {
+		m_state.color = false;
+		refresh();
+		return {};
+	}
+	if (selector == "depth") return "8";
+	if (selector == "colorcard" || selector == "colorcardlayered" || selector == "colorbackground") {
+		refresh();
+		return {};
+	}
+	if (selector == "compact" || selector == "sort") return {};
+	if (selector == "getbitscall") return {};
+	if (selector == "ispictureduplicate" || selector == "isduplicatepicture"
+			|| selector == "isduplicatepicturefile") {
+		return "false";
+	}
+	if (selector == "palette") {
+		showAddColorPalette();
+		return {};
+	}
+	if (selector == "mode") {
+		m_addColorMode = std::atoi(arg(0).c_str());
+		return {};
+	}
+	if (selector == "close") {
+		if (m_addColorPalette) m_addColorPalette->hide();
+		m_addColorActive = false;
+		return {};
+	}
+
+	if (selector == "getbuttonindex" || selector == "getfieldindex") {
+		const bool wantButton = selector == "getbuttonindex";
+		std::vector<ColorObject> &objects = *layer(arg(0));
+		for (size_t i = 0; i < objects.size(); i++) {
+			const ColorObject &object = objects[i];
+			if ((wantButton ? object.type == ColorObject::Type::Button : object.type == ColorObject::Type::Field)
+					&& object.id == std::atoi(arg(1).c_str())) {
+				return std::to_string(i + 1);
+			}
+		}
+		return "-1";
+	}
+
+	if (selector == "getobjectclicked") {
+		std::vector<ColorObject> &objects = *layer(arg(0));
+		const bool bg = isBackground(arg(0));
+		std::vector<int> point;
+		if (!parseInts(arg(1), point) || point.size() < 2) return "-1,0";
+		for (int i = int(objects.size()) - 1; i >= 0; i--) {
+			QRect rect;
+			if (!objectRect(objects[size_t(i)], bg, rect) || !rect.contains(point[0], point[1])) continue;
+			return std::to_string(i + 1) + "," + std::to_string(typeNumber(objects[size_t(i)].type));
+		}
+		return "-1,0";
+	}
+
+	if (selector == "getobjectbounds" || selector == "getobjectcolor" || selector == "getobjectbevel"
+			|| selector == "getobjecttype" || selector == "getpictname") {
+		std::vector<ColorObject> &objects = *layer(arg(0));
+		const int i = indexOf(objects, std::atoi(arg(1).c_str()));
+		if (i < 0) return {};
+		const ColorObject &object = objects[size_t(i)];
+		if (selector == "getobjectcolor") return colorText(object.color);
+		if (selector == "getobjectbevel") return std::to_string(object.bevel);
+		if (selector == "getobjecttype") return typeText(object.type);
+		if (selector == "getpictname") return object.picture;
+		QRect rect;
+		if (!objectRect(object, isBackground(arg(0)), rect)) return {};
+		return std::to_string(rect.left()) + "," + std::to_string(rect.top()) + ","
+			+ std::to_string(rect.right() + 1) + "," + std::to_string(rect.bottom() + 1);
+	}
+
+	if (selector == "addbutton" || selector == "addfield") {
+		std::vector<ColorObject> &objects = *layer(arg(0));
+		ColorObject object;
+		object.type = selector == "addbutton" ? ColorObject::Type::Button : ColorObject::Type::Field;
+		object.id = std::atoi(arg(1).c_str());
+		parseColor(arg(2), object.color);
+		object.bevel = std::atoi(arg(3).c_str());
+		beginUndo("Color Object");
+		int index = arg(4).empty() ? -1 : std::atoi(arg(4).c_str());
+		insertAt(objects, object, index < 0 ? -1 : std::max(index - 1, 0));
+		changed();
+		return {};
+	}
+	if (selector == "addrect") {
+		std::vector<ColorObject> &objects = *layer(arg(0));
+		ColorObject object;
+		object.type = ColorObject::Type::Rectangle;
+		parseRect(arg(1), object.rect);
+		parseColor(arg(2), object.color);
+		object.bevel = std::atoi(arg(3).c_str());
+		beginUndo("Color Rectangle");
+		int index = arg(4).empty() ? -1 : std::atoi(arg(4).c_str());
+		insertAt(objects, object, index < 0 ? -1 : std::max(index - 1, 0));
+		changed();
+		return {};
+	}
+	if (selector == "addpict" || selector == "addpictfile") {
+		std::vector<ColorObject> &objects = *layer(arg(0));
+		ColorObject object;
+		object.type = ColorObject::Type::Picture;
+		object.picture = arg(1);
+		parseRect(arg(2), object.rect);
+		object.transparent = lowerAscii(arg(3)) == "t";
+		beginUndo("Color Picture");
+		int index = arg(4).empty() ? -1 : std::atoi(arg(4).c_str());
+		insertAt(objects, object, index < 0 ? -1 : std::max(index - 1, 0));
+		changed();
+		return {};
+	}
+
+	if (selector == "colorrect" || selector == "colorbutton" || selector == "colorfield"
+			|| selector == "colorpict" || selector == "colorpictfile") {
+		/* These are temporary previews.  Persistent add* calls are what Color
+		 * Tools stores, and colorCard redraws from the database. */
+		return {};
+	}
+
+	if (selector == "removeobject" || selector == "removebutton" || selector == "removefield") {
+		std::vector<ColorObject> &objects = *layer(arg(0));
+		beginUndo("Remove Color Object");
+		if (selector == "removeobject") {
+			const int i = indexOf(objects, std::atoi(arg(1).c_str()));
+			if (i >= 0) objects.erase(objects.begin() + i);
+		} else {
+			const bool button = selector == "removebutton";
+			const int id = std::atoi(arg(1).c_str());
+			objects.erase(std::remove_if(objects.begin(), objects.end(),
+				[button, id](const ColorObject &object) {
+					return object.id == id
+						&& (button ? object.type == ColorObject::Type::Button
+							: object.type == ColorObject::Type::Field);
+				}), objects.end());
+		}
+		changed();
+		return {};
+	}
+
+	if (selector == "changeobjectcolor" || selector == "changeobjectbounds"
+			|| selector == "changeobjectbevel" || selector == "changeobjecttransparency") {
+		std::vector<ColorObject> &objects = *layer(arg(0));
+		const int i = indexOf(objects, std::atoi(arg(1).c_str()));
+		if (i < 0) return {};
+		ColorObject &object = objects[size_t(i)];
+		beginUndo("Change Color Object");
+		if (selector == "changeobjectcolor") parseColor(arg(2), object.color);
+		else if (selector == "changeobjectbounds") parseRect(arg(2), object.rect);
+		else if (selector == "changeobjectbevel") object.bevel = std::atoi(arg(2).c_str());
+		else object.transparent = lowerAscii(arg(2)) == "t";
+		changed();
+		return {};
+	}
+
+	if (selector == "moveforward" || selector == "movebackward" || selector == "movetofront"
+			|| selector == "movetoback") {
+		std::vector<ColorObject> &objects = *layer(arg(0));
+		const int i = indexOf(objects, std::atoi(arg(1).c_str()));
+		if (i < 0) return {};
+		beginUndo("Move Color Object");
+		ColorObject object = objects[size_t(i)];
+		objects.erase(objects.begin() + i);
+		if (selector == "movetofront") objects.push_back(object);
+		else if (selector == "movetoback") objects.insert(objects.begin(), object);
+		else if (selector == "moveforward") objects.insert(objects.begin() + std::min(i + 1, int(objects.size())), object);
+		else objects.insert(objects.begin() + std::max(i - 1, 0), object);
+		changed();
+		return {};
+	}
+
+	return {};
 }
 
 void ZacCardWindow::showSuperGrouper() {
@@ -2577,6 +2941,10 @@ void ZacCardWindow::showWindow(const std::string &name) {
 		m_windowManager->show();
 		m_windowManager->raise();
 		refreshWindowList();
+	} else if (m_addColorPalette && wanted.compare("AddColor", Qt::CaseInsensitive) == 0) {
+		m_addColorPalette->show();
+		m_addColorPalette->raise();
+		m_addColorActive = true;
 	}
 }
 
@@ -2591,6 +2959,9 @@ void ZacCardWindow::hideWindow(const std::string &name) {
 	} else if (m_windowManager && (wanted.compare("Window Mgr.", Qt::CaseInsensitive) == 0
 			|| wanted.compare("Window Manager", Qt::CaseInsensitive) == 0)) {
 		m_windowManager->hide();
+	} else if (m_addColorPalette && wanted.compare("AddColor", Qt::CaseInsensitive) == 0) {
+		m_addColorPalette->hide();
+		m_addColorActive = false;
 	}
 }
 
@@ -2618,6 +2989,11 @@ void ZacCardWindow::closeWindow(const std::string &name) {
 		m_windowManager->deleteLater();
 		m_windowManager = nullptr;
 		m_windowList = nullptr;
+	} else if (m_addColorPalette && wanted.compare("AddColor", Qt::CaseInsensitive) == 0) {
+		m_addColorPalette->hide();
+		m_addColorPalette->deleteLater();
+		m_addColorPalette = nullptr;
+		m_addColorActive = false;
 	}
 }
 

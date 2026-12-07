@@ -155,6 +155,13 @@ public:
 	}
 	/* `palette "Super Grouper"` and `palette "Window Mgr."`. */
 	virtual bool showPowerPalette(const std::string &name) { (void)name; return false; }
+	/* AddColor selector and its comma-separated arguments.  The return
+	 * value becomes HyperCard's `the result`. */
+	virtual std::string addColor(const std::string &selector,
+		const std::vector<std::string> &args) {
+		(void)selector; (void)args;
+		return {};
+	}
 	/* "loc of cd window": the card window's screen position. */
 	virtual std::string windowLocation() { return "0,0"; }
 	virtual bool windowVisible(const std::string &name) { (void)name; return false; }

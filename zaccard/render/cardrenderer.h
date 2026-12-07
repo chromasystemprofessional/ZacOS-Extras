@@ -33,6 +33,8 @@ struct RenderState {
 	Tool tool = Tool::Browse;
 	/* Painting and new parts go on the background instead of the card. */
 	bool editBackground = false;
+	/* AddColor's overlay is on; "AddColor remove" turns it off. */
+	bool color = true;
 	/* A button being clicked (autoHilite): drawn hilited while inside. */
 	int pressedPart = 0;
 	bool pressedOnBackground = false;

@@ -26,6 +26,12 @@ public:
 	const Resource *findNamed(uint32_t type, const std::string &name) const;
 	const std::vector<Resource> &all() const { return m_resources; }
 	int count(uint32_t type) const;
+	/* Add or replace a resource; an empty name removes the name. */
+	void set(uint32_t type, int id, const std::string &name, Bytes data);
+	void remove(uint32_t type, int id);
+	void removeAll(uint32_t type);
+	/* A complete resource fork, for saving. */
+	Bytes serialize(std::string &error) const;
 
 private:
 	std::vector<Resource> m_resources;

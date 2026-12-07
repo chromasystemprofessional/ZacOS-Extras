@@ -137,6 +137,24 @@ struct MaskedBitmap {
 	std::vector<uint8_t> image, mask;
 };
 
+/* One entry in AddColor's HCcd/HCbg database.  The resource is a sequence
+ * of these, back-to-front; the high bit of `type` is the hidden flag. */
+struct ColorRGB {
+	uint16_t red = 0, green = 0, blue = 0;
+};
+
+struct ColorObject {
+	enum class Type : uint8_t { Button = 1, Field = 2, Rectangle = 3, Picture = 4 };
+	Type type = Type::Rectangle;
+	bool hidden = false;
+	int id = 0;          /* button or field ID */
+	Rect rect;           /* rectangle, picture */
+	int bevel = 0;
+	ColorRGB color;
+	bool transparent = false;
+	std::string picture; /* PICT resource or file name */
+};
+
 struct Stack {
 	int formatVersion = 0;  /* 8: HyperCard 1.x, 10: 2.x */
 	bool isV2() const { return formatVersion >= 9; }
@@ -159,6 +177,11 @@ struct Stack {
 	std::map<int, std::string> fonts;    /* font ID → name */
 	std::map<int, TextStyle> styles;     /* style ID → decoration */
 	ResourceFork resources;
+	/* AddColor database, keyed by card and background ID. */
+	std::map<int, std::vector<ColorObject>> colorCards;
+	std::map<int, std::vector<ColorObject>> colorBackgrounds;
+	/* Replace the HCcd/HCbg resources from the maps above. */
+	void syncColorResources();
 	std::vector<std::string> warnings;   /* what was skipped or doubtful */
 
 	const Background *background(int id) const;

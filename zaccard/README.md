@@ -154,15 +154,22 @@ at a local copy (test `zaccard-render`).
     stacks use while opening — `choose`, `select`, and `start`/`stop using` —
     are accepted and do nothing rather than stopping the stack with an error.
 
+- AddColor color databases (`HCcd`/`HCbg`): colored buttons, fields and
+  rectangles are drawn under the black-and-white card and saved back to the
+  stack's resource fork. The core AddColor selectors for adding, changing,
+  removing and layering color objects are implemented, and `AddColorpalette`
+  opens a native 256-color palette with Button/Field/Picture/Rectangle modes.
+
 ## Known gaps
 
 - Painting has one-pixel lines and no patterns or custom brushes.
 - New Link can choose a file and create its button, but the `open` command
   is not implemented: buttons linked to applications or documents report
   that, while buttons linked to stacks use `go` and work.
-- Color Tools opens and its Main Menu, Install, About and Demo cards
-  navigate, but `AddColor` is accepted without doing anything: the screen
-  and stacks are 1-bit, so the color editor cannot apply colors.
+- AddColor color databases (`HCcd`/`HCbg`) are read and written, and color
+  overlays for buttons, fields and rectangles are drawn under the
+  black-and-white card and saved with the stack. Color Tools itself still
+  needs the palette/message-hierarchy integration and PICT color pictures.
 - Object references can name another card or background in the same open
   stack, but not an object in a different stack (Home's `of stack "Home"`
   works while Home is the current stack). HyperCard's `destination()` and
@@ -175,8 +182,9 @@ at a local copy (test `zaccard-render`).
   `write`; `select` is accepted as a no-op, as are `start`/`stop using`.
   `choose` switches ZacCard's tool. `doMenu` drives a stack's own menu and
   the common built-in card commands.
-- Sounds (`snd `), PICT resources and color are not drawn; the target is
-  HyperCard 2.x's black-and-white stacks.
+- Sounds (`snd `) and PICT resources are not drawn; AddColor rectangles,
+  buttons and fields are drawn, but color PICT objects and PICT scaling are
+  still missing.
 - Saved pictures are written uncompressed, so an edited stack can be larger
   than HyperCard's own. Round-trip through ZacCard is tested; opening a
   saved stack in HyperCard 2.4.1 itself has not been checked here.
@@ -193,8 +201,8 @@ at a local copy (test `zaccard-render`).
     `go stack "name"` do open other stacks.
   - Built-in commands can't be intercepted by handlers.
   - Unsupported commands say so in an error.
-- Not supported: AddColor, sounds (`snd `), `PICT` resources, Private Access
-  stacks, and the script editor or debugger.
+- Not supported: sounds (`snd `), `PICT` resources, Private Access stacks,
+  and the script editor or debugger.
 
 ## Build and test
 

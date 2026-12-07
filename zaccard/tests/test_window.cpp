@@ -419,6 +419,17 @@ int main(int argc, char **argv) {
 		QApplication::processEvents();
 	}
 
+	/* AddColor's database: a red rectangle, read back and rendered under
+	 * the black-and-white card. */
+	CHECK(w->runMessageBox("addColor addRect,\"cd\",\"300,200,340,230\",\"65535,0,0\",0,-1").ok);
+	CHECK(w->runMessageBox("addColor colorCard").ok);
+	CHECK(w->runMessageBox("addColor getObjectColor,cd,1").ok);
+	CHECK(w->runMessageBox("the result").value == "65535,0,0");
+	{
+		const QImage colored = w->renderer().render(w->currentCard(), w->renderState());
+		CHECK((colored.pixel(310, 210) & 0xFFFFFF) == 0xFF0000);
+	}
+
 	/* Sort cards by their names (handbook page 434). */
 	CHECK(w->runMessageBox("set name of card 2 to \"Zulu\"").ok);
 	CHECK(w->runMessageBox("sort cards descending").ok);
@@ -429,6 +440,7 @@ int main(int argc, char **argv) {
 	CHECK(w->modified());
 	const QString navigationSaved = dir.path() + "/Navigation-saved";
 	CHECK(w->saveTo(navigationSaved));
+	CHECK(QFile::exists(navigationSaved + ".rsrc"));
 	MacFile savedInfo;
 	std::string savedError;
 	auto reopened = openStackFile(QFile::encodeName(navigationSaved).toStdString(), savedInfo, savedError);
@@ -437,6 +449,10 @@ int main(int argc, char **argv) {
 		const Part &field = reopened->backgrounds[0].parts[0];
 		const PartContent *content = partText(*reopened, reopened->cards[0], field, true);
 		CHECK(content && content->text == "Hi");
+		CHECK(!reopened->colorCards.empty());
+		CardRenderer renderer(*reopened);
+		const QImage colored = renderer.render(0, RenderState());
+		CHECK((colored.pixel(310, 210) & 0xFFFFFF) == 0xFF0000);
 	}
 	w->close();
 	QApplication::processEvents();

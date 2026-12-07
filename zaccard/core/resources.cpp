@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <map>
 
 namespace zaccard {
 
@@ -91,6 +92,143 @@ const Resource *ResourceFork::findNamed(uint32_t type, const std::string &name) 
 int ResourceFork::count(uint32_t type) const {
 	return int(std::count_if(m_resources.begin(), m_resources.end(),
 		[type](const Resource &r) { return r.type == type; }));
+}
+
+void ResourceFork::set(uint32_t type, int id, const std::string &name, Bytes data) {
+	for (Resource &resource : m_resources) {
+		if (resource.type == type && resource.id == id) {
+			resource.name = name;
+			resource.data = std::move(data);
+			return;
+		}
+	}
+	m_resources.push_back(Resource{ type, int16_t(id), name, std::move(data) });
+}
+
+void ResourceFork::remove(uint32_t type, int id) {
+	m_resources.erase(std::remove_if(m_resources.begin(), m_resources.end(),
+		[type, id](const Resource &resource) { return resource.type == type && resource.id == id; }),
+		m_resources.end());
+}
+
+void ResourceFork::removeAll(uint32_t type) {
+	m_resources.erase(std::remove_if(m_resources.begin(), m_resources.end(),
+		[type](const Resource &resource) { return resource.type == type; }), m_resources.end());
+}
+
+namespace {
+
+void put16(Bytes &out, uint32_t value) {
+	out.push_back(uint8_t(value >> 8));
+	out.push_back(uint8_t(value));
+}
+
+void put32(Bytes &out, uint32_t value) {
+	out.push_back(uint8_t(value >> 24));
+	out.push_back(uint8_t(value >> 16));
+	out.push_back(uint8_t(value >> 8));
+	out.push_back(uint8_t(value));
+}
+
+void put24(Bytes &out, uint32_t value) {
+	out.push_back(uint8_t(value >> 16));
+	out.push_back(uint8_t(value >> 8));
+	out.push_back(uint8_t(value));
+}
+
+} // namespace
+
+Bytes ResourceFork::serialize(std::string &error) const {
+	error.clear();
+	std::map<uint32_t, std::vector<const Resource *>> byType;
+	for (const Resource &resource : m_resources) byType[resource.type].push_back(&resource);
+	if (byType.size() > 0xFFFF) {
+		error = "Too many resource types.";
+		return {};
+	}
+
+	Bytes data;
+	std::map<const Resource *, uint32_t> dataOffsets;
+	for (const auto &[type, list] : byType) {
+		for (const Resource *resource : list) {
+			if (data.size() > 0xFFFFFF) {
+				error = "The resource data is too large for one fork.";
+				return {};
+			}
+			dataOffsets[resource] = uint32_t(data.size());
+			put32(data, uint32_t(resource->data.size()));
+			data.insert(data.end(), resource->data.begin(), resource->data.end());
+			while (data.size() % 4) data.push_back(0);
+		}
+	}
+
+	Bytes names;
+	std::map<const Resource *, uint16_t> nameOffsets;
+	for (const auto &[type, list] : byType) {
+		for (const Resource *resource : list) {
+			if (resource->name.empty()) continue;
+			if (names.size() > 0xFFFF) {
+				error = "The resource names are too large.";
+				return {};
+			}
+			nameOffsets[resource] = uint16_t(names.size());
+			names.push_back(uint8_t(std::min<size_t>(resource->name.size(), 255)));
+			names.insert(names.end(), resource->name.begin(),
+				resource->name.begin() + std::min<size_t>(resource->name.size(), 255));
+		}
+	}
+
+	Bytes refs;
+	std::map<uint32_t, uint16_t> refOffsets;
+	const size_t refBase = 2 + byType.size() * 8;
+	for (const auto &[type, list] : byType) {
+		if (refBase + refs.size() > 0xFFFF) {
+			error = "The resource references are too large.";
+			return {};
+		}
+		refOffsets[type] = uint16_t(refBase + refs.size());
+		for (const Resource *resource : list) {
+			put16(refs, uint32_t(uint16_t(resource->id)));
+			const auto name = nameOffsets.find(resource);
+			put16(refs, name == nameOffsets.end() ? 0xFFFF : name->second);
+			refs.push_back(0); /* attributes */
+			put24(refs, dataOffsets[resource]);
+			put32(refs, 0); /* handle */
+		}
+	}
+
+	Bytes typeList;
+	put16(typeList, uint32_t(byType.size() - 1));
+	for (const auto &[type, list] : byType) {
+		put32(typeList, type);
+		put16(typeList, uint32_t(list.size() - 1));
+		put16(typeList, refOffsets[type]);
+	}
+
+	const uint32_t typeListOffset = 28;
+	const uint32_t refsOffset = typeListOffset + uint32_t(typeList.size());
+	const uint32_t namesOffset = refsOffset + uint32_t(refs.size());
+	Bytes map;
+	map.resize(16, 0);      /* reserved for the Resource Manager */
+	put32(map, 0);          /* next resource map */
+	put16(map, 0);          /* file reference */
+	put16(map, 0);          /* attributes */
+	put16(map, typeListOffset);
+	put16(map, namesOffset);
+	map.insert(map.end(), typeList.begin(), typeList.end());
+	map.insert(map.end(), refs.begin(), refs.end());
+	map.insert(map.end(), names.begin(), names.end());
+	while (map.size() % 4) map.push_back(0);
+
+	Bytes out;
+	put32(out, 0x100);
+	put32(out, uint32_t(0x100 + data.size()));
+	put32(out, uint32_t(data.size()));
+	put32(out, uint32_t(map.size()));
+	out.resize(0x100, 0);
+	out.insert(out.end(), data.begin(), data.end());
+	out.insert(out.end(), map.begin(), map.end());
+	return out;
 }
 
 bool decodeIcon(const Bytes &data, Bitmap &image, Bitmap &mask) {

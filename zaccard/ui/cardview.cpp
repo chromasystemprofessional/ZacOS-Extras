@@ -670,6 +670,10 @@ void CardView::mousePressEvent(QMouseEvent *e) {
 	if (tool != Tool::Browse) {
 		return;
 	}
+	if (m_window->addColorActive()) {
+		m_window->addColorClick(pos);
+		return;
+	}
 	if (m_window->groupSelecting()) {
 		bool groupBackground = false;
 		if (const Part *groupPart = partAt(pos, groupBackground)) {

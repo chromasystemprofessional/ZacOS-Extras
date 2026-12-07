@@ -957,6 +957,129 @@ bool decodeBitmapBlock(const Reader &block, bool v2, MaskedBitmap &out, std::str
 	return complete;
 }
 
+namespace {
+
+/* The AddColor database: one #RRRRGGGGBBBB entry after another. */
+void readColorObjects(const Bytes &data, std::vector<ColorObject> &out, std::string &warning) {
+	const Reader r(data);
+	size_t at = 0;
+	while (r.has(at, 1)) {
+		const uint8_t raw = r.u8(at++);
+		ColorObject object;
+		object.type = ColorObject::Type(raw & 0x7F);
+		object.hidden = (raw & 0x80) != 0;
+		switch (object.type) {
+		case ColorObject::Type::Button:
+		case ColorObject::Type::Field:
+			if (!r.has(at, 10)) { warning = "A color button or field entry is truncated."; return; }
+			object.id = r.s16(at);
+			object.bevel = r.s16(at + 2);
+			object.color.red = r.u16(at + 4);
+			object.color.green = r.u16(at + 6);
+			object.color.blue = r.u16(at + 8);
+			at += 10;
+			break;
+		case ColorObject::Type::Rectangle:
+			if (!r.has(at, 16)) { warning = "A color rectangle entry is truncated."; return; }
+			object.rect = Rect{ r.s16(at), r.s16(at + 2), r.s16(at + 4), r.s16(at + 6) };
+			object.bevel = r.s16(at + 8);
+			object.color.red = r.u16(at + 10);
+			object.color.green = r.u16(at + 12);
+			object.color.blue = r.u16(at + 14);
+			at += 16;
+			break;
+		case ColorObject::Type::Picture: {
+			if (!r.has(at, 11)) { warning = "A color picture entry is truncated."; return; }
+			object.rect = Rect{ r.s16(at), r.s16(at + 2), r.s16(at + 4), r.s16(at + 6) };
+			object.transparent = r.u8(at + 8) != 0;
+			const size_t length = r.u8(at + 9);
+			if (!r.has(at + 10, length)) { warning = "A color picture name is truncated."; return; }
+			const Bytes name = r.bytes(at + 10, length);
+			object.picture.assign(name.begin(), name.end());
+			at += 10 + length;
+			break;
+		}
+		default:
+			warning = "An unknown AddColor object was skipped.";
+			return;
+		}
+		out.push_back(std::move(object));
+	}
+}
+
+void loadColorResources(Stack &stack) {
+	for (const Resource &resource : stack.resources.all()) {
+		if (resource.type != fourCC("HCcd") && resource.type != fourCC("HCbg")) continue;
+		std::vector<ColorObject> objects;
+		std::string warning;
+		readColorObjects(resource.data, objects, warning);
+		if (!warning.empty()) {
+			stack.warnings.push_back("Color resource " + std::to_string(resource.id) + ": " + warning);
+		}
+		if (resource.type == fourCC("HCcd")) {
+			stack.colorCards[resource.id] = std::move(objects);
+		} else {
+			stack.colorBackgrounds[resource.id] = std::move(objects);
+		}
+	}
+}
+
+void put16(Bytes &out, uint32_t value) {
+	out.push_back(uint8_t(value >> 8));
+	out.push_back(uint8_t(value));
+}
+
+Bytes writeColorObjects(const std::vector<ColorObject> &objects) {
+	Bytes out;
+	for (const ColorObject &object : objects) {
+		out.push_back(uint8_t(uint8_t(object.type) | (object.hidden ? 0x80 : 0)));
+		switch (object.type) {
+		case ColorObject::Type::Button:
+		case ColorObject::Type::Field:
+			put16(out, uint32_t(uint16_t(object.id)));
+			put16(out, uint32_t(uint16_t(object.bevel)));
+			put16(out, object.color.red);
+			put16(out, object.color.green);
+			put16(out, object.color.blue);
+			break;
+		case ColorObject::Type::Rectangle:
+			put16(out, uint32_t(uint16_t(object.rect.top)));
+			put16(out, uint32_t(uint16_t(object.rect.left)));
+			put16(out, uint32_t(uint16_t(object.rect.bottom)));
+			put16(out, uint32_t(uint16_t(object.rect.right)));
+			put16(out, uint32_t(uint16_t(object.bevel)));
+			put16(out, object.color.red);
+			put16(out, object.color.green);
+			put16(out, object.color.blue);
+			break;
+		case ColorObject::Type::Picture:
+			put16(out, uint32_t(uint16_t(object.rect.top)));
+			put16(out, uint32_t(uint16_t(object.rect.left)));
+			put16(out, uint32_t(uint16_t(object.rect.bottom)));
+			put16(out, uint32_t(uint16_t(object.rect.right)));
+			out.push_back(object.transparent ? 1 : 0);
+			out.push_back(uint8_t(std::min<size_t>(object.picture.size(), 255)));
+			out.insert(out.end(), object.picture.begin(),
+				object.picture.begin() + std::min<size_t>(object.picture.size(), 255));
+			break;
+		}
+	}
+	return out;
+}
+
+} // namespace
+
+void Stack::syncColorResources() {
+	resources.removeAll(fourCC("HCcd"));
+	resources.removeAll(fourCC("HCbg"));
+	for (const auto &[id, objects] : colorCards) {
+		if (!objects.empty()) resources.set(fourCC("HCcd"), id, "", writeColorObjects(objects));
+	}
+	for (const auto &[id, objects] : colorBackgrounds) {
+		if (!objects.empty()) resources.set(fourCC("HCbg"), id, "", writeColorObjects(objects));
+	}
+}
+
 std::unique_ptr<Stack> openStackFile(const std::string &path, MacFile &info, std::string &error) {
 	if (!loadMacFile(path, info, error)) {
 		return nullptr;
@@ -978,6 +1101,7 @@ std::unique_ptr<Stack> openStackFile(const std::string &path, MacFile &info, std
 		if (!stack->resources.parse(info.resourceFork, rsrcError)) {
 			stack->warnings.push_back("Resource fork: " + rsrcError);
 		}
+		loadColorResources(*stack);
 	}
 	return stack;
 }

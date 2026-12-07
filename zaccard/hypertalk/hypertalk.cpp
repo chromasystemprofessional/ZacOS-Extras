@@ -606,7 +606,7 @@ const std::set<std::string> kBuiltinCommands = {
 	"visual", "wait", "show", "hide", "set", "send", "push", "pop", "lock", "unlock", "do",
 	"global", "exit", "pass", "return", "next", "save", "mark", "unmark",
 	"help", "reset", "close", "sort", "find", "choose", "create", "delete", "domenu",
-	"enable", "disable",
+	"enable", "disable", "addcolor", "addcolorpalette", "addcolormode", "addcolorclose",
 };
 
 const std::set<std::string> kOneArgFunctions = {
@@ -1702,6 +1702,7 @@ struct Engine::Impl {
 			return values;
 		};
 		if (name == "fontexists") return boolean(host.fontExists(arg(0), arg(1)));
+		if (name == "resources") return {}; /* names come from the XCMD list */
 		if (name == "length") return std::to_string(arg(0).size());
 		if (name == "abs") return formatNumber(std::fabs(num(0)));
 		if (name == "sqrt") return formatNumber(std::sqrt(num(0)));
@@ -2282,6 +2283,17 @@ struct Engine::Impl {
 			}
 			return Flow::Normal;
 		}
+		/* Color Tools' non-AddColor helpers.  There is no separate 32-bit
+		 * QuickDraw or clicker here, but 8-bit color is available. */
+		if (name == "enviro") {
+			c.pos = c.t.size();
+			e.m_result = "8";
+			return Flow::Normal;
+		}
+		if (name == "editor" || name == "clicker" || name == "display") {
+			c.pos = c.t.size();
+			return Flow::Normal;
+		}
 		/* Power Tools' GeneralPalette XCMD: the navigation palette. */
 		if (name == "generalpalette") {
 			const std::vector<std::string> args = argumentList(c, f);
@@ -2295,11 +2307,18 @@ struct Engine::Impl {
 			e.m_globals["generalpaletteloc"] = std::to_string(x) + "," + std::to_string(y);
 			return Flow::Normal;
 		}
-		/* AddColor is Apple's color XCMD.  ZacCard's renderer is 1-bit, so
-		 * there is nothing to apply; accepting the command lets Color
-		 * Tools' informational cards open and navigate. */
+		/* AddColor: the selector is the first argument, then comma-separated
+		 * parameters.  "AddColorpalette" and "AddColormode" are the same
+		 * XCMD with a joined selector. */
 		if (name.rfind("addcolor", 0) == 0) {
-			c.pos = c.t.size();
+			const bool plain = name == "addcolor";
+			std::string selector = plain
+				? (c.atEnd() ? std::string() : expression(c, f))
+				: name.substr(8);
+			std::vector<std::string> args;
+			if (c.accept(",")) args = handlerArguments(c, f);
+			endOfCommand(c, name);
+			e.m_result = host.addColor(selector, args);
 			return Flow::Normal;
 		}
 		/* Anything else is a message, sent up the path from me. */

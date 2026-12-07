@@ -74,6 +74,9 @@ public:
 	bool groupSelecting() const { return m_groupSelecting; }
 	void toggleGroupPart(const zaccard::hypertalk::ObjectRef &part);
 	std::vector<QRect> groupOutlines();
+	/* AddColor: the worker in Color Tools catches card clicks. */
+	bool addColorActive() const { return m_addColorActive; }
+	void addColorClick(QPoint at);
 	void finishGroupSelection();
 	void showInfo(bool background, int partId);
 	void showCardInfo();
@@ -142,6 +145,8 @@ public:
 		int x, int y) override;
 	void showGeneralPalette(const std::string &center, int x, int y) override;
 	bool showPowerPalette(const std::string &name) override;
+	std::string addColor(const std::string &selector,
+		const std::vector<std::string> &args) override;
 	std::string windowLocation() override;
 	bool windowVisible(const std::string &name) override;
 	void showWindow(const std::string &name) override;
@@ -190,6 +195,7 @@ private:
 
 	QString m_path;
 	bool m_modified = false;
+	bool m_colorDirty = false;
 	std::unique_ptr<zaccard::Stack> m_stack;
 	zaccard::MacFile m_info;
 	zaccard::CardRenderer m_renderer;
@@ -210,6 +216,9 @@ private:
 	QWidget *m_generalPalette = nullptr;
 	QWidget *m_superGrouper = nullptr;
 	QWidget *m_windowManager = nullptr;
+	QWidget *m_addColorPalette = nullptr;
+	bool m_addColorActive = false;
+	int m_addColorMode = 1;
 	QLabel *m_groupStatus = nullptr;
 	QListWidget *m_windowList = nullptr;
 	std::vector<zaccard::hypertalk::ObjectRef> m_group;
@@ -217,6 +226,7 @@ private:
 
 	void showSuperGrouper();
 	void showWindowManager();
+	void showAddColorPalette();
 	void updateGroupPalette();
 	void refreshWindowList();
 	ZacCardWindow *selectedWindow();

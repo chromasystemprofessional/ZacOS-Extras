@@ -78,6 +78,84 @@ void grayOut(QPainter &p, const QRect &r) {
 	p.fillRect(r, gray(kWhite));
 }
 
+QRgb colorFrom(const ColorRGB &rgb) {
+	return qRgb(int((uint32_t(rgb.red) * 255 + 32767) / 65535),
+		int((uint32_t(rgb.green) * 255 + 32767) / 65535),
+		int((uint32_t(rgb.blue) * 255 + 32767) / 65535));
+}
+
+void drawBevel(QPainter &p, const QRect &r, const QColor &color, int bevel, bool inward) {
+	if (bevel <= 0 || r.width() < 2 || r.height() < 2) return;
+	const int n = std::min({ bevel, r.width() / 2, r.height() / 2, 6 });
+	const QColor light = inward ? color.darker(155) : color.lighter(145);
+	const QColor dark = inward ? color.lighter(145) : color.darker(155);
+	for (int i = 0; i < n; i++) {
+		p.fillRect(QRect(r.left() + i, r.top() + i, r.width() - 2 * i, 1), light);
+		p.fillRect(QRect(r.left() + i, r.top() + i, 1, r.height() - 2 * i), light);
+		p.fillRect(QRect(r.left() + i, r.bottom() - i, r.width() - 2 * i, 1), dark);
+		p.fillRect(QRect(r.right() - i, r.top() + i, 1, r.height() - 2 * i), dark);
+	}
+}
+
+/* AddColor drew background colors, then card colors, into a separate buffer;
+ * the black-and-white card was ORed over it, so white becomes color and black
+ * stays black. */
+void drawColorObjects(QPainter &p, const Stack &stack, const Layer &layer, bool background,
+		const std::vector<ColorObject> &objects) {
+	(void)stack;
+	for (const ColorObject &object : objects) {
+		if (object.hidden) continue;
+		QRect rect;
+		bool field = false;
+		if (object.type == ColorObject::Type::Button || object.type == ColorObject::Type::Field) {
+			const Part *part = nullptr;
+			for (const Part &candidate : layer.parts) {
+				if (candidate.id == object.id) { part = &candidate; break; }
+			}
+			if (!part) continue;
+			rect = toQRect(part->rect);
+			field = object.type == ColorObject::Type::Field;
+		} else if (object.type == ColorObject::Type::Rectangle) {
+			rect = toQRect(object.rect);
+		} else {
+			/* PICT resources are decoded separately; a missing decoder must
+			 * not paint a misleading solid block. */
+			continue;
+		}
+		if (rect.isEmpty()) continue;
+		const QColor color = QColor::fromRgb(colorFrom(object.color));
+		p.fillRect(rect, color);
+		drawBevel(p, rect, color, object.bevel, field);
+		(void)background;
+	}
+}
+
+QImage colorOverlay(const Stack &stack, const Card &card, const Background *bg) {
+	QImage color(stack.width, stack.height, QImage::Format_RGB32);
+	color.fill(kWhite);
+	QPainter p(&color);
+	if (bg) {
+		auto it = stack.colorBackgrounds.find(bg->id);
+		if (it != stack.colorBackgrounds.end()) drawColorObjects(p, stack, *bg, true, it->second);
+	}
+	auto it = stack.colorCards.find(card.id);
+	if (it != stack.colorCards.end()) drawColorObjects(p, stack, card, false, it->second);
+	p.end();
+	return color;
+}
+
+QImage mergeColor(const QImage &bw, const QImage &color) {
+	QImage out = color;
+	for (int y = 0; y < out.height(); y++) {
+		const QRgb *line = reinterpret_cast<const QRgb *>(bw.constScanLine(y));
+		QRgb *target = reinterpret_cast<QRgb *>(out.scanLine(y));
+		for (int x = 0; x < out.width(); x++) {
+			if ((line[x] & 0xFFFFFF) == 0) target[x] = 0;
+		}
+	}
+	return out;
+}
+
 } // namespace
 
 QString toQString(const std::string &macRoman) {
@@ -192,6 +270,15 @@ QImage CardRenderer::render(int cardIndex, const RenderState &state) {
 		drawPicture(p, card.bitmapId);
 	}
 	drawLayer(p, card, card, false, state);
+
+	const bool hasColors = (bg && m_stack.colorBackgrounds.count(bg->id)
+			&& !m_stack.colorBackgrounds.at(bg->id).empty())
+		|| (m_stack.colorCards.count(card.id) && !m_stack.colorCards.at(card.id).empty());
+	if (hasColors && state.color) {
+		p.end();
+		image = mergeColor(image, colorOverlay(m_stack, card, bg));
+		p.begin(&image);
+	}
 
 	/* The Button and Field tools outline what they can select. */
 	if (state.tool == Tool::Button || state.tool == Tool::Field) {
