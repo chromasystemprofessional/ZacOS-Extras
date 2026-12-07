@@ -119,6 +119,13 @@ void CardView::paintEvent(QPaintEvent *) {
 		p.setPen(QPen(Qt::black, 1, Qt::DotLine));
 		for (size_t i = 1; i < m_polygon.size(); i++) p.drawLine(m_polygon[i - 1], m_polygon[i]);
 	}
+	for (const QRect &r : m_window->groupOutlines()) {
+		p.setBrush(Qt::NoBrush);
+		p.setPen(QPen(Qt::white, 1, Qt::DotLine));
+		p.drawRect(r.adjusted(-1, -1, 1, 1));
+		p.setPen(QPen(Qt::black, 1, Qt::DashLine));
+		p.drawRect(r);
+	}
 	if (m_hasSelection || m_selecting) {
 		p.setBrush(Qt::NoBrush);
 		const auto outline = [&] {
@@ -661,6 +668,14 @@ void CardView::mousePressEvent(QMouseEvent *e) {
 		return;
 	}
 	if (tool != Tool::Browse) {
+		return;
+	}
+	if (m_window->groupSelecting()) {
+		bool groupBackground = false;
+		if (const Part *groupPart = partAt(pos, groupBackground)) {
+			m_window->toggleGroupPart(m_window->partRef(*groupPart, groupBackground));
+			refresh();
+		}
 		return;
 	}
 	m_track = Track::None;

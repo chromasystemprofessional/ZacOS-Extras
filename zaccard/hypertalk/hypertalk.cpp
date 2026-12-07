@@ -2272,6 +2272,16 @@ struct Engine::Impl {
 			e.m_globals["stacktemplatepalloc"] = std::to_string(x) + "," + std::to_string(y);
 			return Flow::Normal;
 		}
+		/* Native Super Grouper and Window Manager replace Power Tools'
+		 * NewPalette windows. */
+		if (name == "palette") {
+			const std::string which = expression(c, f);
+			endOfCommand(c, name);
+			if (!host.showPowerPalette(which)) {
+				fail("ZacCard can't do the \"palette\" command yet.");
+			}
+			return Flow::Normal;
+		}
 		/* Power Tools' GeneralPalette XCMD: the navigation palette. */
 		if (name == "generalpalette") {
 			const std::vector<std::string> args = argumentList(c, f);

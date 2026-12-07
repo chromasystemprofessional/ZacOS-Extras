@@ -25,6 +25,7 @@
 #include <QLabel>
 #include <QLayout>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMenuBar>
 #include <QPainter>
 #include <QPrintDialog>
@@ -940,6 +941,11 @@ void ZacCardWindow::goToCard(int index, bool remember) {
 	m_state.pressedPart = 0;
 	m_state.selectedPart = 0;
 	m_state.fieldScroll.clear();
+	if (!m_group.empty() || m_groupSelecting) {
+		m_group.clear();
+		m_groupSelecting = false;
+		updateGroupPalette();
+	}
 	refresh();
 	if (messages) {
 		if (fromBg != toBg) sendMessage(thisCard(), "openBackground", {}, true);
@@ -2113,6 +2119,448 @@ void ZacCardWindow::showGeneralPalette(const std::string &center, int x, int y) 
 	m_generalPalette = panel;
 }
 
+bool ZacCardWindow::showPowerPalette(const std::string &name) {
+	const QString which = QString::fromStdString(name).trimmed();
+	if (which.compare("Super Grouper", Qt::CaseInsensitive) == 0) {
+		if (m_superGrouper) {
+			m_superGrouper->show();
+			m_superGrouper->raise();
+		} else {
+			showSuperGrouper();
+		}
+		return true;
+	}
+	if (which.compare("Window Mgr.", Qt::CaseInsensitive) == 0
+			|| which.compare("Window Manager", Qt::CaseInsensitive) == 0) {
+		if (m_windowManager) {
+			m_windowManager->show();
+			m_windowManager->raise();
+			refreshWindowList();
+		} else {
+			showWindowManager();
+		}
+		return true;
+	}
+	return false;
+}
+
+void ZacCardWindow::showSuperGrouper() {
+	auto *panel = new QWidget(this, Qt::Tool | Qt::FramelessWindowHint
+		| Qt::WindowStaysOnTopHint);
+	panel->setWindowTitle("Super Grouper");
+	auto *layout = new QVBoxLayout(panel);
+	layout->setContentsMargins(6, 6, 6, 6);
+	layout->setSpacing(4);
+	auto *title = new QLabel("Super Grouper", panel);
+	QFont titleFont = title->font();
+	titleFont.setBold(true);
+	title->setFont(titleFont);
+	layout->addWidget(title);
+	auto *status = new QLabel("No objects grouped.", panel);
+	status->setWordWrap(true);
+	m_groupStatus = status;
+	layout->addWidget(status);
+	auto *group = new QPushButton("Group Objects", panel);
+	group->setObjectName("groupButton");
+	QObject::connect(group, &QPushButton::clicked, panel, [this] {
+		if (m_groupSelecting) {
+			finishGroupSelection();
+		} else {
+			m_group.clear();
+			m_groupSelecting = true;
+			updateGroupPalette();
+			refresh();
+		}
+	});
+	layout->addWidget(group);
+	auto *clear = new QPushButton("Clear Group", panel);
+	QObject::connect(clear, &QPushButton::clicked, panel, [this] {
+		m_group.clear();
+		m_groupSelecting = false;
+		updateGroupPalette();
+		refresh();
+	});
+	layout->addWidget(clear);
+	const auto addAction = [&](const char *text, const char *name,
+			void (ZacCardWindow::*action)()) {
+		auto *button = new QPushButton(toQString(text), panel);
+		button->setObjectName(name);
+		QObject::connect(button, &QPushButton::clicked, panel, [this, action] { (this->*action)(); });
+		layout->addWidget(button);
+		return button;
+	};
+	addAction("Move…", "moveGroup", &ZacCardWindow::groupMove);
+	addAction("Align…", "alignGroup", &ZacCardWindow::groupAlign);
+	addAction("Space…", "spaceGroup", &ZacCardWindow::groupSpace);
+	addAction("Duplicate", "duplicateGroup", &ZacCardWindow::groupDuplicate);
+	addAction("Delete", "deleteGroup", &ZacCardWindow::groupDelete);
+	auto *close = new QPushButton("Close", panel);
+	QObject::connect(close, &QPushButton::clicked, panel, [this, panel] {
+		m_groupSelecting = false;
+		m_group.clear();
+		panel->hide();
+		panel->deleteLater();
+		m_superGrouper = nullptr;
+		m_groupStatus = nullptr;
+		refresh();
+	});
+	layout->addWidget(close);
+	panel->adjustSize();
+	panel->move(geometry().right() - panel->width() - 20, geometry().top() + 60);
+	panel->show();
+	m_superGrouper = panel;
+	updateGroupPalette();
+}
+
+void ZacCardWindow::finishGroupSelection() {
+	m_groupSelecting = false;
+	updateGroupPalette();
+	refresh();
+}
+
+void ZacCardWindow::toggleGroupPart(const ObjectRef &part) {
+	if (!m_groupSelecting) return;
+	for (auto it = m_group.begin(); it != m_group.end(); ++it) {
+		if (*it == part) {
+			m_group.erase(it);
+			updateGroupPalette();
+			return;
+		}
+	}
+	m_group.push_back(part);
+	updateGroupPalette();
+}
+
+std::vector<QRect> ZacCardWindow::groupOutlines() {
+	std::vector<QRect> out;
+	for (const ObjectRef &ref : m_group) {
+		const Part *part = findPart(ref);
+		if (part) out.push_back(QRect(part->rect.left, part->rect.top,
+			part->rect.width(), part->rect.height()));
+	}
+	return out;
+}
+
+void ZacCardWindow::updateGroupPalette() {
+	if (!m_superGrouper) return;
+	if (m_groupStatus) {
+		if (m_groupSelecting) {
+			m_groupStatus->setText(QString("Selecting: click buttons and fields on the card. %1 chosen.")
+				.arg(m_group.size()));
+		} else if (m_group.empty()) {
+			m_groupStatus->setText("No objects grouped.");
+		} else {
+			m_groupStatus->setText(QString("%1 object(s) grouped.").arg(m_group.size()));
+		}
+	}
+	if (auto *group = m_superGrouper->findChild<QPushButton *>("groupButton")) {
+		group->setText(m_groupSelecting ? "Done Selecting" : "Group Objects");
+	}
+	for (const char *name : { "moveGroup", "alignGroup", "spaceGroup", "duplicateGroup", "deleteGroup" }) {
+		if (auto *button = m_superGrouper->findChild<QPushButton *>(name)) {
+			button->setEnabled(!m_group.empty());
+		}
+	}
+}
+
+void ZacCardWindow::groupMove() {
+	if (m_group.empty()) return;
+	bool ok = false;
+	const QString text = QInputDialog::getText(this, "Super Grouper",
+		"Move the group by (x,y) pixels:", QLineEdit::Normal, "10,10", &ok);
+	if (!ok) return;
+	std::vector<int> delta;
+	if (!parseInts(fromQString(text), delta) || delta.size() != 2) return;
+	beginUndo("Move Group");
+	for (const ObjectRef &ref : m_group) {
+		Part *part = findPart(ref);
+		if (!part) continue;
+		part->rect.left += delta[0];
+		part->rect.right += delta[0];
+		part->rect.top += delta[1];
+		part->rect.bottom += delta[1];
+	}
+	touch();
+	refresh();
+}
+
+void ZacCardWindow::groupAlign() {
+	if (m_group.empty()) return;
+	bool ok = false;
+	const QString edge = QInputDialog::getItem(this, "Super Grouper", "Align the group:",
+		{ "Left", "Center", "Right", "Top", "Middle", "Bottom" }, 0, false, &ok);
+	if (!ok) return;
+	QRect box;
+	bool first = true;
+	for (const ObjectRef &ref : m_group) {
+		if (const Part *part = findPart(ref)) {
+			const QRect r(part->rect.left, part->rect.top, part->rect.width(), part->rect.height());
+			box = first ? r : box.united(r);
+			first = false;
+		}
+	}
+	if (first) return;
+	beginUndo("Align Group");
+	for (const ObjectRef &ref : m_group) {
+		Part *part = findPart(ref);
+		if (!part) continue;
+		const int w = part->rect.width(), h = part->rect.height();
+		if (edge == "Left") {
+			part->rect.left = box.left();
+			part->rect.right = part->rect.left + w;
+		} else if (edge == "Right") {
+			part->rect.right = box.right();
+			part->rect.left = part->rect.right - w;
+		} else if (edge == "Center") {
+			const int center = box.center().x();
+			part->rect.left = center - w / 2;
+			part->rect.right = part->rect.left + w;
+		} else if (edge == "Top") {
+			part->rect.top = box.top();
+			part->rect.bottom = part->rect.top + h;
+		} else if (edge == "Bottom") {
+			part->rect.bottom = box.bottom();
+			part->rect.top = part->rect.bottom - h;
+		} else {
+			const int middle = box.center().y();
+			part->rect.top = middle - h / 2;
+			part->rect.bottom = part->rect.top + h;
+		}
+	}
+	touch();
+	refresh();
+}
+
+void ZacCardWindow::groupSpace() {
+	if (m_group.size() < 2) return;
+	bool ok = false;
+	const QString direction = QInputDialog::getItem(this, "Super Grouper", "Adjust spacing:",
+		{ "Horizontal", "Vertical" }, 0, false, &ok);
+	if (!ok) return;
+	const int spacing = QInputDialog::getInt(this, "Super Grouper",
+		"Distance between objects in pixels:", 5, -500, 500, 1, &ok);
+	if (!ok) return;
+	const bool horizontal = direction == "Horizontal";
+	std::vector<ObjectRef> ordered = m_group;
+	std::sort(ordered.begin(), ordered.end(), [this, horizontal](const ObjectRef &a, const ObjectRef &b) {
+		const Part *pa = findPart(a);
+		const Part *pb = findPart(b);
+		if (!pa || !pb) return pa != nullptr;
+		return horizontal ? pa->rect.left < pb->rect.left : pa->rect.top < pb->rect.top;
+	});
+	beginUndo("Space Group");
+	for (size_t i = 1; i < ordered.size(); i++) {
+		Part *previous = findPart(ordered[i - 1]);
+		Part *part = findPart(ordered[i]);
+		if (!previous || !part) continue;
+		if (horizontal) {
+			const int left = previous->rect.right + spacing;
+			part->rect.right = left + part->rect.width();
+			part->rect.left = left;
+		} else {
+			const int top = previous->rect.bottom + spacing;
+			part->rect.bottom = top + part->rect.height();
+			part->rect.top = top;
+		}
+	}
+	touch();
+	refresh();
+}
+
+void ZacCardWindow::groupDuplicate() {
+	if (m_group.empty()) return;
+	beginUndo("Duplicate Group");
+	std::vector<ObjectRef> copies;
+	for (const ObjectRef &ref : m_group) {
+		Layer *layer = nullptr;
+		Part *part = findPart(ref, &layer);
+		if (!part || !layer) continue;
+		int id = std::max(layer->nextPartId, 1);
+		for (const Part &existing : layer->parts) id = std::max(id, existing.id + 1);
+		Part copy = *part;
+		copy.id = id;
+		copy.rect.left += 10;
+		copy.rect.right += 10;
+		copy.rect.top += 10;
+		copy.rect.bottom += 10;
+		const Card &context = cardForRef(ref);
+		const PartContent *oldContent = partText(*m_stack, context, *part, ref.backgroundPart);
+		const std::string oldText = oldContent ? oldContent->text : std::string();
+		const std::vector<StyleRun> oldRuns = oldContent ? oldContent->runs : std::vector<StyleRun>();
+		layer->nextPartId = id + 1;
+		layer->parts.push_back(copy);
+		if (oldContent) {
+			setPartText(*m_stack, const_cast<Card &>(context), layer->parts.back(),
+				ref.backgroundPart, oldText);
+			const bool cardPartText = !ref.backgroundPart;
+			Layer *textLayer = cardPartText || !(copy.isButton || copy.sharedText)
+				? &const_cast<Card &>(context) : layer;
+			if (PartContent *madeContent = textLayer->content(cardPartText, id)) {
+				madeContent->runs = oldRuns;
+			}
+		}
+		ObjectRef made = ref;
+		made.partId = id;
+		copies.push_back(made);
+	}
+	m_group = copies;
+	touch();
+	refresh();
+	updateGroupPalette();
+}
+
+void ZacCardWindow::groupDelete() {
+	if (m_group.empty()) return;
+	beginUndo("Delete Group");
+	std::vector<std::pair<Layer *, int>> doomed;
+	for (const ObjectRef &ref : m_group) {
+		Layer *layer = nullptr;
+		Part *part = findPart(ref, &layer);
+		if (part && layer) doomed.push_back({ layer, part->id });
+	}
+	for (const auto &[layer, id] : doomed) {
+		layer->parts.erase(std::remove_if(layer->parts.begin(), layer->parts.end(),
+			[id](const Part &part) { return part.id == id; }), layer->parts.end());
+	}
+	m_group.clear();
+	m_groupSelecting = false;
+	touch();
+	refresh();
+	updateGroupPalette();
+}
+
+void ZacCardWindow::showWindowManager() {
+	auto *panel = new QWidget(this, Qt::Tool | Qt::FramelessWindowHint
+		| Qt::WindowStaysOnTopHint);
+	panel->setWindowTitle("Window Mgr.");
+	auto *layout = new QVBoxLayout(panel);
+	layout->setContentsMargins(6, 6, 6, 6);
+	layout->setSpacing(4);
+	auto *title = new QLabel("Window Manager", panel);
+	QFont titleFont = title->font();
+	titleFont.setBold(true);
+	title->setFont(titleFont);
+	layout->addWidget(title);
+	m_windowList = new QListWidget(panel);
+	m_windowList->setMinimumWidth(220);
+	m_windowList->setMinimumHeight(130);
+	layout->addWidget(m_windowList);
+	QObject::connect(m_windowList, &QListWidget::itemDoubleClicked, panel, [this] {
+		if (ZacCardWindow *w = selectedWindow()) {
+			w->show();
+			w->raise();
+			w->activateWindow();
+		}
+	});
+	auto *row1 = new QHBoxLayout;
+	auto *show = new QPushButton("Show", panel);
+	auto *close = new QPushButton("Close", panel);
+	auto *refresh = new QPushButton("Refresh", panel);
+	QObject::connect(show, &QPushButton::clicked, panel, [this] {
+		if (ZacCardWindow *w = selectedWindow()) {
+			w->show();
+			w->raise();
+			w->activateWindow();
+		}
+	});
+	QObject::connect(close, &QPushButton::clicked, panel, [this] {
+		if (ZacCardWindow *w = selectedWindow()) {
+			w->close();
+			refreshWindowList();
+		}
+	});
+	QObject::connect(refresh, &QPushButton::clicked, panel, [this] { refreshWindowList(); });
+	row1->addWidget(show);
+	row1->addWidget(close);
+	row1->addWidget(refresh);
+	layout->addLayout(row1);
+	auto *cascade = new QPushButton("Cascade Windows", panel);
+	QObject::connect(cascade, &QPushButton::clicked, panel, [] {
+		if (QScreen *screen = QGuiApplication::primaryScreen()) {
+			const QRect area = screen->availableGeometry();
+			int step = 0;
+			for (ZacCardWindow *w : s_windows) {
+				w->move(area.left() + 20 + step * 24, area.top() + 20 + step * 24);
+				w->raise();
+				step++;
+			}
+		}
+	});
+	layout->addWidget(cascade);
+	auto *row2 = new QHBoxLayout;
+	for (const char *where : { "Center", "Top", "Left", "Right", "Bottom" }) {
+		auto *button = new QPushButton(where, panel);
+		const std::string place = where;
+		QObject::connect(button, &QPushButton::clicked, panel, [this, place] {
+			ZacCardWindow *target = selectedWindow();
+			if (!target) target = this;
+			if (QScreen *screen = QGuiApplication::primaryScreen()) {
+				const QRect area = screen->availableGeometry();
+				const QSize size = target->frameGeometry().size();
+				int x = target->x(), y = target->y();
+				if (place == "Center") {
+					x = area.center().x() - size.width() / 2;
+					y = area.center().y() - size.height() / 2;
+				} else if (place == "Top") {
+					x = area.center().x() - size.width() / 2;
+					y = area.top() + 20;
+				} else if (place == "Left") {
+					x = area.left() + 20;
+					y = area.center().y() - size.height() / 2;
+				} else if (place == "Right") {
+					x = area.right() - size.width() - 20;
+					y = area.center().y() - size.height() / 2;
+				} else {
+					x = area.center().x() - size.width() / 2;
+					y = area.bottom() - size.height() - 20;
+				}
+				target->move(x, y);
+				target->raise();
+			}
+		});
+		row2->addWidget(button);
+	}
+	layout->addLayout(row2);
+	auto *closePalette = new QPushButton("Close Palette", panel);
+	QObject::connect(closePalette, &QPushButton::clicked, panel, [this, panel] {
+		panel->hide();
+		panel->deleteLater();
+		m_windowManager = nullptr;
+		m_windowList = nullptr;
+	});
+	layout->addWidget(closePalette);
+	panel->adjustSize();
+	panel->move(geometry().right() - panel->width() - 20, geometry().top() + 100);
+	panel->show();
+	m_windowManager = panel;
+	refreshWindowList();
+}
+
+void ZacCardWindow::refreshWindowList() {
+	if (!m_windowList) return;
+	const QString selected = m_windowList->currentItem()
+		? m_windowList->currentItem()->text() : QString();
+	m_windowList->clear();
+	for (ZacCardWindow *w : s_windows) {
+		m_windowList->addItem(w->windowTitle());
+	}
+	for (int i = 0; i < m_windowList->count(); i++) {
+		if (m_windowList->item(i)->text() == selected) {
+			m_windowList->setCurrentRow(i);
+			break;
+		}
+	}
+}
+
+ZacCardWindow *ZacCardWindow::selectedWindow() {
+	if (!m_windowList || !m_windowList->currentItem()) return this;
+	const QString wanted = m_windowList->currentItem()->text();
+	for (ZacCardWindow *w : s_windows) {
+		if (w->windowTitle() == wanted) return w;
+	}
+	return this;
+}
+
 void ZacCardWindow::showWindow(const std::string &name) {
 	const QString wanted = QString::fromStdString(name);
 	if (m_templatePalette && wanted.compare("StackTemplatePal", Qt::CaseInsensitive) == 0) {
@@ -2121,6 +2569,14 @@ void ZacCardWindow::showWindow(const std::string &name) {
 	} else if (m_generalPalette && wanted.compare("GeneralPalette", Qt::CaseInsensitive) == 0) {
 		m_generalPalette->show();
 		m_generalPalette->raise();
+	} else if (m_superGrouper && wanted.compare("Super Grouper", Qt::CaseInsensitive) == 0) {
+		m_superGrouper->show();
+		m_superGrouper->raise();
+	} else if (m_windowManager && (wanted.compare("Window Mgr.", Qt::CaseInsensitive) == 0
+			|| wanted.compare("Window Manager", Qt::CaseInsensitive) == 0)) {
+		m_windowManager->show();
+		m_windowManager->raise();
+		refreshWindowList();
 	}
 }
 
@@ -2130,6 +2586,11 @@ void ZacCardWindow::hideWindow(const std::string &name) {
 		m_templatePalette->hide();
 	} else if (m_generalPalette && wanted.compare("GeneralPalette", Qt::CaseInsensitive) == 0) {
 		m_generalPalette->hide();
+	} else if (m_superGrouper && wanted.compare("Super Grouper", Qt::CaseInsensitive) == 0) {
+		m_superGrouper->hide();
+	} else if (m_windowManager && (wanted.compare("Window Mgr.", Qt::CaseInsensitive) == 0
+			|| wanted.compare("Window Manager", Qt::CaseInsensitive) == 0)) {
+		m_windowManager->hide();
 	}
 }
 
@@ -2143,6 +2604,20 @@ void ZacCardWindow::closeWindow(const std::string &name) {
 		m_generalPalette->hide();
 		m_generalPalette->deleteLater();
 		m_generalPalette = nullptr;
+	} else if (m_superGrouper && wanted.compare("Super Grouper", Qt::CaseInsensitive) == 0) {
+		m_groupSelecting = false;
+		m_group.clear();
+		m_superGrouper->hide();
+		m_superGrouper->deleteLater();
+		m_superGrouper = nullptr;
+		m_groupStatus = nullptr;
+		refresh();
+	} else if (m_windowManager && (wanted.compare("Window Mgr.", Qt::CaseInsensitive) == 0
+			|| wanted.compare("Window Manager", Qt::CaseInsensitive) == 0)) {
+		m_windowManager->hide();
+		m_windowManager->deleteLater();
+		m_windowManager = nullptr;
+		m_windowList = nullptr;
 	}
 }
 

@@ -153,6 +153,8 @@ public:
 	virtual void showGeneralPalette(const std::string &center, int x, int y) {
 		(void)center; (void)x; (void)y;
 	}
+	/* `palette "Super Grouper"` and `palette "Window Mgr."`. */
+	virtual bool showPowerPalette(const std::string &name) { (void)name; return false; }
 	/* "loc of cd window": the card window's screen position. */
 	virtual std::string windowLocation() { return "0,0"; }
 	virtual bool windowVisible(const std::string &name) { (void)name; return false; }

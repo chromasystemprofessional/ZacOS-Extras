@@ -18,6 +18,8 @@
 #include <vector>
 
 class QAction;
+class QLabel;
+class QListWidget;
 class QMenu;
 class CardView;
 
@@ -68,6 +70,11 @@ public:
 	void refresh();
 	/* The field under the last Browse-tool press, for clickLine et al. */
 	void setClickLocation(const zaccard::hypertalk::ObjectRef &part, QPoint at);
+	/* Super Grouper: pick parts on this card and act on the group. */
+	bool groupSelecting() const { return m_groupSelecting; }
+	void toggleGroupPart(const zaccard::hypertalk::ObjectRef &part);
+	std::vector<QRect> groupOutlines();
+	void finishGroupSelection();
 	void showInfo(bool background, int partId);
 	void showCardInfo();
 	void showBackgroundInfo();
@@ -134,6 +141,7 @@ public:
 	void showTemplatePalette(const std::string &top, const std::string &bottom,
 		int x, int y) override;
 	void showGeneralPalette(const std::string &center, int x, int y) override;
+	bool showPowerPalette(const std::string &name) override;
 	std::string windowLocation() override;
 	bool windowVisible(const std::string &name) override;
 	void showWindow(const std::string &name) override;
@@ -200,6 +208,23 @@ private:
 	QPoint m_clickAt;
 	QWidget *m_templatePalette = nullptr;
 	QWidget *m_generalPalette = nullptr;
+	QWidget *m_superGrouper = nullptr;
+	QWidget *m_windowManager = nullptr;
+	QLabel *m_groupStatus = nullptr;
+	QListWidget *m_windowList = nullptr;
+	std::vector<zaccard::hypertalk::ObjectRef> m_group;
+	bool m_groupSelecting = false;
+
+	void showSuperGrouper();
+	void showWindowManager();
+	void updateGroupPalette();
+	void refreshWindowList();
+	ZacCardWindow *selectedWindow();
+	void groupMove();
+	void groupAlign();
+	void groupSpace();
+	void groupDuplicate();
+	void groupDelete();
 	std::unique_ptr<zaccard::Part> m_clipboard;
 	std::string m_clipboardText;
 	std::unique_ptr<zaccard::Card> m_cardClipboard;

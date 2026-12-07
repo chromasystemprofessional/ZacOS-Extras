@@ -11,6 +11,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMouseEvent>
+#include <QPushButton>
 #include <QTextEdit>
 #include <QTemporaryDir>
 #include <cstdio>
@@ -115,6 +116,46 @@ int main(int argc, char **argv) {
 	CHECK(stackMenu != nullptr && stackMenu->actions().last()->text() == "Last");
 	CHECK(stackMenu != nullptr && !stackMenu->actions().last()->isEnabled());
 	CHECK(w->runMessageBox("delete menu \"Test Menu\"").ok);
+
+	/* Native Super Grouper: select two background objects, duplicate and
+	 * delete the copies, and check the outlines. */
+	CHECK(w->runMessageBox("palette \"Super Grouper\"").ok);
+	QWidget *grouper = nullptr;
+	for (QWidget *top : QApplication::topLevelWidgets()) {
+		if (top->windowTitle() == "Super Grouper") grouper = top;
+	}
+	CHECK(grouper != nullptr);
+	if (grouper) {
+		auto *groupButton = grouper->findChild<QPushButton *>("groupButton");
+		CHECK(groupButton != nullptr);
+		if (groupButton) groupButton->click();
+		CHECK(w->groupSelecting());
+		w->toggleGroupPart(w->partRef(w->background().parts[0], true));
+		w->toggleGroupPart(w->partRef(w->background().parts[1], true));
+		CHECK(w->groupOutlines().size() == 2);
+		const size_t before = w->background().parts.size();
+		auto *duplicate = grouper->findChild<QPushButton *>("duplicateGroup");
+		auto *remove = grouper->findChild<QPushButton *>("deleteGroup");
+		CHECK(duplicate && remove);
+		if (duplicate && remove) {
+			duplicate->click();
+			CHECK(w->background().parts.size() == before + 2);
+			remove->click();
+			CHECK(w->background().parts.size() == before);
+		}
+		w->closeWindow("Super Grouper");
+		QApplication::processEvents();
+	}
+
+	/* Native Window Manager. */
+	CHECK(w->runMessageBox("palette \"Window Mgr.\"").ok);
+	QWidget *windows = nullptr;
+	for (QWidget *top : QApplication::topLevelWidgets()) {
+		if (top->windowTitle() == "Window Mgr.") windows = top;
+	}
+	CHECK(windows != nullptr);
+	w->closeWindow("Window Mgr.");
+	QApplication::processEvents();
 
 	/* `choose` changes the tool, as Home's New Link does after making a
 	 * button. */

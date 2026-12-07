@@ -90,8 +90,12 @@ at a local copy (test `zaccard-render`).
   its native palette (Create Stack, prev/next, Templates, Home, About)
   writes a new one-card stack from the current template background.
   Power Tools opens its topics and its List of Tools navigation palette
-  (previous, next, categories); its individual tool palettes are separate
-  XCMDs and are not emulated.
+  (previous, next, categories). Super Grouper and Window Manager are native
+  ZacCard palettes: Super Grouper selects real buttons and fields and moves,
+  aligns, spaces, duplicates or deletes the group; Window Manager lists the
+  open stacks and raises, closes, cascades or positions them. The remaining
+  tools (Paint Palettes, Menu Maker, Resource Mover and the XFCN demos) use
+  Apple XCMDs and are not emulated.
 - Authoring:
   - The floating 3 × 6 **Tools** palette opens with the first stack. There
     is no Tools menu; **Control-Shift-T** shows or hides the palette.
