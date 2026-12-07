@@ -8,6 +8,8 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
+#include <QPixmap>
 #include <QRandomGenerator>
 #include <QTextBlock>
 #include <QTextCharFormat>
@@ -39,6 +41,34 @@ bool paintTool(Tool tool) {
 	default:
 		return false;
 	}
+}
+
+/* HyperCard's browse cursor: a white hand with the index finger pointing,
+ * rather than the desktop theme's open hand. */
+QCursor handCursor() {
+	static const QCursor cursor = [] {
+		QImage image(32, 32, QImage::Format_ARGB32);
+		image.fill(Qt::transparent);
+		QPainter p(&image);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		QPainterPath hand;
+		hand.addRoundedRect(QRectF(10, 1, 5, 16), 2, 2);   /* index finger */
+		hand.addRoundedRect(QRectF(8, 13, 18, 16), 3, 3);  /* palm */
+		hand.addEllipse(QRectF(3, 16, 8, 10));             /* thumb */
+		hand.addRoundedRect(QRectF(15, 11, 5, 8), 2, 2);   /* curled fingers */
+		hand.addRoundedRect(QRectF(19, 13, 4, 7), 2, 2);
+		hand.addRoundedRect(QRectF(22, 15, 4, 6), 2, 2);
+		p.setPen(QPen(Qt::black, 2));
+		p.setBrush(Qt::white);
+		p.drawPath(hand);
+		p.setPen(QPen(Qt::black, 1));
+		p.drawLine(QPointF(15, 15), QPointF(15, 21));
+		p.drawLine(QPointF(19, 16), QPointF(19, 22));
+		p.drawLine(QPointF(22, 18), QPointF(22, 22));
+		p.end();
+		return QCursor(QPixmap::fromImage(image), 12, 1);
+	}();
+	return cursor;
 }
 
 int partNextId(const Layer &layer) {
@@ -1219,12 +1249,13 @@ void CardView::updateCursor(QPoint pos) {
 		return;
 	}
 	if (part->isButton) {
-		setCursor(part->enabled ? Qt::PointingHandCursor : Qt::ArrowCursor);
+		if (part->enabled) setCursor(handCursor());
+		else setCursor(Qt::ArrowCursor);
 	} else if (!part->lockText) {
 		setCursor(Qt::IBeamCursor);
 	} else if (!part->script.empty()) {
 		/* A locked field with its own handler behaves like a link. */
-		setCursor(Qt::PointingHandCursor);
+		setCursor(handCursor());
 	} else {
 		setCursor(Qt::ArrowCursor);
 	}
