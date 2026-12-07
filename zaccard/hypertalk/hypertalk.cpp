@@ -1079,7 +1079,7 @@ struct Engine::Impl {
 		/* A variable can hold an object reference: Home's drag handler
 		 * keeps "cd btn id 12" in btnID and then says "set loc of
 		 * theButton". */
-		if (c.peek() && c.peek()->kind == Token::Word) {
+		if (required && c.peek() && c.peek()->kind == Token::Word) {
 			const std::string *held = variable(frame, c.peek()->lower, false);
 			if (held && !held->empty()) {
 				Cursor inner{ tokenize(*held) };

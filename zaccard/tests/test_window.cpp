@@ -91,6 +91,12 @@ int main(int argc, char **argv) {
 	CHECK(MessageBox::instance()->text() == "1");
 	w->runMessageBox("put the number of cds in this bg into msg");
 	CHECK(MessageBox::instance()->text() == "2");
+
+	/* `choose` changes the tool, as Home's New Link does after making a
+	 * button. */
+	ZacCardWindow::setTool(Tool::Button);
+	CHECK(w->runMessageBox("choose browse tool").ok);
+	CHECK(ZacCardWindow::tool() == Tool::Browse);
 	CHECK(w->runMessageBox("go cd 2 of this bg").ok);
 	CHECK(w->currentCard() == 1);
 	CHECK(w->runMessageBox("go cd 1 of this bg").ok);
