@@ -44,7 +44,7 @@ organizer_exe = executable('zacos9-organizer',
   install_tag: 'organizer',
 )
 
-install_data('data/zacos9-organizer.desktop',
+install_data('data/zacorganizer.desktop',
   install_dir: get_option('datadir') / 'applications',
   install_tag: 'organizer',
 )

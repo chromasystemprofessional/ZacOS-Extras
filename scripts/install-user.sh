@@ -51,7 +51,7 @@ organizer)
 	apps="$HOME/.local/share/applications"
 	icons="$HOME/.local/share/icons/hicolor"
 	install -Dm755 build/organizer/zacos9-organizer "$bin/zacos9-organizer"
-	install -Dm644 organizer/data/zacos9-organizer.desktop "$apps/zacos9-organizer.desktop"
+	install -Dm644 organizer/data/zacorganizer.desktop "$apps/zacorganizer.desktop"
 	for size in 16 32 64; do
 		install -Dm644 "organizer/data/zacos9-organizer-$size.png" \
 			"$icons/${size}x${size}/apps/zacos9-organizer.png"

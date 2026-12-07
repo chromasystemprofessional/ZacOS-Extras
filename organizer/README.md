@@ -153,7 +153,10 @@ scripts/install-user.sh organizer
 ```
 
 Then open **zacOrganizer** from Applications.  The package installs the
-program, its desktop entry and 16/32/64-pixel icons.
+program, its desktop entry and 16/32/64-pixel icons.  The desktop entry is
+named `zacorganizer.desktop`, not `zacos9-organizer.desktop`: the Sniffer keeps
+IDs beginning `zacos9-` for the Zac menu, so an application extra must use its
+own ID to get a folder in Applications.
 
 ## Limits in this version
 
