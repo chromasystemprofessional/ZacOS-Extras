@@ -20,6 +20,12 @@ constexpr size_t kMaxBlocks = 1u << 20;
 constexpr size_t kMaxCards = 1u << 20;
 constexpr int kMaxBitmapSide = 8192;
 
+bool knownBlockType(uint32_t type) {
+	return type == kSTAK || type == kLIST || type == kPAGE || type == kCARD
+		|| type == kBKGD || type == kBMAP || type == kSTBL || type == kFTBL
+		|| type == kFREE || type == kTAIL;
+}
+
 Rect readRect(const Reader &r, size_t o) {
 	Rect rect;
 	rect.top = r.s16(o);
@@ -50,6 +56,23 @@ struct Parser {
 				if (type == kTAIL) {
 					stack.tailString = file.sub(offset, file.size() - offset).pString(16 + shift);
 					return;
+				}
+				/* HyperCard's master block rounds offsets down to 32 bytes.
+				 * Some stacks (Art Bits is one) leave the four-byte gap in
+				 * the file; find the block in the same 32-byte window. */
+				bool recovered = false;
+				for (size_t next = offset + 4; next <= offset + 28; next += 4) {
+					if (!file.has(next, 12)) continue;
+					const uint32_t nextSize = file.u32(next);
+					if (nextSize >= 12 && file.has(next, nextSize)
+							&& knownBlockType(file.u32(next + 4))) {
+						offset = next;
+						recovered = true;
+						break;
+					}
+				}
+				if (recovered) {
+					continue;
 				}
 				warn("The block list ends early (a damaged " + fourCCString(type)
 					+ " block at offset " + std::to_string(offset) + ").");
@@ -591,17 +614,24 @@ bool Stack::findBlock(uint32_t type, int id, BlockRef &out) const {
 	if ((entry & 0xFF) != (u & 0xFF)) {
 		return false;
 	}
-	const size_t offset = size_t(entry >> 8) * 0x20;
-	if (!master.has(offset, 12) || master.u32(offset + 4) != type
-			|| master.s32(offset + 8) != id) {
-		return false;
+	/* The master block stores offsets in 32-byte units, so a block that
+	 * starts a few bytes after the rounded value (HyperCard wrote the
+	 * gap, not the exact start) must still be found.  Try each 4-byte
+	 * position in that 32-byte window. */
+	const size_t base = size_t(entry >> 8) * 0x20;
+	for (size_t offset = base; offset <= base + 28; offset += 4) {
+		if (!master.has(offset, 12) || master.u32(offset + 4) != type
+				|| master.s32(offset + 8) != id) {
+			continue;
+		}
+		const uint32_t size = master.u32(offset);
+		if (size < 12 || !master.has(offset, size)) {
+			continue;
+		}
+		out = BlockRef{ offset, size };
+		return true;
 	}
-	const uint32_t size = master.u32(offset);
-	if (size < 12 || !master.has(offset, size)) {
-		return false;
-	}
-	out = BlockRef{ offset, size };
-	return true;
+	return false;
 }
 
 bool Stack::bitmap(int bitmapId, MaskedBitmap &out, std::string &error) const {

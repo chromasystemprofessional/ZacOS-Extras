@@ -387,8 +387,38 @@ static void testDamage() {
 	CHECK(reported);
 }
 
+/* HyperCard stores master-block offsets in 32-byte units.  A block whose
+ * real start is a few bytes after that rounded value must still be found:
+ * Art Bits' later cards are all four bytes past the rounded offset. */
+static void testMasterBlockRound() {
+	Bytes data(0x240, 0);
+	auto put32 = [&](size_t at, uint32_t value) {
+		data[at] = uint8_t(value >> 24); data[at + 1] = uint8_t(value >> 16);
+		data[at + 2] = uint8_t(value >> 8); data[at + 3] = uint8_t(value);
+	};
+	const size_t master = 0x100, base = 0x200, actual = 0x204;
+	put32(master, 0x140);              /* master block size */
+	put32(master + 4, fourCC("MAST"));
+	put32(master + 8, 0xFFFFFFFFu);    /* id -1 */
+	const int id = 0x1234;
+	const size_t slot = size_t((uint32_t(id) >> 15) * 0x200
+		+ ((uint32_t(id) >> 8) & 0x7F) * 4);
+	put32(master + slot, (uint32_t(base / 0x20) << 8) | (uint32_t(id) & 0xFF));
+	put32(actual, 0x20);               /* the real CARD block, four bytes late */
+	put32(actual + 4, fourCC("CARD"));
+	put32(actual + 8, uint32_t(id));
+
+	Stack stack;
+	stack.data = std::make_shared<const Bytes>(data);
+	stack.masterOffset = master;
+	Stack::BlockRef ref;
+	CHECK(stack.findBlock(fourCC("CARD"), id, ref));
+	CHECK(ref.offset == actual && ref.size == 0x20);
+}
+
 int main() {
 	testReader();
+	testMasterBlockRound();
 	testStack();
 	testEditing();
 	testWoba();
