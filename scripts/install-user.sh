@@ -5,6 +5,11 @@ set -eu
 cd "$(dirname "$0")/.."
 
 case "${1:-}" in
+phone)
+	program=zacos9-extra-phone
+	desktop=phone/data/zacos9-extra-phone.desktop
+	built=build/phone/$program
+	;;
 hue)
 	program=zacos9-collar-hue
 	desktop=hue/data/zacos9-collar-hue.desktop
@@ -40,6 +45,21 @@ zaccard)
 	echo "Installed ZacCard to $bin; open it from Applications."
 	exit 0
 	;;
+organizer)
+	scripts/build.sh organizer/zacos9-organizer >/dev/null
+	bin="$HOME/.local/bin"
+	apps="$HOME/.local/share/applications"
+	icons="$HOME/.local/share/icons/hicolor"
+	install -Dm755 build/organizer/zacos9-organizer "$bin/zacos9-organizer"
+	install -Dm644 organizer/data/zacos9-organizer.desktop "$apps/zacos9-organizer.desktop"
+	for size in 16 32 64; do
+		install -Dm644 "organizer/data/zacos9-organizer-$size.png" \
+			"$icons/${size}x${size}/apps/zacos9-organizer.png"
+	done
+	echo "Installed zacOrganizer to $bin; open it from Applications."
+	echo "Install the Phone extra too, for the phone calendar import."
+	exit 0
+	;;
 frontdesk)
 	scripts/build.sh >/dev/null
 	bin="$HOME/.local/bin"
@@ -54,7 +74,7 @@ frontdesk)
 	exit 0
 	;;
 *)
-	echo "usage: $0 hue|turntable|gameplayer|frontdesk|zaccard" >&2
+	echo "usage: $0 phone|hue|turntable|gameplayer|frontdesk|zaccard|organizer" >&2
 	exit 2
 	;;
 esac

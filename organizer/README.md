@@ -1,0 +1,170 @@
+# zacOrganizer
+
+`zacos9-organizer` is a four-module personal organizer for ZacOS 9, in the
+spirit of Claris Organizer: **Calendar**, **Contacts**, **Tasks** and
+**Notes** in one window, drawn in ZacOS's Platinum style.  It is an independent
+extra; no Claris artwork or code is used.
+
+## What it does
+
+- **Calendar**: day, week and month views.  Double-click a day or a time to
+  make an appointment; double-click an appointment to edit it.  The day view
+  also shows Claris Organizer's task list for that day.  Daily, weekly, monthly
+  and yearly repeating appointments and all-day events are supported.
+- **Contacts**: a card file with two addresses, four phone numbers, two email
+  addresses, web page, birthday and notes, with search.
+- **Tasks**: five priority levels, due dates, completion and a show-completed
+  switch; overdue tasks are red.
+- **Notes**: a title and free text for each note, saved as you type.
+- **Phone calendar**: reads the `.ics` files the [Phone extra](../phone/README.md)
+  brings over with Syncthing and KDE Connect.  Phone appointments appear in
+  teal and stay read-only; **Duplicate to My Calendar** makes an editable copy.
+  **Phone ▸ Import Calendar from USB Phone…** also reads an export from a
+  phone's MTP storage when it is plugged in by cable.
+- **Google Calendar account**: an optional two-way Google Calendar account
+  through the Google Calendar API and OAuth 2.0.  Google appointments appear in
+  violet; creating, editing or deleting one is sent to Google immediately.
+- **Open files**: your own modules are stored as iCalendar, vCard 3.0 and JSON
+  under `~/.local/share/zacos9/organizer/`, so other programs can read them.
+
+## Phone calendar
+
+Install **Phone** from Software ▸ Extras for the wireless phone import.
+zacOrganizer's installer warns if it is missing, but My Calendar, a Google
+Calendar account and the USB import work without it; the running program also
+offers to open Software if it cannot find the Phone extra.
+
+On the phone, export the calendar as an `.ics` file and either:
+
+1. put it in the Syncthing **ZacOS Share** folder (or its **Calendar**
+   subfolder), or
+2. share it with KDE Connect to this computer (it lands in Downloads).
+
+zacOrganizer watches both places, imports new or changed files, and keeps their
+appointments in `phone.ics`.  Re-exporting the same calendar replaces its old
+appointments; it does not duplicate them.  The phone is the source, so the
+phone appointments are read-only.  The phone import is one-way; use a Google
+Calendar account below for a two-way calendar that does not need the phone.
+
+### USB cable
+
+Android does not expose its calendar database over USB.  The practical USB
+route is the same exported `.ics`:
+
+1. On the phone, export the calendar and save it in **Download** or
+   **Documents**.
+2. Plug in the USB cable and choose **File transfer** (or **Android Auto**) on
+   the phone's USB notification.
+3. In zacOrganizer choose **Phone ▸ Import Calendar from USB Phone…**.  Choose
+   **Mount Phone** if the phone is not listed, then **Scan Again**.
+4. Select the `.ics` and choose **Import Selected**.
+
+The files are imported through the phone's MTP storage and stay read-only in
+the same way as the Syncthing and KDE Connect files.  If the phone only offers
+charging over USB, use the wireless Phone extra route instead.
+
+**Phone ▸ Phone Calendar Info…** lists the watched folders and imported files,
+and **Phone ▸ Sync Calendar Now** checks immediately.  If the Phone extra is
+not installed, the organizer still works with the local Calendar, Contacts,
+Tasks and Notes.
+
+## Google Calendar account (two-way)
+
+Google stopped accepting passwords for CalDAV, so this uses the **Google
+Calendar API v3** with OAuth 2.0 for desktop applications.  Nothing needs to be
+installed on the phone; the account is read and written directly.
+
+### One-time Google Cloud setup
+
+1. Open <https://console.cloud.google.com/>, create a project (any name).
+2. **APIs & Services ▸ Library**, find **Google Calendar API**, and enable it.
+3. **OAuth consent screen**: choose **External**, give the app a name, and add
+   your Gmail address as a **test user**.  While the app is in testing, Google
+   expires its refresh token after 7 days; for a stable connection, publish the
+   consent screen (an unverified personal app shows Google's warning page).
+4. **Credentials ▸ Create credentials ▸ OAuth client ID ▸ Desktop app**.
+   Desktop clients accept the local loopback redirect; there is no redirect
+   URI to add.
+5. In zacOrganizer choose **Calendars ▸ Google Calendar Account…**, paste the
+   client ID and client secret, and choose **Sign in with Google…**.
+6. Tick the calendars to keep in sync and choose **Save and Sync**.
+
+The client secret is stored in `google-account.json` (owner-only) and is not a
+confidential secret for a desktop app.  The refresh token is kept in the
+Secret Service keychain through `secret-tool`, never in the organizer's files;
+if the keychain is locked, unlock it from The Collar's Keychain module first.
+
+### How the sync behaves
+
+- **Calendars ▸ Sync Google Calendar Now** (or F6) does a full sync.  With
+  **Sync automatically every 15 minutes** ticked, it also syncs at startup and
+  every 15 minutes.
+- Google events are violet.  Editing one updates Google; deleting one removes
+  it from Google; a new event can be saved to **My Calendar** or to a Google
+  calendar from the event's **Calendar** popup.
+- Google's ETag is sent with updates.  If the event changed on another device,
+  Google returns a conflict and zacOrganizer asks you to sync and try again
+  rather than overwriting it.
+- The cache in `google.ics` is shown when offline, but a create, edit or delete
+  that cannot reach Google is reported and not queued.
+- Reader calendars (holidays and shared read-only calendars) are listed but
+  cannot be selected.  Exceptions to a repeating Google series are not expanded
+  yet; the series follows its `RRULE`.  Recurring series edited in a different
+  time zone are written with this computer's time zone.
+
+Only one Google account is supported in this version; it can contain several
+calendars.
+
+## Files
+
+| File | Holds |
+|---|---|
+| `calendar.ics` | appointments made in zacOrganizer |
+| `phone.ics` | appointments imported from the phone (read-only in the UI) |
+| `tasks.ics` | tasks (VTODO) |
+| `contacts.vcf` | contacts (vCard 3.0) |
+| `notes.json` | notes |
+| `phone-imports.json` | which `.ics` files were imported and their contents' fingerprints |
+| `google.ics` | the Google events cache, with Google's id and ETag |
+| `google-account.json` | the Google client id/secret, chosen calendars, last sync and sync setting |
+
+The directory is `~/.local/share/zacos9/organizer/`; set
+`ZACOS9_ORGANIZER_DIR` to use another one.  Writes go through `QSaveFile`, so a
+crash leaves the previous file intact.  The Google refresh token is not in this
+directory; it is in the Secret Service keychain.
+
+## Building and testing
+
+```sh
+scripts/build.sh organizer/zacos9-organizer
+meson test -C build organizer-ical organizer-vcard organizer-store organizer-phone organizer-google organizer
+```
+
+The tests cover the iCalendar reader/writer and recurrence expansion, vCard 3.0
+and 2.1 reading, the store, the Syncthing/KDE Connect folder watcher, Google
+Calendar against a local fake Google server (token refresh, full sync,
+create/update/delete), and an offscreen window that opens every module.  The window test writes screenshots
+to the temporary folder (or `$ZACOS9_ORGANIZER_SCREENSHOT_DIR`).
+
+To install just this extra for the current user:
+
+```sh
+scripts/install-user.sh organizer
+```
+
+Then open **zacOrganizer** from Applications.  The package installs the
+program, its desktop entry and 16/32/64-pixel icons.
+
+## Limits in this version
+
+- The phone calendar is one-way and read-only on the desktop side.
+- Google Calendar is one account, multiple calendars, full-sync only; there is
+  no offline edit queue, no Google Tasks, and no exception expansion for
+  repeating series.
+- Recurrence covers the common RRULE forms (daily, weekly, monthly, yearly with
+  `INTERVAL`, `COUNT`, `UNTIL`, `BYDAY`, `BYMONTHDAY` and `BYMONTH`).  A phone
+  rule outside those keeps its original text when edited, but is displayed
+  from its start time only.
+- No printing, alarms, categories or attachments yet.
+- The month view shows a multi-day appointment on each day it covers rather
+  than as one continuous banner.
