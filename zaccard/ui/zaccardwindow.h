@@ -112,11 +112,25 @@ public:
 	std::string messageBox() override;
 	void setMessageBox(const std::string &text) override;
 	void showMessageBox(bool show) override;
+	bool messageBoxVisible() override;
 	void wait(int ticks) override;
 	bool findText(const std::string &text, const std::string &field, bool whole) override;
-	void sortCards(const std::string &field, bool ascending) override;
+	void sortCards(const std::string &field, bool ascending, bool numeric = false,
+		int backgroundId = 0) override;
 	bool saveStack() override;
 	void markCard(bool marked) override;
+	std::string openStacks() override;
+	std::string menuNames() override;
+	bool hasMenu(const std::string &name) override;
+	bool fontExists(const std::string &name, const std::string &size) override;
+	void setMenuItem(const std::string &menu, const std::string &item,
+		const std::string &property, const std::string &value) override;
+	bool answerFile(const std::string &prompt, const std::string &filter,
+		std::string &path) override;
+	void mousePosition(int &h, int &v) override;
+	bool mouseDown() override;
+	long long freeDiskSpace() override;
+	void chooseTool(const std::string &name) override;
 	void showHome() override;
 	void showHelp() override;
 	void closeStack() override;
@@ -135,7 +149,12 @@ private:
 	void buildMenus();
 	void updateMenus();
 	void updateTitle();
+	bool resolveIn(const zaccard::hypertalk::ObjectSpec &spec,
+		const zaccard::hypertalk::ObjectRef *owner, zaccard::hypertalk::ObjectRef &out);
 	zaccard::Part *findPart(const zaccard::hypertalk::ObjectRef &ref, zaccard::Layer **layer = nullptr);
+	/* The card whose background-field contents an object reference means. */
+	const zaccard::Card &cardForRef(const zaccard::hypertalk::ObjectRef &ref) const;
+	zaccard::Card &cardForRef(const zaccard::hypertalk::ObjectRef &ref);
 	void reportError(const zaccard::hypertalk::Result &result, bool quiet = false);
 	/* A stack file named `name` in this stack's folder or a search folder. */
 	QString findStackFile(const QString &name) const;

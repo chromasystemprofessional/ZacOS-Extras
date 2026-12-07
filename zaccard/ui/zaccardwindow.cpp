@@ -7,10 +7,13 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QCloseEvent>
+#include <QCursor>
 #include <QDebug>
+#include <QFontDatabase>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
@@ -20,6 +23,7 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QLayout>
+#include <QLineEdit>
 #include <QMenuBar>
 #include <QPainter>
 #include <QPrintDialog>
@@ -28,6 +32,7 @@
 #include <QSaveFile>
 #include <QScreen>
 #include <QSpinBox>
+#include <QStorageInfo>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <random>
@@ -42,6 +47,7 @@ namespace {
 std::vector<ZacCardWindow *> s_windows;
 QPointer<ZacCardWindow> s_active;
 Tool s_tool = Tool::Browse;
+bool s_homeStarted = false; /* HyperCard's startUp goes to Home once */
 
 std::string lowerAscii(std::string s) {
 	for (char &c : s) c = char(std::tolower(uint8_t(c)));
@@ -64,7 +70,8 @@ QStringList stackSearchDirs(const QString &currentPath) {
 	for (const QString &dir : env.split(':', Qt::SkipEmptyParts)) {
 		dirs << dir;
 	}
-	dirs << QDir::homePath() + "/Classic"
+	dirs << QDir::homePath() + "/.local/share/zacos9/hypercard2/stacks"
+		<< QDir::homePath() + "/Classic"
 		<< QDir::homePath() + "/Classic/Stacks"
 		<< QDir::homePath() + "/Classic/HyperCard Stacks"
 		<< QDir::homePath() + "/Documents";
@@ -174,6 +181,12 @@ ZacCardWindow *ZacCardWindow::open(const QString &path) {
 		w->sendMessage(ObjectRef{ ObjectRef::Kind::Stack }, "openStack", {}, true);
 		w->sendMessage(w->thisCard(), "openBackground", {}, true);
 		w->sendMessage(w->thisCard(), "openCard", {}, true);
+		/* HyperCard sends startUp to the Home stack when it launches; the
+		 * Home stack reads the user's preferences there. */
+		if (!s_homeStarted && w->shortStackName().compare("Home", Qt::CaseInsensitive) == 0) {
+			s_homeStarted = true;
+			w->sendMessage(ObjectRef{ ObjectRef::Kind::Stack }, "startUp", {}, true);
+		}
 	}
 	return w;
 }
@@ -970,7 +983,24 @@ ObjectRef ZacCardWindow::partRef(const Part &part, bool background) const {
 	r.backgroundPart = background;
 	r.layerId = background ? card().backgroundId : card().id;
 	r.partId = part.id;
+	r.cardId = card().id;
 	return r;
+}
+
+const Card &ZacCardWindow::cardForRef(const ObjectRef &ref) const {
+	if (ref.cardId) {
+		const int i = m_stack->cardIndexById(ref.cardId);
+		if (i >= 0) return m_stack->cards[size_t(i)];
+	}
+	return card();
+}
+
+Card &ZacCardWindow::cardForRef(const ObjectRef &ref) {
+	if (ref.cardId) {
+		const int i = m_stack->cardIndexById(ref.cardId);
+		if (i >= 0) return m_stack->cards[size_t(i)];
+	}
+	return card();
 }
 
 Part *ZacCardWindow::findPart(const ObjectRef &ref, Layer **layerOut) {
@@ -1035,6 +1065,18 @@ ObjectRef ZacCardWindow::thisCard() {
 }
 
 bool ZacCardWindow::resolve(const ObjectSpec &spec, ObjectRef &out) {
+	ObjectRef owner;
+	const bool hasOwner = spec.owner && resolve(*spec.owner, owner);
+	if (spec.owner && !hasOwner) {
+		return false;
+	}
+	return resolveIn(spec, hasOwner ? &owner : nullptr, out);
+}
+
+/* Resolve one object in the context of its owner.  HyperCard's object
+ * expressions chain through the container: "bg fld "Paths" of cd "Stacks""
+ * names the field on that card's background (handbook page 400). */
+bool ZacCardWindow::resolveIn(const ObjectSpec &spec, const ObjectRef *owner, ObjectRef &out) {
 	static std::mt19937 rng(std::random_device{}());
 	const auto pick = [&](int count, int current, int &index) {
 		if (count <= 0) return false;
@@ -1059,6 +1101,7 @@ bool ZacCardWindow::resolve(const ObjectSpec &spec, ObjectRef &out) {
 	using Type = ObjectSpec::Type;
 	switch (spec.type) {
 	case Type::Stack:
+		if (owner) return false;
 		if (spec.by == ObjectSpec::By::This
 				|| (spec.by == ObjectSpec::By::Name &&
 					(sameName(spec.value, fromQString(shortStackName())) ||
@@ -1068,24 +1111,54 @@ bool ZacCardWindow::resolve(const ObjectSpec &spec, ObjectRef &out) {
 		}
 		return false;
 	case Type::Card: {
-		const int count = int(m_stack->cards.size());
+		int count = int(m_stack->cards.size());
+		int current = m_current;
+		std::vector<int> candidates;
+		if (owner && owner->kind == ObjectRef::Kind::Background) {
+			candidates.clear();
+			for (int i = 0; i < count; i++) {
+				if (m_stack->cards[size_t(i)].backgroundId == owner->layerId) candidates.push_back(i);
+			}
+			count = int(candidates.size());
+			current = 0;
+			for (int i = 0; i < count; i++) {
+				if (candidates[size_t(i)] == m_current) current = i;
+			}
+		} else if (owner && owner->kind != ObjectRef::Kind::Stack) {
+			return false;
+		}
 		int index = -1;
 		if (spec.by == ObjectSpec::By::Id || spec.by == ObjectSpec::By::Name) {
 			for (int i = 0; i < count; i++) {
-				const Card &c = m_stack->cards[size_t(i)];
+				const Card &c = m_stack->cards[size_t(candidates.empty() ? i : candidates[size_t(i)])];
 				if (spec.by == ObjectSpec::By::Id ? std::to_string(c.id) == spec.value : sameName(c.name, spec.value)) {
 					index = i;
 					break;
 				}
 			}
 			if (index < 0) return false;
-		} else if (!pick(count, m_current, index)) {
+		} else if (!pick(count, current, index)) {
 			return false;
 		}
-		out = ObjectRef{ ObjectRef::Kind::Card, false, m_stack->cards[size_t(index)].id, 0 };
+		const int cardIndex = candidates.empty() ? index : candidates[size_t(index)];
+		out = ObjectRef{ ObjectRef::Kind::Card, false, m_stack->cards[size_t(cardIndex)].id, 0 };
 		return true;
 	}
 	case Type::Background: {
+		if (owner && owner->kind == ObjectRef::Kind::Card) {
+			const int cardIndex = m_stack->cardIndexById(owner->layerId);
+			if (cardIndex < 0) return false;
+			const Background *bg = m_stack->background(m_stack->cards[size_t(cardIndex)].backgroundId);
+			if (!bg) return false;
+			if (spec.by == ObjectSpec::By::This
+					|| (spec.by == ObjectSpec::By::Name && sameName(bg->name, spec.value))
+					|| (spec.by == ObjectSpec::By::Id && std::to_string(bg->id) == spec.value)) {
+				out = ObjectRef{ ObjectRef::Kind::Background, false, bg->id, 0 };
+				return true;
+			}
+			return false;
+		}
+		if (owner && owner->kind != ObjectRef::Kind::Stack) return false;
 		const int count = int(m_stack->backgrounds.size());
 		int current = 0, index = -1;
 		for (int i = 0; i < count; i++) {
@@ -1109,11 +1182,28 @@ bool ZacCardWindow::resolve(const ObjectSpec &spec, ObjectRef &out) {
 	case Type::Button:
 	case Type::Field: {
 		const bool button = spec.type == Type::Button;
+		const Card *contextCard = &card();
+		const Background *contextBg = &background();
+		if (owner) {
+			if (owner->kind == ObjectRef::Kind::Card) {
+				const int i = m_stack->cardIndexById(owner->layerId);
+				if (i < 0) return false;
+				contextCard = &m_stack->cards[size_t(i)];
+				contextBg = m_stack->background(contextCard->backgroundId);
+			} else if (owner->kind == ObjectRef::Kind::Background) {
+				contextCard = nullptr;
+				contextBg = m_stack->background(owner->layerId);
+			} else {
+				return false;
+			}
+			if (!contextBg) return false;
+		}
 		/* HyperTalk's defaults: "button" is a card button, "field" a background field */
 		const bool background = spec.layer == ObjectSpec::Layer::Unspecified ? !button
 			: spec.layer == ObjectSpec::Layer::Background;
-		const Layer &layer = background ? static_cast<const Layer &>(this->background())
-			: static_cast<const Layer &>(card());
+		if (!background && !contextCard) return false;
+		const Layer &layer = background ? static_cast<const Layer &>(*contextBg)
+			: static_cast<const Layer &>(*contextCard);
 		std::vector<const Part *> parts;
 		for (const Part &p : layer.parts) {
 			if (p.isButton == button) parts.push_back(&p);
@@ -1131,7 +1221,9 @@ bool ZacCardWindow::resolve(const ObjectSpec &spec, ObjectRef &out) {
 			if (pick(int(parts.size()), 0, index)) found = parts[size_t(index)];
 		}
 		if (!found) return false;
-		out = partRef(*found, background);
+		out = ObjectRef{ button ? ObjectRef::Kind::Button : ObjectRef::Kind::Field, background,
+			background ? contextBg->id : contextCard->id, found->id,
+			contextCard ? contextCard->id : 0 };
 		return true;
 	}
 	}
@@ -1153,6 +1245,8 @@ bool ZacCardWindow::property(const ObjectRef &o, const std::string &rawName, std
 		else if (name == "cantabort") value = m_stack->cantAbort ? "true" : "false";
 		else if (name == "version") value = versionString(m_stack->createdVersion);
 		else if (name == "rect" || name == "rectangle") value = "0,0," + std::to_string(m_stack->width) + "," + std::to_string(m_stack->height);
+		else if (name == "width") value = std::to_string(m_stack->width);
+		else if (name == "height") value = std::to_string(m_stack->height);
 		else return false;
 		return true;
 	case ObjectRef::Kind::Card: {
@@ -1196,12 +1290,13 @@ bool ZacCardWindow::property(const ObjectRef &o, const std::string &rawName, std
 		Layer *layer = nullptr;
 		const Part *p = findPart(o, &layer);
 		if (!p) return false;
+		const Card &context = cardForRef(o);
 		const std::string kind = std::string(o.backgroundPart ? "bkgnd " : "card ") + (p->isButton ? "button" : "field");
 		const std::string named = p->name.empty() ? kind + " id " + std::to_string(p->id) : kind + " " + quote(p->name);
 		auto flag = [&](bool b) { value = b ? "true" : "false"; return true; };
 		if (name == "name" || name == "abbr name") value = named;
 		else if (name == "short name") value = p->name.empty() ? named : p->name;
-		else if (name == "long name") value = named + " of card id " + std::to_string(card().id) + " of stack " + quote(fromQString(m_path));
+		else if (name == "long name") value = named + " of card id " + std::to_string(context.id) + " of stack " + quote(fromQString(m_path));
 		else if (name == "id") value = std::to_string(p->id);
 		else if (name == "number") {
 			int n = 0;
@@ -1212,7 +1307,7 @@ bool ZacCardWindow::property(const ObjectRef &o, const std::string &rawName, std
 			value = std::to_string(n);
 		} else if (name == "script") value = p->script;
 		else if (name == "visible") return flag(p->visible);
-		else if (name == "hilite" || name == "highlight" || name == "hilight" || name == "highlite") return flag(partHilite(card(), *p, o.backgroundPart));
+		else if (name == "hilite" || name == "highlight" || name == "hilight" || name == "highlite") return flag(partHilite(context, *p, o.backgroundPart));
 		else if (name == "enabled") return flag(p->enabled);
 		else if (name == "autohilite") return flag(p->autoHilite);
 		else if (name == "showname") return flag(p->showName);
@@ -1252,6 +1347,12 @@ bool ZacCardWindow::setProperty(const ObjectRef &o, const std::string &rawName, 
 		std::string &error) {
 	const std::string name = lowerAscii(rawName);
 	if (o.kind == ObjectRef::Kind::Stack) {
+		if (name == "script") {
+			m_stack->script = value;
+			m_engine.clearCache();
+			touch();
+			return true;
+		}
 		if (name != "cantabort" && name != "cantpeek" && name != "cantmodify" && name != "cantdelete") {
 			error = "ZacCard can't set the " + rawName + " of that object yet.";
 			return false;
@@ -1264,11 +1365,61 @@ bool ZacCardWindow::setProperty(const ObjectRef &o, const std::string &rawName, 
 		/* Scripts use these while a handler runs; they are part of the
 		 * stack header, but changing them shouldn't dirty a stack just
 		 * because someone browsed it. */
+		/* These are header flags, not content: HyperCard did not mark a
+		 * stack changed just because a script protected it. */
 		if (name == "cantabort") m_stack->cantAbort = b;
 		else if (name == "cantpeek") m_stack->cantPeek = b;
-		else if (name == "cantmodify") { m_stack->cantModify = b; touch(); }
-		else { m_stack->cantDelete = b; touch(); }
+		else if (name == "cantmodify") m_stack->cantModify = b;
+		else m_stack->cantDelete = b;
 		return true;
+	}
+	if (o.kind == ObjectRef::Kind::Card) {
+		const int i = m_stack->cardIndexById(o.layerId);
+		if (i < 0) { error = "No such card."; return false; }
+		Card &c = m_stack->cards[size_t(i)];
+		if (name == "name") {
+			c.name = value;
+			touch();
+			refresh();
+			return true;
+		}
+		if (name == "script") {
+			c.script = value;
+			m_engine.clearCache();
+			touch();
+			return true;
+		}
+		bool b = false;
+		if (!parseBool(value, b)) { error = "Expected true or false here."; return false; }
+		if (name == "cantdelete") c.cantDelete = b;
+		else if (name == "marked") c.marked = b;
+		else if (name == "dontsearch") c.dontSearch = b;
+		else if (name == "showpict") c.showPict = b;
+		else { error = "ZacCard can't set the " + rawName + " of a card yet."; return false; }
+		touch();
+		refresh();
+		return true;
+	}
+	if (o.kind == ObjectRef::Kind::Background) {
+		Background *bg = m_stack->background(o.layerId);
+		if (!bg) { error = "No such background."; return false; }
+		if (name == "name") {
+			bg->name = value;
+			touch();
+			refresh();
+			return true;
+		}
+		if (name == "script") {
+			bg->script = value;
+			m_engine.clearCache();
+			touch();
+			return true;
+		}
+		bool b = false;
+		if (!parseBool(value, b)) { error = "Expected true or false here."; return false; }
+		if (name == "showpict") { bg->showPict = b; touch(); refresh(); return true; }
+		error = "ZacCard can't set the " + rawName + " of a background yet.";
+		return false;
 	}
 	if (o.kind != ObjectRef::Kind::Button && o.kind != ObjectRef::Kind::Field) {
 		error = "ZacCard can't set the " + rawName + " of that object yet.";
@@ -1298,25 +1449,85 @@ bool ZacCardWindow::setProperty(const ObjectRef &o, const std::string &rawName, 
 		else if (name == "locktext") p->lockText = b;
 		else if (name == "dontwrap") p->dontWrap = b;
 		else if (name == "showlines") p->showLines = b;
-		else setPartHilite(card(), *p, o.backgroundPart, b);
+		else setPartHilite(cardForRef(o), *p, o.backgroundPart, b);
 	} else if (name == "name") {
 		p->name = value;
+	} else if (name == "script") {
+		p->script = value;
+		m_engine.clearCache();
 	} else if (name == "text" || name == "contents") {
 		setText(o, value);
 	} else if (name == "icon") {
 		double v = 0;
 		if (!toNumber(value, v)) {
+			/* Home's New Link names HyperCard's built-in stack/document
+			 * icons, which live in the application, not the stack.  An
+			 * unknown name leaves the button without an icon rather than
+			 * stopping the handler. */
 			const Resource *res = m_stack->resources.findNamed(fourCC("ICON"), value);
-			if (!res) {
-				error = "No such icon.";
-				return false;
-			}
-			v = res->id;
+			v = res ? res->id : 0;
 		}
 		p->iconId = int(v);
+	} else if (name == "style") {
+		std::string s = lowerAscii(value);
+		s.erase(std::remove(s.begin(), s.end(), ' '), s.end());
+		if (s == "transparent") p->style = PartStyle::Transparent;
+		else if (s == "opaque") p->style = PartStyle::Opaque;
+		else if (s == "rectangle") p->style = PartStyle::Rectangle;
+		else if (s == "roundrect" || s == "rounded") p->style = PartStyle::RoundRect;
+		else if (s == "shadow") p->style = PartStyle::Shadow;
+		else if (s == "checkbox") p->style = PartStyle::CheckBox;
+		else if (s == "radiobutton" || s == "radio") p->style = PartStyle::Radio;
+		else if (s == "scrolling" && !p->isButton) p->style = PartStyle::Scrolling;
+		else if (s == "standard") p->style = PartStyle::Standard;
+		else if (s == "default") p->style = PartStyle::Default;
+		else if (s == "oval") p->style = PartStyle::Oval;
+		else if (s == "popup") p->style = PartStyle::Popup;
+		else { error = "No such style: " + value + "."; return false; }
 	} else if (name == "textalign") {
 		const std::string l = lowerAscii(value);
 		p->textAlign = l == "center" ? Align::Center : l == "right" ? Align::Right : Align::Left;
+	} else if (name == "textsize") {
+		double v = 0;
+		if (!toNumber(value, v)) { error = "Expected a number here."; return false; }
+		p->textSize = int(v);
+	} else if (name == "textheight") {
+		double v = 0;
+		if (!toNumber(value, v)) { error = "Expected a number here."; return false; }
+		p->lineHeight = int(v);
+	} else if (name == "textfont") {
+		int id = 0;
+		for (const auto &[fontId, fontName] : m_stack->fonts) {
+			if (lowerAscii(fontName) == lowerAscii(value)) { id = fontId; break; }
+			id = std::max(id, fontId);
+		}
+		bool found = false;
+		for (const auto &[fontId, fontName] : m_stack->fonts) {
+			if (lowerAscii(fontName) == lowerAscii(value)) { p->fontId = fontId; found = true; break; }
+		}
+		if (!found) {
+			p->fontId = id + 1;
+			m_stack->fonts[p->fontId] = value;
+		}
+	} else if (name == "textstyle") {
+		p->textStyle = 0;
+		const std::string l = lowerAscii(value);
+		if (l.find("bold") != std::string::npos) p->textStyle |= StyleBold;
+		if (l.find("italic") != std::string::npos) p->textStyle |= StyleItalic;
+		if (l.find("underline") != std::string::npos) p->textStyle |= StyleUnderline;
+		if (l.find("outline") != std::string::npos) p->textStyle |= StyleOutline;
+		if (l.find("shadow") != std::string::npos) p->textStyle |= StyleShadow;
+		if (l.find("condense") != std::string::npos) p->textStyle |= StyleCondense;
+		if (l.find("extend") != std::string::npos) p->textStyle |= StyleExtend;
+	} else if (name == "family") {
+		double v = 0;
+		if (!toNumber(value, v)) { error = "Expected a number here."; return false; }
+		p->family = int(v);
+	} else if (name == "scroll" && !p->isButton) {
+		double v = 0;
+		if (!toNumber(value, v)) { error = "Expected a number here."; return false; }
+		m_state.fieldScroll[{ o.backgroundPart, p->id }] = int(v);
+		refresh();
 	} else if (name == "left" || name == "top" || name == "right" || name == "bottom"
 			|| name == "width" || name == "height") {
 		double v = 0;
@@ -1352,17 +1563,19 @@ bool ZacCardWindow::setProperty(const ObjectRef &o, const std::string &rawName, 
 std::string ZacCardWindow::text(const ObjectRef &o) {
 	const Part *p = findPart(o);
 	if (!p) return {};
-	const PartContent *c = partText(*m_stack, card(), *p, o.backgroundPart);
+	const Card &context = cardForRef(o);
+	const PartContent *c = partText(*m_stack, context, *p, o.backgroundPart);
 	return c ? c->text : std::string();
 }
 
 void ZacCardWindow::setText(const ObjectRef &o, const std::string &t) {
 	const Part *p = findPart(o);
 	if (!p) return;
-	const PartContent *current = partText(*m_stack, card(), *p, o.backgroundPart);
+	Card &context = cardForRef(o);
+	const PartContent *current = partText(*m_stack, context, *p, o.backgroundPart);
 	if (current && current->text == t) return;
 	beginUndo("Change Text");
-	setPartText(*m_stack, card(), *p, o.backgroundPart, t);
+	setPartText(*m_stack, context, *p, o.backgroundPart, t);
 	touch();
 	refresh();
 }
@@ -1399,34 +1612,53 @@ bool ZacCardWindow::findText(const std::string &text, const std::string &fieldNa
 	return false;
 }
 
-void ZacCardWindow::sortCards(const std::string &fieldName, bool ascending) {
+void ZacCardWindow::sortCards(const std::string &fieldName, bool ascending, bool numeric,
+		int backgroundId) {
 	const std::string wanted = lowerAscii(fieldName);
 	auto value = [this, &wanted](const Card &card) {
-		if (wanted.empty()) return lowerAscii(card.name);
+		if (wanted.empty()) return card.name;
 		const Background *bg = m_stack->background(card.backgroundId);
 		if (bg) {
 			for (const Part &part : bg->parts) {
 				if (part.isButton || lowerAscii(part.name) != wanted) continue;
 				if (const PartContent *content = partText(*m_stack, card, part, true)) {
-					return lowerAscii(content->text);
+					return content->text;
 				}
 			}
 		}
 		for (const Part &part : card.parts) {
 			if (part.isButton || lowerAscii(part.name) != wanted) continue;
 			if (const PartContent *content = partText(*m_stack, card, part, false)) {
-				return lowerAscii(content->text);
+				return content->text;
 			}
 		}
 		return std::string();
 	};
 	const int currentId = card().id;
+	std::vector<int> positions;
+	for (int i = 0; i < int(m_stack->cards.size()); i++) {
+		if (backgroundId == 0 || m_stack->cards[size_t(i)].backgroundId == backgroundId) {
+			positions.push_back(i);
+		}
+	}
+	if (positions.empty()) return;
+	std::vector<Card> sorted;
+	for (int i : positions) sorted.push_back(m_stack->cards[size_t(i)]);
+	const auto less = [&](const Card &a, const Card &b) {
+		if (numeric) {
+			double da = 0, db = 0;
+			toNumber(value(a), da);
+			toNumber(value(b), db);
+			return ascending ? da < db : da > db;
+		}
+		const int order = lowerAscii(value(a)).compare(lowerAscii(value(b)));
+		return ascending ? order < 0 : order > 0;
+	};
 	beginUndo("Sort Cards");
-	std::stable_sort(m_stack->cards.begin(), m_stack->cards.end(),
-		[&value, ascending](const Card &a, const Card &b) {
-			const int order = value(a).compare(value(b));
-			return ascending ? order < 0 : order > 0;
-		});
+	std::stable_sort(sorted.begin(), sorted.end(), less);
+	for (size_t i = 0; i < positions.size(); i++) {
+		m_stack->cards[size_t(positions[i])] = sorted[i];
+	}
 	const int index = m_stack->cardIndexById(currentId);
 	if (index >= 0) {
 		m_current = index;
@@ -1498,14 +1730,164 @@ void ZacCardWindow::setMenu(const std::string &name, const std::string &items,
 }
 
 void ZacCardWindow::doMenu(const std::string &item) {
-	if (!m_stackMenu) return;
+	if (m_stackMenu) {
+		const QString wanted = QString::fromStdString(item);
+		for (QAction *action : m_stackMenu->actions()) {
+			if (!action->isSeparator() && action->text().compare(wanted, Qt::CaseInsensitive) == 0) {
+				action->trigger();
+				return;
+			}
+		}
+	}
+	/* HyperCard's own menu commands that stacks call by name. */
 	const QString wanted = QString::fromStdString(item);
-	for (QAction *action : m_stackMenu->actions()) {
-		if (!action->isSeparator() && action->text().compare(wanted, Qt::CaseInsensitive) == 0) {
-			action->trigger();
+	if (wanted.compare("Find...", Qt::CaseInsensitive) == 0) {
+		bool ok = false;
+		const QString text = QInputDialog::getText(this, "Find", "Find:", QLineEdit::Normal, QString(), &ok);
+		if (ok && !text.isEmpty()) {
+			if (!findText(fromQString(text), std::string(), false)) {
+				Alert::ask("Not found.", "OK", QString());
+			}
+		}
+	} else if (wanted.compare("Compact Stack", Qt::CaseInsensitive) == 0) {
+		compactStack();
+	} else if (wanted.compare("Delete Card", Qt::CaseInsensitive) == 0) {
+		deleteCard();
+	} else if (wanted.compare("New Button", Qt::CaseInsensitive) == 0) {
+		newPart(true);
+	} else if (wanted.compare("New Field", Qt::CaseInsensitive) == 0) {
+		newPart(false);
+	} else if (wanted.compare("Card Info...", Qt::CaseInsensitive) == 0) {
+		showCardInfo();
+	} else if (wanted.compare("Bkgnd Info...", Qt::CaseInsensitive) == 0) {
+		showBackgroundInfo();
+	} else if (wanted.compare("Stack Info...", Qt::CaseInsensitive) == 0) {
+		showStackInfo();
+	}
+}
+
+std::string ZacCardWindow::openStacks() {
+	/* Frontmost first, as HyperCard's "the stacks" has it; Addresses'
+	 * wrongStack() compares itself with line 1. */
+	std::string out;
+	std::vector<ZacCardWindow *> ordered;
+	if (s_active) ordered.push_back(s_active);
+	for (ZacCardWindow *w : s_windows) {
+		if (w != s_active.data()) ordered.push_back(w);
+	}
+	for (ZacCardWindow *w : ordered) {
+		if (!out.empty()) out += "\r";
+		out += fromQString(w->shortStackName());
+	}
+	return out;
+}
+
+std::string ZacCardWindow::menuNames() {
+	std::string out;
+	for (QAction *action : menuBar()->actions()) {
+		if (action->isSeparator() || action->text().isEmpty()) continue;
+		if (!out.empty()) out += ",";
+		out += fromQString(action->text());
+	}
+	return out;
+}
+
+bool ZacCardWindow::hasMenu(const std::string &name) {
+	const QString wanted = QString::fromStdString(name);
+	for (QAction *action : menuBar()->actions()) {
+		if (!action->isSeparator() && action->text().compare(wanted, Qt::CaseInsensitive) == 0) return true;
+	}
+	return false;
+}
+
+bool ZacCardWindow::fontExists(const std::string &name, const std::string &size) {
+	(void)size;
+	/* ZacCard substitutes Mac fonts (see CardRenderer::fontFamily); a font
+	 * counts as present when its substitute is installed. */
+	return QFontDatabase::hasFamily(CardRenderer::fontFamily(name));
+}
+
+void ZacCardWindow::setMenuItem(const std::string &menuName, const std::string &item,
+		const std::string &property, const std::string &value) {
+	for (QAction *top : menuBar()->actions()) {
+		if (!top->menu() || top->text().compare(QString::fromStdString(menuName), Qt::CaseInsensitive) != 0) continue;
+		for (QAction *action : top->menu()->actions()) {
+			if (action->isSeparator() || action->text().compare(QString::fromStdString(item), Qt::CaseInsensitive) != 0) continue;
+			const bool on = lowerAscii(value) == "true";
+			if (property == "checkmark") {
+				action->setCheckable(true);
+				action->setChecked(on);
+			} else if (property == "enabled") {
+				action->setEnabled(on);
+			} else if (property == "name") {
+				action->setText(toQString(value));
+			} else if (property == "cmdchar" || property == "commandchar") {
+				if (value.empty()) {
+					action->setShortcut(QKeySequence());
+				} else {
+					action->setShortcut(QKeySequence(QString("Ctrl+") + toQString(value.substr(0, 1))));
+				}
+			}
 			return;
 		}
 	}
+}
+
+bool ZacCardWindow::answerFile(const std::string &prompt, const std::string &filter,
+		std::string &path) {
+	QString selected;
+	const QString title = prompt.empty() ? QString("Open") : toQString(prompt);
+	if (filter == "STAK") {
+		selected = QFileDialog::getOpenFileName(this, title,
+			QFileInfo(m_path).absolutePath(), "HyperCard stacks (*)");
+	} else if (filter == "APPL") {
+		selected = QFileDialog::getOpenFileName(this, title,
+			QFileInfo(m_path).absolutePath(), "Applications (*)");
+	} else {
+		selected = QFileDialog::getOpenFileName(this, title, QFileInfo(m_path).absolutePath());
+	}
+	if (selected.isEmpty()) return false;
+	path = fromQString(selected);
+	return true;
+}
+
+void ZacCardWindow::mousePosition(int &h, int &v) {
+	const QPoint at = m_view ? m_view->mapFromGlobal(QCursor::pos()) : QPoint(0, 0);
+	h = at.x();
+	v = at.y();
+}
+
+bool ZacCardWindow::mouseDown() {
+	return QApplication::mouseButtons() & Qt::LeftButton;
+}
+
+long long ZacCardWindow::freeDiskSpace() {
+	const QStorageInfo info(QDir::rootPath());
+	return info.isValid() ? info.bytesAvailable() : 0;
+}
+
+void ZacCardWindow::chooseTool(const std::string &name) {
+	const std::string t = lowerAscii(name);
+	auto has = [&t](const char *word) { return t.find(word) != std::string::npos; };
+	if (has("browse")) setTool(Tool::Browse);
+	else if (has("button")) setTool(Tool::Button);
+	else if (has("field")) setTool(Tool::Field);
+	else if (has("select")) setTool(Tool::Select);
+	else if (has("lasso")) setTool(Tool::Lasso);
+	else if (has("pencil")) setTool(Tool::Pencil);
+	else if (has("brush")) setTool(Tool::Brush);
+	else if (has("eraser")) setTool(Tool::Eraser);
+	else if (has("line")) setTool(Tool::Line);
+	else if (has("spray")) setTool(Tool::Spray);
+	else if (has("round rect") || has("rounded")) setTool(Tool::RoundRect);
+	else if (has("rect")) setTool(Tool::Rectangle);
+	else if (has("bucket") || has("fill")) setTool(Tool::Bucket);
+	else if (has("oval")) setTool(Tool::Oval);
+	else if (has("curve")) setTool(Tool::Curve);
+	else if (has("regular polygon")) setTool(Tool::RegularPolygon);
+	else if (has("polygon")) setTool(Tool::Polygon);
+	else if (has("text")) setTool(Tool::Text);
+	else if (has("browse") || has("hand")) setTool(Tool::Browse);
 }
 
 void ZacCardWindow::showHome() {
@@ -1570,22 +1952,41 @@ QString ZacCardWindow::findStackFile(const QString &name) const {
 	const QString wanted = name.trimmed();
 	if (wanted.isEmpty()) return {};
 	if (QFileInfo(wanted).isFile()) return wanted;
+	/* Home's stacks live in folders such as "HyperCard Stacks" and
+	 * "More Stacks"; HyperCard searched the paths, so look below each
+	 * search folder too.  Shallow matches win. */
+	QString best;
+	int bestDepth = 1 << 30;
 	for (const QString &dirPath : stackSearchDirs(m_path)) {
-		const QDir dir(dirPath);
-		if (!dir.exists()) continue;
-		const QStringList entries = dir.entryList(QDir::Files | QDir::Readable);
-		for (const QString &entry : entries) {
-			const QFileInfo entryInfo(entry);
+		const QDir root(dirPath);
+		if (!root.exists()) continue;
+		QDirIterator it(dirPath, QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
+		while (it.hasNext()) {
+			const QString path = it.next();
+			const QString relative = root.relativeFilePath(path);
+			const QStringList parts = relative.split('/');
+			if (parts.size() > 5) continue;
+			bool skip = false;
+			for (const QString &part : parts) {
+				if (part == ".rsrc" || part == ".finf" || part == "__MACOSX") skip = true;
+			}
+			if (skip) continue;
+			const QFileInfo entryInfo(path);
 			const QString suffix = entryInfo.suffix().toLower();
 			/* Skip .rsrc and other sidecars: "Home.rsrc" is not Home. */
 			if (!suffix.isEmpty() && suffix != "stack" && suffix != "stak") continue;
-			if (entryInfo.fileName().compare(wanted, Qt::CaseInsensitive) == 0 ||
-					entryInfo.completeBaseName().compare(wanted, Qt::CaseInsensitive) == 0) {
-				return dir.filePath(entry);
+			if (entryInfo.fileName().compare(wanted, Qt::CaseInsensitive) != 0
+					&& entryInfo.completeBaseName().compare(wanted, Qt::CaseInsensitive) != 0) {
+				continue;
+			}
+			const int depth = int(parts.size());
+			if (depth < bestDepth) {
+				best = path;
+				bestDepth = depth;
 			}
 		}
 	}
-	return {};
+	return best;
 }
 
 bool ZacCardWindow::openStack(const std::string &name) {
@@ -1731,6 +2132,10 @@ void ZacCardWindow::setMessageBox(const std::string &t) {
 void ZacCardWindow::showMessageBox(bool show) {
 	MessageBox *box = MessageBox::instance();
 	if (show != box->isVisible()) box->toggle();
+}
+
+bool ZacCardWindow::messageBoxVisible() {
+	return MessageBox::instance()->isVisible();
 }
 
 void ZacCardWindow::wait(int ticks) {

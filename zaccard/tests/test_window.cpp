@@ -77,7 +77,36 @@ int main(int argc, char **argv) {
 		if (action->menu() && action->menu()->title() == "Test Menu") stackMenu = action->menu();
 	}
 	CHECK(stackMenu != nullptr && stackMenu->actions().size() == 2);
+	CHECK(w->runMessageBox("there is a menu \"Test Menu\"").value == "true");
 	CHECK(w->runMessageBox("delete menu \"Test Menu\"").ok);
+	CHECK(w->runMessageBox("there is a menu \"Test Menu\"").value == "false");
+
+	/* Object references chain across cards (handbook page 400): the
+	 * background field's text on card 2, and this card's number. */
+	w->runMessageBox("put bg fld \"Title\" of last card into msg");
+	CHECK(MessageBox::instance()->text() == "Second");
+	w->runMessageBox("put the number of this card into msg");
+	CHECK(MessageBox::instance()->text() == "1");
+	w->runMessageBox("put the number of this bg into msg");
+	CHECK(MessageBox::instance()->text() == "1");
+	w->runMessageBox("put the number of cds in this bg into msg");
+	CHECK(MessageBox::instance()->text() == "2");
+	CHECK(w->runMessageBox("go cd 2 of this bg").ok);
+	CHECK(w->currentCard() == 1);
+	CHECK(w->runMessageBox("go cd 1 of this bg").ok);
+	CHECK(w->currentCard() == 0);
+
+	/* The Home stack's bookkeeping: open stacks and menu titles. */
+	w->runMessageBox("put the stacks into msg");
+	CHECK(MessageBox::instance()->text().contains("Navigation"));
+	w->runMessageBox("put the menus into msg");
+	CHECK(MessageBox::instance()->text().contains("File"));
+
+	/* Card renaming is a card property (handbook page 501). */
+	CHECK(w->runMessageBox("set name of this cd to \"Renamed\"").ok);
+	CHECK(w->card().name == "Renamed");
+	w->runMessageBox("set name of this cd to \"One\"");
+	CHECK(w->card().name == "One");
 
 	/* the background button "Next" runs "go next" through HyperTalk */
 	bool background = false;
@@ -301,6 +330,13 @@ int main(int argc, char **argv) {
 		delete blank;
 		QApplication::processEvents();
 	}
+
+	/* Sort cards by their names (handbook page 434). */
+	CHECK(w->runMessageBox("set name of card 2 to \"Zulu\"").ok);
+	CHECK(w->runMessageBox("sort cards descending").ok);
+	CHECK(w->stack().cards[0].name == "Zulu");
+	CHECK(w->runMessageBox("sort cards ascending").ok);
+	CHECK(w->stack().cards[0].name == "One");
 
 	CHECK(w->modified());
 	const QString navigationSaved = dir.path() + "/Navigation-saved";

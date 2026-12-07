@@ -81,10 +81,14 @@ std::vector<Token> tokenize(const std::string &s) {
 				i++;
 			}
 		} else if (c == kContinuation) {
-			/* ¬ joins this line to the next. */
+			/* ¬ joins this line to the next.  Apple's stacks often put a
+			 * comment after it ("¬ -- Æ"), which HyperCard ignored. */
 			i++;
 			while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) {
 				i++;
+			}
+			if (i + 1 < s.size() && s[i] == '-' && s[i + 1] == '-') {
+				while (i < s.size() && s[i] != '\r' && s[i] != '\n') i++;
 			}
 			if (i < s.size() && (s[i] == '\r' || s[i] == '\n')) {
 				i += (s[i] == '\r' && i + 1 < s.size() && s[i + 1] == '\n') ? 2 : 1;
@@ -593,7 +597,8 @@ const std::set<std::string> kBuiltinCommands = {
 	"put", "get", "go", "answer", "ask", "beep", "add", "subtract", "multiply", "divide",
 	"visual", "wait", "show", "hide", "set", "send", "push", "pop", "lock", "unlock", "do",
 	"global", "exit", "pass", "return", "next", "save", "mark", "unmark",
-	"help", "reset", "close",
+	"help", "reset", "close", "sort", "find", "choose", "create", "delete", "domenu",
+	"enable", "disable",
 };
 
 const std::set<std::string> kOneArgFunctions = {
@@ -967,22 +972,13 @@ struct Engine::Impl {
 
 	/* ---- objects ---- */
 
-	bool objectReference(Cursor &c, Frame &frame, ObjectRef &out, bool required) {
+	/* One object as a script names it, with its "of <owner>" chain.  The
+	 * handbook's form on page 400 is
+	 *     card field ID 203 of card "Jane"
+	 * and the Home stack uses longer chains such as
+	 *     bg fld "Paths" of cd "Stacks" of bg "Paths". */
+	bool parseObjectSpec(Cursor &c, Frame &frame, ObjectSpec &spec, bool required) {
 		const size_t start = c.pos;
-		if (c.accept("me")) {
-			out = frame.me;
-			return true;
-		}
-		if (c.is("the") && c.is("target", 1)) {
-			c.pos += 2;
-			out = frame.target;
-			return true;
-		}
-		if (c.accept("target")) {
-			out = frame.target;
-			return true;
-		}
-		ObjectSpec spec;
 		const auto ordinal = [&](const std::string &w, ObjectSpec::By &by) {
 			if (w == "this") { by = ObjectSpec::By::This; return true; }
 			if (w == "next") { by = ObjectSpec::By::Next; return true; }
@@ -1041,8 +1037,64 @@ struct Engine::Impl {
 				fail("Expected a number, a name or an ID after " + quoted(c.t[c.pos - 1].text) + ".");
 			}
 		}
-		if (c.is("of") && c.isAny({ "card", "cd", "stack", "this" }, 1)) {
-			fail("ZacCard can't refer to objects on other cards or stacks yet.");
+		/* An owner may be a card, background or stack ("this" and "the"
+		 * included); the host checks that the combination is sensible. */
+		if (c.is("of") && c.peek(1)) {
+			const std::string w = c.peek(1)->lower;
+			ObjectSpec::Type ownerType;
+			bool startsOwner = w == "this" || w == "the" || w == "me" || w == "target"
+				|| typeWord(w, ownerType);
+			if (!startsOwner && c.peek(2)) {
+				ObjectSpec::By by;
+				startsOwner = ordinal(w, by) && typeWord(c.peek(2)->lower, ownerType);
+			}
+			if (startsOwner) {
+				c.pos++;
+				auto owner = std::make_shared<ObjectSpec>();
+				if (!parseObjectSpec(c, frame, *owner, true)) {
+					c.pos = start;
+					return false;
+				}
+				spec.owner = owner;
+			}
+		}
+		return true;
+	}
+
+	bool objectReference(Cursor &c, Frame &frame, ObjectRef &out, bool required) {
+		const size_t start = c.pos;
+		if (c.accept("me")) {
+			out = frame.me;
+			return true;
+		}
+		if (c.is("the") && c.is("target", 1)) {
+			c.pos += 2;
+			out = frame.target;
+			return true;
+		}
+		if (c.accept("target")) {
+			out = frame.target;
+			return true;
+		}
+		/* A variable can hold an object reference: Home's drag handler
+		 * keeps "cd btn id 12" in btnID and then says "set loc of
+		 * theButton". */
+		if (c.peek() && c.peek()->kind == Token::Word) {
+			const std::string *held = variable(frame, c.peek()->lower, false);
+			if (held && !held->empty()) {
+				Cursor inner{ tokenize(*held) };
+				ObjectSpec spec;
+				if (parseObjectSpec(inner, frame, spec, false) && inner.atEnd()
+						&& spec.by != ObjectSpec::By::This && host.resolve(spec, out)) {
+					c.pos++;
+					return true;
+				}
+			}
+		}
+		ObjectSpec spec;
+		if (!parseObjectSpec(c, frame, spec, required)) {
+			c.pos = start;
+			return false;
 		}
 		if (!host.resolve(spec, out)) {
 			static const char *names[] = { "button", "field", "card", "background", "stack" };
@@ -1232,9 +1284,8 @@ struct Engine::Impl {
 			else if (c.accept("not")) { negate = true; c.accept("a") || c.accept("an"); }
 			else c.accept("a") || c.accept("an");
 			if (c.accept("menu")) {
-				/* No dynamic menu bar; "there is no menu" is true. */
-				if (!c.atEnd()) expression(c, f);
-				return boolean(false != negate);
+				const std::string name = c.atEnd() ? std::string() : expression(c, f);
+				return boolean(host.hasMenu(name) != negate);
 			}
 			ObjectRef ref;
 			bool exists;
@@ -1297,6 +1348,39 @@ struct Engine::Impl {
 				fail("ZacCard can't get the " + prop + " of that object yet.");
 			}
 			return value;
+		}
+		/* "width of cd window": Home's drag handler keeps the new button
+		 * inside the card window. */
+		if ((w == "width" || w == "height") && c.is("of", 1)) {
+			size_t at = 2;
+			if (c.is("the", at)) at++;
+			if (c.isAny({ "cd", "card" }, int(at)) && c.is("window", int(at) + 1)) {
+				c.pos += at + 2;
+				ObjectRef stack;
+				ObjectSpec spec;
+				spec.type = ObjectSpec::Type::Stack;
+				if (!host.resolve(spec, stack)) fail("No such stack.");
+				std::string value;
+				if (!host.property(stack, w, value)) fail("ZacCard can't get the " + w + " of the window.");
+				return value;
+			}
+		}
+		/* "visible of msg box": Home's New Link saves and restores it. */
+		if (w == "visible" && c.is("of", 1) && c.isAny({ "msg", "message" }, 2)) {
+			c.pos += 3;
+			c.accept("box");
+			return boolean(host.messageBoxVisible());
+		}
+		/* "number of cards" is a count, while "number of card 2" is a
+		 * property; the handbook lists both on pages 553-554. */
+		if (w == "number" && c.is("of", 1) && c.peek(2)
+				&& (c.peek(2)->lower == "cards" || c.peek(2)->lower == "cds"
+					|| c.peek(2)->lower == "buttons" || c.peek(2)->lower == "btns"
+					|| c.peek(2)->lower == "fields" || c.peek(2)->lower == "flds"
+					|| c.peek(2)->lower == "backgrounds" || c.peek(2)->lower == "bkgnds"
+					|| c.peek(2)->lower == "bgs" || c.peek(2)->lower == "this")) {
+			c.pos += 2;
+			return numberOf(c, f);
 		}
 		static const std::set<std::string> kBareProperties = {
 			"visible", "enabled", "hilite", "highlight", "hilight", "highlite",
@@ -1374,6 +1458,11 @@ struct Engine::Impl {
 			if (kOneArgFunctions.count(prop)) {
 				return callFunction(prop, { factor(c, f) }, f);
 			}
+			/* QuickTime Tools asks this before offering its features. */
+			if (prop == "version" && c.isAny({ "quicktime", "quicktimeplayer" })) {
+				c.pos++;
+				return "0.0";
+			}
 			ObjectRef ref;
 			objectReference(c, f, ref, true);
 			std::string value;
@@ -1392,6 +1481,23 @@ struct Engine::Impl {
 			c.pos++;
 			if (!c.accept("in")) c.expect("of", "Expected \"in\" or \"of\" here.");
 			return std::to_string(chunkCount(factor(c, f), type, delimiter()));
+		}
+		/* "number of this card" is the card's position, not a count of
+		 * one: the handbook uses it on pages 553-554, and Practice's
+		 * card-number field relies on it. */
+		if (c.accept("this")) {
+			ObjectRef ref;
+			if (c.accept("card") || c.accept("cd")) ref = host.thisCard();
+			else if (c.accept("background") || c.accept("bkgnd") || c.accept("bg")) {
+				ref = host.parent(host.thisCard());
+			} else {
+				fail("ZacCard can't count that yet.");
+			}
+			std::string value;
+			if (!host.property(ref, "number", value)) {
+				fail("ZacCard can't count that yet.");
+			}
+			return value;
 		}
 		ObjectSpec::Layer layer = ObjectSpec::Layer::Unspecified;
 		if (c.isAny({ "card", "cd" }) && c.isAny({ "buttons", "btns", "fields", "flds" }, 1)) {
@@ -1471,12 +1577,28 @@ struct Engine::Impl {
 			return s;
 		}
 		if (prop == "version") return "2.41";
-		if (prop == "userlevel") return "5"; /* ZacCard edits, so scripting level */
+		if (prop == "userlevel") return std::to_string(e.m_userLevel);
+		if (prop == "blindtyping") return boolean(e.m_blindTyping);
+		if (prop == "powerkeys") return boolean(e.m_powerKeys);
+		if (prop == "textarrows") return boolean(e.m_textArrows);
 		if (prop == "itemdelimiter") return e.m_itemDelimiter;
-		if (prop == "menus" || prop == "menu") return ""; /* no dynamic menus */
+		if (prop == "menus" || prop == "menu") return host.menuNames();
+		if (prop == "stacks") return host.openStacks();
 		if (prop == "lockmessages") return boolean(e.m_lockMessages);
 		if (prop == "lockscreen") return "false";
-		if (prop == "mouse") return "up";
+		if (prop == "mouse") return host.mouseDown() ? "down" : "up";
+		if (prop == "diskspace") return std::to_string(host.freeDiskSpace());
+		if (prop == "longwindowtitles") return "false";
+		if (prop == "shortwindowtitles") return "true";
+		if (prop == "stacksinuse") return "";
+		if (prop == "mousev" || prop == "mouseh" || prop == "mouseloc"
+				|| prop == "clickv" || prop == "clickh" || prop == "clickloc") {
+			int h = 0, v = 0;
+			host.mousePosition(h, v);
+			if (prop == "mousev" || prop == "clickv") return std::to_string(v);
+			if (prop == "mouseh" || prop == "clickh") return std::to_string(h);
+			return std::to_string(h) + "," + std::to_string(v);
+		}
 		if (prop == "commandkey" || prop == "optionkey" || prop == "shiftkey") return "up";
 		if (kQuietGlobals.count(prop)) return "false"; /* not changed here */
 		fail("Can't understand " + quoted("the " + prop) + ".");
@@ -1500,6 +1622,7 @@ struct Engine::Impl {
 			if (values.empty()) fail("Expected numbers here.");
 			return values;
 		};
+		if (name == "fontexists") return boolean(host.fontExists(arg(0), arg(1)));
 		if (name == "length") return std::to_string(arg(0).size());
 		if (name == "abs") return formatNumber(std::fabs(num(0)));
 		if (name == "sqrt") return formatNumber(std::sqrt(num(0)));
@@ -1579,6 +1702,25 @@ struct Engine::Impl {
 		return args;
 	}
 
+	/* Handler arguments: variable names pass their value, while a bare word
+	 * with no variable ("newLink stack") is literal text, as HyperCard
+	 * treated command parameters. */
+	std::vector<std::string> handlerArguments(Cursor &c, Frame &f) {
+		std::vector<std::string> args;
+		if (c.atEnd()) return args;
+		do {
+			const Token *t = c.peek();
+			const bool alone = !c.peek(1) || c.peek(1)->kind == Token::Newline
+				|| (c.peek(1)->kind == Token::Op && c.peek(1)->text == ",");
+			if (t && t->kind == Token::Word && alone && !variable(f, t->lower, false)) {
+				args.push_back(c.take().text);
+			} else {
+				args.push_back(expression(c, f));
+			}
+		} while (c.accept(","));
+		return args;
+	}
+
 	Flow command(Cursor &c, Frame &f) {
 		const Token &first = c.take();
 		if (first.kind != Token::Word) {
@@ -1641,7 +1783,23 @@ struct Engine::Impl {
 			return Flow::Normal;
 		}
 		if (name == "answer") {
-			if (c.isAny({ "file", "folder", "program" })) {
+			if (c.accept("file")) {
+				/* Home's New Link uses "answer file prompt of type filter"
+				 * to choose a stack or document (handbook page 463). */
+				const std::string prompt = c.is("of") || c.atEnd() ? std::string() : expression(c, f);
+				std::string filter;
+				if (c.accept("of")) {
+					c.accept("type");
+					filter = expression(c, f);
+				}
+				endOfCommand(c, name);
+				std::string path;
+				const bool chosen = host.answerFile(prompt, filter, path);
+				setVariable(f, "it", chosen ? path : std::string());
+				e.m_result = chosen ? "" : "Cancel";
+				return Flow::Normal;
+			}
+			if (c.isAny({ "folder", "program" })) {
 				fail("ZacCard can't do \"answer " + c.peek()->text + "\" yet.");
 			}
 			const std::string prompt = expression(c, f);
@@ -1700,20 +1858,39 @@ struct Engine::Impl {
 			return Flow::Normal;
 		}
 		if (name == "sort") {
-			c.accept("cards") || c.accept("card");
-			std::string field;
-			if (c.accept("by")) {
-				c.accept("field");
-				field = expression(c, f);
+			c.accept("cards") || c.accept("card") || c.accept("cds") || c.accept("cd");
+			int backgroundId = 0;
+			if (c.accept("of") || c.accept("in")) {
+				c.accept("this");
+				if (c.accept("background") || c.accept("bkgnd") || c.accept("bg")) {
+					ObjectRef bg = host.parent(host.thisCard());
+					backgroundId = bg.layerId;
+				}
 			}
 			bool ascending = true;
-			if (c.accept("descending")) {
-				ascending = false;
-			} else {
-				c.accept("ascending");
+			bool numeric = false;
+			while (c.isAny({ "ascending", "descending", "text", "numeric", "international", "datetime" })) {
+				const std::string w = c.take().lower;
+				if (w == "descending") ascending = false;
+				else if (w == "numeric") numeric = true;
+			}
+			std::string field;
+			if (c.accept("by")) {
+				if (c.accept("background") || c.accept("bkgnd") || c.accept("bg")
+						|| c.accept("card") || c.accept("cd")) {
+					c.accept("field") || c.accept("fld");
+				} else {
+					c.accept("field") || c.accept("fld");
+				}
+				field = expression(c, f);
+			}
+			while (c.isAny({ "ascending", "descending", "text", "numeric", "international", "datetime" })) {
+				const std::string w = c.take().lower;
+				if (w == "descending") ascending = false;
+				else if (w == "numeric") numeric = true;
 			}
 			endOfCommand(c, name);
-			host.sortCards(field, ascending);
+			host.sortCards(field, ascending, numeric, backgroundId);
 			return Flow::Normal;
 		}
 		if (name == "save") {
@@ -1750,11 +1927,57 @@ struct Engine::Impl {
 				else host.deleteMenu(menu);
 				return Flow::Normal;
 			}
+			if (name == "delete") {
+				/* "delete last char of theText": the handbook's
+				 * Delete command, page 420. */
+				ChunkSpec spec;
+				if (chunkSpec(c, f, spec)) {
+					/* chunkSpec has already consumed the "of". */
+					Container k;
+					if (c.atEnd()) {
+						k.kind = Container::Variable;
+						k.var = "it";
+					} else {
+						k = container(c, f);
+					}
+					endOfCommand(c, name);
+					const std::string text = containerValue(k, f);
+					int from = 1, to = 1;
+					resolveChunk(spec, text, from, to);
+					store(k, f, text.substr(0, size_t(from - 1)) + text.substr(size_t(to)), 0);
+					return Flow::Normal;
+				}
+			}
 		}
 		if (name == "domenu") {
 			const std::string item = c.atEnd() ? std::string() : expression(c, f);
 			endOfCommand(c, name);
 			host.doMenu(item);
+			return Flow::Normal;
+		}
+		if (name == "enable" || name == "disable") {
+			/* Apple's stacks enable and disable buttons and menu items
+			 * by name. */
+			c.accept("the");
+			if (c.accept("menu")) {
+				if (c.accept("menuitem")) {
+					const std::string item = expression(c, f);
+					c.expect("of", "Can't understand arguments of command " + name + ".");
+					c.accept("the");
+					c.accept("menu");
+					const std::string menu = expression(c, f);
+					endOfCommand(c, name);
+					host.setMenuItem(menu, item, "enabled", name == "enable" ? "true" : "false");
+					return Flow::Normal;
+				}
+			}
+			ObjectRef ref;
+			objectReference(c, f, ref, true);
+			endOfCommand(c, name);
+			std::string error;
+			if (!host.setProperty(ref, "enabled", name == "enable" ? "true" : "false", error)) {
+				fail(error.empty() ? "Can't " + name + " that." : error);
+			}
 			return Flow::Normal;
 		}
 		if (name == "add" || name == "subtract") {
@@ -1782,11 +2005,15 @@ struct Engine::Impl {
 			c.pos = c.t.size();
 			return Flow::Normal;
 		}
-		if (name == "choose" || name == "select") {
-			/* Choosing a tool and selecting a text range are common in
-			 * stacks' open and navigation handlers. They are harmless to
-			 * skip while opening a stack; ZacCard does not need them to
-			 * show the card. */
+		if (name == "choose") {
+			std::string tool;
+			while (!c.atEnd()) tool += (tool.empty() ? "" : " ") + c.take().lower;
+			host.chooseTool(tool);
+			return Flow::Normal;
+		}
+		if (name == "select") {
+			/* Selecting a text range is harmless to skip while opening a
+			 * stack; ZacCard does not need it to show the card. */
 			c.pos = c.t.size();
 			return Flow::Normal;
 		}
@@ -1808,7 +2035,9 @@ struct Engine::Impl {
 				return Flow::Normal;
 			}
 			if (c.isAny({ "menubar", "titlebar", "groups", "all", "tool", "pattern", "picture", "pict" })
-					|| c.isAny({ "picture", "pict" }, 1)) {
+					|| c.isAny({ "picture", "pict" }, 1)
+					|| (c.isAny({ "message", "scroll", "tool", "pattern", "menu", "card" })
+						&& c.is("window", 1))) {
 				c.pos = c.t.size(); /* not shown or hidden by ZacCard yet */
 				return Flow::Normal;
 			}
@@ -1857,11 +2086,22 @@ struct Engine::Impl {
 		}
 		if (name == "pop") {
 			c.accept("card") || c.accept("cd");
+			/* "pop card into theCard": put the card's long name in the
+			 * container instead of going there (handbook page 412). */
+			Container destination;
+			const bool into = c.accept("into") || c.accept("after") || c.accept("before");
+			if (into) destination = container(c, f);
 			endOfCommand(c, name);
 			if (!e.m_pushedCards.empty()) {
 				const ObjectRef card = e.m_pushedCards.back();
 				e.m_pushedCards.pop_back();
-				host.goTo(card);
+				if (into) {
+					std::string name;
+					if (!host.property(card, "long name", name)) name = objectName(card);
+					store(destination, f, name, 0);
+				} else {
+					host.goTo(card);
+				}
 			}
 			return Flow::Normal;
 		}
@@ -1876,7 +2116,7 @@ struct Engine::Impl {
 			return Flow::Normal;
 		}
 		/* Anything else is a message, sent up the path from me. */
-		const std::vector<std::string> args = argumentList(c, f);
+		const std::vector<std::string> args = handlerArguments(c, f);
 		endOfCommand(c, name);
 		std::string value;
 		if (dispatch(f.me, name, args, false, f.me, value)) {
@@ -1889,14 +2129,38 @@ struct Engine::Impl {
 		fail("Can't understand " + quoted(first.text) + ".");
 	}
 
+	/* Message arguments are mostly literal text: Home's menu sends
+	 * "NewLink stack", and that "stack" must not be read as this stack. */
+	std::vector<std::string> messageArguments(Cursor &c, Frame &f) {
+		std::vector<std::string> args;
+		if (c.atEnd()) return args;
+		do {
+			const Token *t = c.peek();
+			const bool alone = !c.peek(1) || c.peek(1)->kind == Token::Newline
+				|| (c.peek(1)->kind == Token::Op && c.peek(1)->text == ",");
+			if (t && t->kind == Token::Word && alone) {
+				args.push_back(c.take().text);
+			} else {
+				args.push_back(expression(c, f));
+			}
+		} while (c.accept(","));
+		return args;
+	}
+
 	void sendText(const std::string &message, const ObjectRef &target, Frame &f) {
 		const std::vector<Token> tokens = tokenize(message);
 		if (tokens.empty() || tokens[0].kind != Token::Word) return;
 		Cursor c{ tokens };
 		const std::string name = c.take().lower;
-		std::vector<std::string> args = argumentList(c, f);
+		std::vector<std::string> args;
+		bool parsed = true;
+		try {
+			args = messageArguments(c, f);
+		} catch (const ScriptError &) {
+			parsed = false;
+		}
 		std::string value;
-		if (target.valid() && dispatch(target, name, args, false, target, value)) {
+		if (parsed && target.valid() && dispatch(target, name, args, false, target, value)) {
 			e.m_result = value;
 			return;
 		}
@@ -1906,6 +2170,13 @@ struct Engine::Impl {
 			inner.me = target.valid() ? target : f.me;
 			Cursor all{ tokens };
 			command(all, inner);
+			return;
+		}
+		if (!parsed) {
+			/* Parse it once more for HyperCard's own error message. */
+			Cursor again{ tokens };
+			again.take();
+			(void)messageArguments(again, f);
 		}
 	}
 
@@ -1931,6 +2202,7 @@ struct Engine::Impl {
 		}
 		ObjectRef card;
 		bool found;
+		std::string stackDestination;
 		const size_t start = c.pos;
 		if (c.isAny({ "next", "prev", "previous", "first", "last", "middle", "mid", "any" })
 				&& !c.isAny({ "card", "cd", "background", "bkgnd", "bg" }, 1)) {
@@ -1982,6 +2254,7 @@ struct Engine::Impl {
 					spec.value = expression(c, f);
 					double n;
 					spec.by = toNumber(spec.value, n) ? ObjectSpec::By::Number : ObjectSpec::By::Name;
+					stackDestination = spec.by == ObjectSpec::By::Name ? spec.value : std::string();
 					found = host.resolve(spec, card);
 				}
 			} catch (const ScriptError &err) {
@@ -1994,6 +2267,15 @@ struct Engine::Impl {
 			fail("ZacCard can't go to other stacks yet.");
 		}
 		endOfCommand(c, "go");
+		if (!found && !stackDestination.empty()) {
+			/* "go "Address"" opens that stack at its first card; the
+			 * handbook explains this on page 408 and Home's links use a
+			 * bare stack name. */
+			if (host.openStack(stackDestination)) {
+				e.m_result = "";
+				return;
+			}
+		}
 		if (!found || (card.kind != ObjectRef::Kind::Card && card.kind != ObjectRef::Kind::Background)) {
 			e.m_result = "No such card.";
 			return;
@@ -2035,6 +2317,30 @@ struct Engine::Impl {
 			prop += (prop.empty() ? "" : " ") + c.take().lower;
 		}
 		if (prop.empty()) fail("Can't understand arguments of command set.");
+		/* "set the checkMark of menuItem "Preferences" of menu "Home" to
+		 * true": the Home stack marks and greys its own menu items. */
+		if (c.is("of") && c.is("menuitem", 1)) {
+			c.pos += 2;
+			const std::string item = expression(c, f);
+			c.expect("of", "Can't understand arguments of command set.");
+			c.accept("the");
+			c.accept("menu");
+			const std::string menu = expression(c, f);
+			c.expect("to", "Can't understand arguments of command set.");
+			const std::string value = expression(c, f);
+			endOfCommand(c, "set");
+			host.setMenuItem(menu, item, prop, value);
+			return;
+		}
+		if (prop == "visible" && c.is("of") && c.isAny({ "msg", "message" }, 1)) {
+			c.pos += 3;
+			c.accept("box");
+			c.expect("to", "Can't understand arguments of command set.");
+			const std::string value = expression(c, f);
+			endOfCommand(c, "set");
+			host.showMessageBox(truth(value));
+			return;
+		}
 		ObjectRef ref;
 		const bool ofObject = c.accept("of");
 		if (ofObject) objectReference(c, f, ref, true);
@@ -2047,6 +2353,14 @@ struct Engine::Impl {
 		if (!ofObject) {
 			if (prop == "lockmessages") { e.m_lockMessages = truth(full); return; }
 			if (prop == "itemdelimiter") { e.m_itemDelimiter = full.empty() ? "," : full.substr(0, 1); return; }
+			if (prop == "userlevel") {
+				double n = 0;
+				if (toNumber(full, n)) e.m_userLevel = std::clamp(int(n), 1, 5);
+				return;
+			}
+			if (prop == "blindtyping") { e.m_blindTyping = truth(full); return; }
+			if (prop == "powerkeys") { e.m_powerKeys = truth(full); return; }
+			if (prop == "textarrows") { e.m_textArrows = truth(full); return; }
 			if (kQuietGlobals.count(prop)) return;
 			fail("ZacCard can't set the " + prop + " yet.");
 		}

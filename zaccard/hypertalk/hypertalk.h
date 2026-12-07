@@ -61,6 +61,7 @@ struct ObjectRef {
 	bool backgroundPart = false; /* a part on the background layer */
 	int layerId = 0;             /* the card or background (holding the part) */
 	int partId = 0;
+	int cardId = 0;              /* background parts: whose card's contents */
 	bool valid() const { return kind != Kind::None; }
 	bool operator==(const ObjectRef &o) const {
 		return kind == o.kind && backgroundPart == o.backgroundPart && layerId == o.layerId
@@ -79,6 +80,10 @@ struct ObjectSpec {
 	Layer layer = Layer::Unspecified;
 	By by = By::This;
 	std::string value;
+	/* "field 1 of card 2 of background "Forms" of stack "Home"": the
+	 * object that holds this one.  The handbook gives this form on
+	 * page 400; the Home stack depends on it. */
+	std::shared_ptr<ObjectSpec> owner;
 };
 
 class Host {
@@ -107,6 +112,7 @@ public:
 	virtual std::string messageBox() = 0;
 	virtual void setMessageBox(const std::string &text) = 0;
 	virtual void showMessageBox(bool show) = 0;
+	virtual bool messageBoxVisible() { return false; }
 	virtual void wait(int ticks) = 0;
 	/* Search fields for text and go to the first card; `field` is a field
 	 * name, or empty for every field. False when there is no match. */
@@ -114,14 +120,46 @@ public:
 		(void)text; (void)field; (void)whole;
 		return false;
 	}
-	/* Sort cards by a field's text (or by card name when `field` is empty). */
-	virtual void sortCards(const std::string &field, bool ascending) {
-		(void)field; (void)ascending;
+	/* Sort cards by a field's text (or by card name when `field` is empty).
+	 * `backgroundId` limits the sort to the cards of one background, as
+	 * Home's reorder script does. */
+	virtual void sortCards(const std::string &field, bool ascending, bool numeric = false,
+		int backgroundId = 0) {
+		(void)field; (void)ascending; (void)numeric; (void)backgroundId;
 	}
 	/* The HyperTalk `save` command. */
 	virtual bool saveStack() { return false; }
 	/* `mark card` and `unmark card`. */
 	virtual void markCard(bool marked) { (void)marked; }
+	/* The stack list and menu list that Home and many Apple stacks inspect:
+	 * "the stacks" is one open stack per line, frontmost first; "the menus"
+	 * is the menu titles. */
+	virtual std::string openStacks() { return {}; }
+	virtual std::string menuNames() { return {}; }
+	virtual bool hasMenu(const std::string &name) { (void)name; return false; }
+	/* FontExists(), an XFCN in Apple's Home stack. */
+	virtual bool fontExists(const std::string &name, const std::string &size) {
+		(void)name; (void)size;
+		return true;
+	}
+	/* "set the checkMark/enabled of menuItem ... of menu ...". */
+	virtual void setMenuItem(const std::string &menu, const std::string &item,
+		const std::string &property, const std::string &value) {
+		(void)menu; (void)item; (void)property; (void)value;
+	}
+	/* `answer file`: the path, when one was chosen. */
+	virtual bool answerFile(const std::string &prompt, const std::string &filter,
+		std::string &path) {
+		(void)prompt; (void)filter; (void)path;
+		return false;
+	}
+	/* The pointer, in card coordinates, for the mouse functions. */
+	virtual void mousePosition(int &h, int &v) { h = 0; v = 0; }
+	virtual bool mouseDown() { return false; }
+	/* "the diskSpace", used by Apple's Help stack. */
+	virtual long long freeDiskSpace() { return 1024LL * 1024 * 1024; }
+	/* `choose browse tool` and its relatives. */
+	virtual void chooseTool(const std::string &name) { (void)name; }
 	/* `go home` and `go help`. */
 	virtual void showHome() {}
 	virtual void showHelp() {}
@@ -182,6 +220,12 @@ private:
 	std::string m_result;
 	std::string m_itemDelimiter = ",";
 	bool m_lockMessages = false;
+	/* HyperCard's user settings, read by the Home stack's Preferences card
+	 * (handbook pages 484-492).  They are per-stack in ZacCard. */
+	int m_userLevel = 5;
+	bool m_blindTyping = false;
+	bool m_powerKeys = false;
+	bool m_textArrows = false;
 	long m_steps = 0;
 	long m_stepLimit = 2000000;
 	int m_depth = 0;

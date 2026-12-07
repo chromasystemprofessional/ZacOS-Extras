@@ -44,6 +44,8 @@ struct MockHost : Host {
 	std::string foundText, foundField;
 	std::string sortField;
 	bool sortAscending = true;
+	bool sortNumeric = false;
+	int sortBackground = 0;
 	int saves = 0, homes = 0, helps = 0, closes = 0;
 	std::string openedStack;
 	bool openStackResult = false;
@@ -84,9 +86,12 @@ struct MockHost : Host {
 		foundField = field;
 		return findResult;
 	}
-	void sortCards(const std::string &field, bool ascending) override {
+	void sortCards(const std::string &field, bool ascending, bool numeric = false,
+			int backgroundId = 0) override {
 		sortField = field;
 		sortAscending = ascending;
+		sortNumeric = numeric;
+		sortBackground = backgroundId;
 	}
 	bool saveStack() override { saves++; return true; }
 	void markCard(bool value) override { marked = value; }

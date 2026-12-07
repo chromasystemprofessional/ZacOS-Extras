@@ -24,8 +24,12 @@ library.
 
 ## Format research
 
-The format follows **HyperCardPreview**'s `StackFormat.md` (Pierre Lorenzi et
-al., MIT). ZacCard is an independent C++ implementation of that document;
+HyperTalk behaviour is checked against *The Complete HyperCard Handbook*,
+Expanded 2nd Edition (Danny Goodman); comments cite its page numbers where a
+rule is easy to get wrong (object references, `go`, `sort`, `delete`, the
+`number of` forms). The stack file format follows **HyperCardPreview**'s
+`StackFormat.md` (Pierre Lorenzi et al., MIT). ZacCard is an independent C++
+implementation of that document;
 its bitmap decoder was checked against HyperCardPreview's decoder. No code
 was copied from **stackimport** (no license given) or **hc2html** (license
 unclear). HyperCardPreview's test stacks, which include Apple's Home stack,
@@ -71,13 +75,18 @@ at a local copy (test `zaccard-render`).
   families, pop-ups), `arrowKey`, `mouseEnter`/`mouseWithin`, `idle`, and
   open/close for stack, background and card.
 - Go menu, Back, arrow keys and the Message Box.
-- Apple's **Home** stack: all nine cards and the Welcome screen open with
-  HyperCard's built-in icons, the arrows and card buttons navigate, and the
-  stack buttons open a stack by name from the current stack's folder,
-  `ZACCARD_STACK_PATH`, or the usual Classic/HyperCard folders. `go home`
-  raises the Home stack when it is open or nearby. Home's own menu is built
-  from the stack's menu script; Home Cards, Preferences and Search Paths
-  navigate.
+- Apple's **Home** stack: all nine cards, the Welcome screen and the Stack
+  Kit open with HyperCard's built-in icons; their stack buttons find stacks
+  in subfolders such as HyperCard Stacks and More Stacks as well as the
+  current folder, `ZACCARD_STACK_PATH`, and the usual Classic/HyperCard
+  folders. The arrows and card buttons navigate, Preferences changes the
+  user level and the typing options, Search Paths switches between Stacks,
+  Applications and Documents, and `go home` raises Home from any stack.
+  Home's own menu is built from the stack's menu script: it marks the
+  current card, enables Rename and Reorder only on the Home cards, renames
+  and reorders cards, and New Link chooses a file with `answer file` and
+  creates its button. `startUp` runs once so Home reads the saved
+  preferences.
 - Authoring:
   - The floating 3 × 6 **Tools** palette opens with the first stack. There
     is no Tools menu; **Control-Shift-T** shows or hides the palette.
@@ -106,10 +115,18 @@ at a local copy (test `zaccard-render`).
 - HyperTalk:
   - Expressions, chunks, `the` properties and functions.
   - `if`/`repeat`, globals, `pass`, `send`, `do`, user handlers and functions.
-  - `go`, `answer`, `ask`, `put`, `get`, `add`/`subtract`/`multiply`/`divide`,
-    `show`/`hide`, `set` (common part properties), `wait`, `beep`,
-    `push`/`pop`, `find`, `sort`, `save`, `mark`/`unmark`, `help`, `reset`,
-    `close`.
+  - `go`, `answer` (including `answer file`), `ask`, `put`, `get`,
+    `add`/`subtract`/`multiply`/`divide`, `show`/`hide`, `set` (common part
+    properties), `wait`, `beep`, `push`/`pop`, `find`, `sort`,
+    `save`, `mark`/`unmark`, `help`, `reset`, `close`, `delete` chunks, and
+    `enable`/`disable` for buttons and menu items.
+  - Object references chain with `of` as in the handbook (page 400):
+    `bg fld "Paths" of cd "Stacks" of bg "Paths"`, and background-field
+    contents follow the named card. `the number of this card` and
+    `the number of this bg` give positions; `the stacks` lists open stacks
+    frontmost first; `the menus` and `there is a menu` see the real menu bar.
+  - The Home stack's menu calls (`create menu`, `menuItem` check marks,
+    enabled state and ⌘ keys) reach the window's menu bar.
   - `go home` and `go help` open Apple's Home and Help stacks when they are
     next to the current stack (or in `ZACCARD_STACK_PATH`); otherwise
     ZacCard's own Home and Help windows. `go stack "name"` opens a stack by
@@ -122,20 +139,21 @@ at a local copy (test `zaccard-render`).
 ## Known gaps
 
 - Painting has one-pixel lines and no patterns or custom brushes.
-- Home's own **Home menu** appears, but its New Link items still need
-  HyperCard's file picker (`answer file`) and `open`, and Rename This Card
-  and Reorder Cards still need HyperCard's card-editing commands; those
-  items report that they aren't available. Home's Help button opens Apple's
-  Help stack when one is nearby, or ZacCard Help otherwise.
+- New Link can choose a file and create its button, but the `open` command
+  is not implemented: buttons linked to applications or documents report
+  that, while buttons linked to stacks use `go` and work.
+- Object references can name another card or background in the same open
+  stack, but not an object in a different stack (Home's `of stack "Home"`
+  works while Home is the current stack). HyperCard's `destination()` and
+  the 2.4 button-family `selectedButton` are not implemented, and the
+  New Features stack's AddColor XCMD is not loaded.
 - No script debugger, tracing or variable watcher (scripts are edited and
   checked in the Info boxes). The remaining HyperTalk commands are
   `open`, `edit`, `click`, `drag`, `type`, `dial`, `play`, `flash`,
   `palette`, `picture`, `convert`, `export`, `import`, `debug`, `read` and
-  `write`; `choose` and `select` are accepted as no-ops, as are `start`/`stop
-  using`. `create`/`delete` handle menu names, and `doMenu` drives a stack's
-  own menu. Some of the rest are deliberately not file or network access.
-  `go stack "name"` opens a stack by name or file; HyperCard's separate
-  stack-name property is not implemented.
+  `write`; `select` is accepted as a no-op, as are `start`/`stop using`.
+  `choose` switches ZacCard's tool. `doMenu` drives a stack's own menu and
+  the common built-in card commands.
 - Sounds (`snd `), PICT resources and color are not drawn; the target is
   HyperCard 2.x's black-and-white stacks.
 - Saved pictures are written uncompressed, so an edited stack can be larger
@@ -148,11 +166,10 @@ at a local copy (test `zaccard-render`).
   - Geneva: ZacOS 9 Views (9/10 px).
   - Otherwise Nimbus fonts; metrics differ slightly from the originals.
 - HyperTalk gaps:
-  - `visual` effects are accepted but not shown; references to objects on
-    other cards are not implemented. `go home`, `go help` and `go stack
-    "name"` do open other stacks.
-  - `the menus` and `there is a menu` report no menus. A stack's own menu is
-    drawn and its items run, but menu-status scripts don't see it.
+  - `visual` effects are accepted but not shown.
+  - An object reference can reach another card or background in the current
+    stack, not an object in a different stack. `go home`, `go help` and
+    `go stack "name"` do open other stacks.
   - Built-in commands can't be intercepted by handlers.
   - Unsupported commands say so in an error.
 - Not supported: AddColor, sounds (`snd `), `PICT` resources, Private Access
