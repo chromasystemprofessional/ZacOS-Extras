@@ -66,6 +66,8 @@ public:
 	zaccard::hypertalk::Result runMessageBox(const std::string &line);
 	zaccard::hypertalk::ObjectRef partRef(const zaccard::Part &part, bool background) const;
 	void refresh();
+	/* The field under the last Browse-tool press, for clickLine et al. */
+	void setClickLocation(const zaccard::hypertalk::ObjectRef &part, QPoint at);
 	void showInfo(bool background, int partId);
 	void showCardInfo();
 	void showBackgroundInfo();
@@ -124,6 +126,20 @@ public:
 	bool hasMenu(const std::string &name) override;
 	bool hasWindow(const std::string &name) override;
 	std::string stackScript(const std::string &name) override;
+	std::string clickField() override;
+	std::string clickLine() override;
+	std::string clickText() override;
+	std::string clickChunk() override;
+	void showTemplatePalette(const std::string &top, const std::string &bottom,
+		int x, int y) override;
+	std::string windowLocation() override;
+	bool windowVisible(const std::string &name) override;
+	void showWindow(const std::string &name) override;
+	void hideWindow(const std::string &name) override;
+	void closeWindow(const std::string &name) override;
+	bool askFile(const std::string &prompt, const std::string &initial,
+		std::string &path) override;
+	bool createStackFromBackground(const std::string &path, int backgroundId) override;
 	bool fontExists(const std::string &name, const std::string &size) override;
 	void setMenuItem(const std::string &menu, const std::string &item,
 		const std::string &property, const std::string &value) override;
@@ -178,6 +194,9 @@ private:
 	QAction *m_undoAction = nullptr, *m_redoAction = nullptr;
 	std::vector<std::pair<QString, zaccard::Stack>> m_undo, m_redo;
 	bool m_restoring = false;
+	zaccard::hypertalk::ObjectRef m_clickPart;
+	QPoint m_clickAt;
+	QWidget *m_templatePalette = nullptr;
 	std::unique_ptr<zaccard::Part> m_clipboard;
 	std::string m_clipboardText;
 	std::unique_ptr<zaccard::Card> m_cardClipboard;

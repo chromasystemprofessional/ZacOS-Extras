@@ -86,7 +86,9 @@ at a local copy (test `zaccard-render`).
   current card, enables Rename and Reorder only on the Home cards, renames
   and reorders cards, and New Link chooses a file with `answer file` and
   creates its button. `startUp` runs once so Home reads the saved
-  preferences.
+  preferences. The Stack Templates gallery navigates by `clickLine`, and
+  its native palette (Create Stack, prev/next, Templates, Home, About)
+  writes a new one-card stack from the current template background.
 - Authoring:
   - The floating 3 × 6 **Tools** palette opens with the first stack. There
     is no Tools menu; **Control-Shift-T** shows or hides the palette.
@@ -129,8 +131,12 @@ at a local copy (test `zaccard-render`).
     enabled state and ⌘ keys) reach the window's menu bar.
   - Text selection: `select` records the field and line, and
     `the selectedText`, `the selectedLine`, `the selectedChunk` and
-    `the selectedField` read it; `is within` compares a point with a
-    rectangle. ReadyMade Buttons' title lists use these.
+    `the selectedField` read it; `the clickLine` and its relatives name
+    the line under the press; `is within` compares a point with a
+    rectangle. ReadyMade Buttons and Stack Templates use these.
+  - Menu items by name or place (`last menuItem`), quoted words stay one
+    word even when an HFS path contains spaces, and `the stacks` lists
+    open stacks as colon paths, which Apple's `wrongStack()` tests compare.
   - `go home` and `go help` open Apple's Home and Help stacks when they are
     next to the current stack (or in `ZACCARD_STACK_PATH`); otherwise
     ZacCard's own Home and Help windows. `go stack "name"` opens a stack by

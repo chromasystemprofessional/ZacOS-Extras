@@ -409,7 +409,15 @@ std::vector<std::pair<size_t, size_t>> chunkRanges(const std::string &text, Chun
 			while (i < text.size() && isWordSpace(text[i])) i++;
 			if (i >= text.size()) break;
 			const size_t start = i;
-			while (i < text.size() && !isWordSpace(text[i])) i++;
+			if (text[i] == '"') {
+				/* A quoted name is one word even when it contains
+				 * spaces: word 2 of stack "…:More Stacks:…". */
+				i++;
+				while (i < text.size() && text[i] != '"') i++;
+				if (i < text.size()) i++;
+			} else {
+				while (i < text.size() && !isWordSpace(text[i])) i++;
+			}
 			ranges.push_back({ start, i });
 		}
 		break;
@@ -1129,6 +1137,7 @@ struct Engine::Impl {
 	}
 
 	bool truth(const std::string &v) {
+		if (v.empty()) return false; /* an unset flag is off */
 		if (equalNoCase(v, "true")) return true;
 		if (equalNoCase(v, "false")) return false;
 		fail("Expected true or false here, but found " + quoted(v) + ".");
@@ -1383,11 +1392,12 @@ struct Engine::Impl {
 		}
 		/* "width of cd window": Home's drag handler keeps the new button
 		 * inside the card window. */
-		if ((w == "width" || w == "height") && c.is("of", 1)) {
+		if ((w == "width" || w == "height" || w == "loc" || w == "location") && c.is("of", 1)) {
 			size_t at = 2;
 			if (c.is("the", at)) at++;
 			if (c.isAny({ "cd", "card" }, int(at)) && c.is("window", int(at) + 1)) {
 				c.pos += at + 2;
+				if (w == "loc" || w == "location") return host.windowLocation();
 				ObjectRef stack;
 				ObjectSpec spec;
 				spec.type = ObjectSpec::Type::Stack;
@@ -1396,6 +1406,11 @@ struct Engine::Impl {
 				if (!host.property(stack, w, value)) fail("ZacCard can't get the " + w + " of the window.");
 				return value;
 			}
+		}
+		if (w == "visible" && c.is("of", 1) && c.is("window", 2)) {
+			c.pos += 3;
+			const std::string name = expression(c, f);
+			return boolean(host.windowVisible(name));
 		}
 		/* "visible of msg box": Home's New Link saves and restores it. */
 		if (w == "visible" && c.is("of", 1) && c.isAny({ "msg", "message" }, 2)) {
@@ -1498,6 +1513,11 @@ struct Engine::Impl {
 			if (prop == "version" && c.isAny({ "quicktime", "quicktimeplayer" })) {
 				c.pos++;
 				return "0.0";
+			}
+			if (prop == "visible" && c.is("window")) {
+				c.pos++;
+				const std::string window = expression(c, f);
+				return boolean(host.windowVisible(window));
 			}
 			/* Color Tools inspects Home's script from its own window. */
 			if (prop == "script" && c.is("stack")) {
@@ -1630,6 +1650,8 @@ struct Engine::Impl {
 		if (prop == "lockscreen") return "false";
 		if (prop == "mouse") return host.mouseDown() ? "down" : "up";
 		if (prop == "diskspace") return std::to_string(host.freeDiskSpace());
+		/* Plenty of room for the old memory checks (handbook p. 749). */
+		if (prop == "heapspace" || prop == "stackspace") return std::to_string(16 * 1024 * 1024);
 		if (prop == "longwindowtitles") return "false";
 		if (prop == "shortwindowtitles") return "true";
 		if (prop == "stacksinuse") return "";
@@ -1651,6 +1673,10 @@ struct Engine::Impl {
 			if (prop == "selectedfield") return fieldExpr;
 			return "line " + std::to_string(e.m_selectionLine) + " of " + fieldExpr;
 		}
+		if (prop == "clickline") return host.clickLine();
+		if (prop == "clicktext") return host.clickText();
+		if (prop == "clickchunk") return host.clickChunk();
+		if (prop == "clickfield") return host.clickField();
 		if (prop == "commandkey" || prop == "optionkey" || prop == "shiftkey") return "up";
 		if (kQuietGlobals.count(prop)) return "false"; /* not changed here */
 		fail("Can't understand " + quoted("the " + prop) + ".");
@@ -1867,8 +1893,19 @@ struct Engine::Impl {
 			return Flow::Normal;
 		}
 		if (name == "ask") {
-			if (c.isAny({ "file", "password" })) {
-				fail("ZacCard can't do \"ask " + c.peek()->text + "\" yet.");
+			if (c.accept("file")) {
+				const std::string prompt = expression(c, f);
+				std::string initial;
+				if (c.accept("with")) initial = expression(c, f);
+				endOfCommand(c, name);
+				std::string path;
+				const bool chosen = host.askFile(prompt, initial, path);
+				setVariable(f, "it", chosen ? path : std::string());
+				e.m_result = chosen ? "" : "Cancel";
+				return Flow::Normal;
+			}
+			if (c.is("password")) {
+				fail("ZacCard can't do \"ask password\" yet.");
 			}
 			const std::string prompt = expression(c, f);
 			std::string initial;
@@ -1967,6 +2004,12 @@ struct Engine::Impl {
 			return Flow::Normal;
 		}
 		if (name == "close") {
+			if (c.accept("window")) {
+				const std::string window = expression(c, f);
+				endOfCommand(c, name);
+				host.closeWindow(window);
+				return Flow::Normal;
+			}
 			c.pos = c.t.size();
 			host.closeStack();
 			return Flow::Normal;
@@ -1977,6 +2020,23 @@ struct Engine::Impl {
 				endOfCommand(c, name);
 				if (name == "create") host.createMenu(menu);
 				else host.deleteMenu(menu);
+				return Flow::Normal;
+			}
+			if (name == "create" && c.accept("stack")) {
+				const std::string path = expression(c, f);
+				int backgroundId = 0;
+				if (c.accept("with")) {
+					c.accept("this");
+					if (c.accept("background") || c.accept("bkgnd") || c.accept("bg")) {
+						backgroundId = host.parent(host.thisCard()).layerId;
+					}
+				}
+				endOfCommand(c, name);
+				if (!host.createStackFromBackground(path, backgroundId)) {
+					e.m_result = "Failed to create the stack.";
+				} else {
+					e.m_result = "";
+				}
 				return Flow::Normal;
 			}
 			if (name == "delete") {
@@ -2010,19 +2070,16 @@ struct Engine::Impl {
 		if (name == "enable" || name == "disable") {
 			/* Apple's stacks enable and disable buttons and menu items
 			 * by name. */
+			const size_t start = c.pos;
 			c.accept("the");
-			if (c.accept("menu")) {
-				if (c.accept("menuitem")) {
-					const std::string item = expression(c, f);
-					c.expect("of", "Can't understand arguments of command " + name + ".");
-					c.accept("the");
-					c.accept("menu");
-					const std::string menu = expression(c, f);
-					endOfCommand(c, name);
-					host.setMenuItem(menu, item, "enabled", name == "enable" ? "true" : "false");
-					return Flow::Normal;
-				}
+			c.accept("menu");
+			std::string item, menu;
+			if (menuItemBody(c, f, item, menu)) {
+				endOfCommand(c, name);
+				host.setMenuItem(menu, item, "enabled", name == "enable" ? "true" : "false");
+				return Flow::Normal;
 			}
+			c.pos = start;
 			ObjectRef ref;
 			objectReference(c, f, ref, true);
 			endOfCommand(c, name);
@@ -2112,6 +2169,13 @@ struct Engine::Impl {
 				host.showMessageBox(show);
 				return Flow::Normal;
 			}
+			if (c.accept("window")) {
+				const std::string name = expression(c, f);
+				endOfCommand(c, show ? "show" : "hide");
+				if (show) host.showWindow(name);
+				else host.hideWindow(name);
+				return Flow::Normal;
+			}
 			if (c.isAny({ "menubar", "titlebar", "groups", "all", "tool", "pattern", "picture", "pict" })
 					|| c.isAny({ "picture", "pict" }, 1)
 					|| (c.isAny({ "message", "scroll", "tool", "pattern", "menu", "card" })
@@ -2191,6 +2255,20 @@ struct Engine::Impl {
 			if (!script.handlers.empty()) {
 				return block(script.handlers[0].body, f);
 			}
+			return Flow::Normal;
+		}
+		/* Stack Templates' palette XCMD: ZacCard's window plays its part. */
+		if (name == "stacktemplatepal") {
+			const std::vector<std::string> args = argumentList(c, f);
+			endOfCommand(c, name);
+			const std::string top = args.size() > 0 ? args[0] : "Create Stack";
+			const std::string bottom = args.size() > 1 ? args[1] : "Templates";
+			int x = 0, y = 0;
+			if (args.size() > 2) x = int(number(args[2]));
+			if (args.size() > 3) y = int(number(args[3]));
+			host.showTemplatePalette(top, bottom, x, y);
+			e.m_globals["havestacktemplatepal"] = "true";
+			e.m_globals["stacktemplatepalloc"] = std::to_string(x) + "," + std::to_string(y);
 			return Flow::Normal;
 		}
 		/* AddColor is Apple's color XCMD.  ZacCard's renderer is 1-bit, so
@@ -2398,6 +2476,42 @@ struct Engine::Impl {
 		host.wait(int(std::clamp(amount, 0.0, 60.0 * 60)));
 	}
 
+	/* "menuItem "Undo" of menu "Edit"" and "last menuItem of menu
+	 * "Templates"": a menu item named by name or by its place. */
+	bool menuItemBody(Cursor &c, Frame &f, std::string &item, std::string &menu) {
+		const size_t start = c.pos;
+		std::string ordinal;
+		if (c.isAny({ "last", "first", "middle", "mid" })) {
+			ordinal = c.take().lower;
+			if (ordinal == "mid") ordinal = "middle";
+		}
+		if (!c.accept("menuitem")) {
+			c.pos = start;
+			return false;
+		}
+		if (ordinal.empty()) {
+			item = expression(c, f);
+		} else {
+			item = "__" + ordinal + "__";
+		}
+		if (!c.accept("of")) {
+			c.pos = start;
+			return false;
+		}
+		c.accept("the");
+		c.accept("menu");
+		menu = expression(c, f);
+		return true;
+	}
+
+	bool menuItemReference(Cursor &c, Frame &f, std::string &item, std::string &menu) {
+		const size_t start = c.pos;
+		if (!c.accept("of")) return false;
+		if (menuItemBody(c, f, item, menu)) return true;
+		c.pos = start;
+		return false;
+	}
+
 	void setCommand(Cursor &c, Frame &f) {
 		c.accept("the");
 		std::string prop;
@@ -2407,18 +2521,17 @@ struct Engine::Impl {
 		if (prop.empty()) fail("Can't understand arguments of command set.");
 		/* "set the checkMark of menuItem "Preferences" of menu "Home" to
 		 * true": the Home stack marks and greys its own menu items. */
-		if (c.is("of") && c.is("menuitem", 1)) {
-			c.pos += 2;
-			const std::string item = expression(c, f);
-			c.expect("of", "Can't understand arguments of command set.");
-			c.accept("the");
-			c.accept("menu");
-			const std::string menu = expression(c, f);
-			c.expect("to", "Can't understand arguments of command set.");
-			const std::string value = expression(c, f);
-			endOfCommand(c, "set");
-			host.setMenuItem(menu, item, prop, value);
-			return;
+		{
+			std::string item, menu;
+			const size_t before = c.pos;
+			if (menuItemReference(c, f, item, menu)) {
+				c.expect("to", "Can't understand arguments of command set.");
+				const std::string value = expression(c, f);
+				endOfCommand(c, "set");
+				host.setMenuItem(menu, item, prop, value);
+				return;
+			}
+			c.pos = before;
 		}
 		if (prop == "visible" && c.is("of") && c.isAny({ "msg", "message" }, 1)) {
 			c.pos += 3;

@@ -20,6 +20,7 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QGuiApplication>
+#include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLayout>
@@ -35,6 +36,7 @@
 #include <QStorageInfo>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <cstdlib>
 #include <random>
 
 #include "stackwriter.h"
@@ -52,6 +54,11 @@ bool s_homeStarted = false; /* HyperCard's startUp goes to Home once */
 std::string lowerAscii(std::string s) {
 	for (char &c : s) c = char(std::tolower(uint8_t(c)));
 	return s;
+}
+
+/* HyperCard script paths use HFS colons; Unix paths use slashes. */
+std::string macPath(const QString &path) {
+	return fromQString(QString(path).replace('/', ':'));
 }
 
 std::string quote(const std::string &s) {
@@ -987,6 +994,62 @@ ObjectRef ZacCardWindow::partRef(const Part &part, bool background) const {
 	return r;
 }
 
+void ZacCardWindow::setClickLocation(const ObjectRef &part, QPoint at) {
+	m_clickPart = part;
+	m_clickAt = at;
+}
+
+std::string ZacCardWindow::clickField() {
+	if (!m_clickPart.valid()) return {};
+	return std::string(m_clickPart.backgroundPart ? "bkgnd field" : "card field")
+		+ " id " + std::to_string(m_clickPart.partId);
+}
+
+/* The line number under the press, from the field's text rectangle and
+ * line height.  Turn it into the chunk expression HyperCard returns. */
+static int clickedLine(const Part &part, bool background, int y,
+		const std::map<std::pair<bool, int>, int> &scrolls) {
+	const QRect textRect = CardRenderer::fieldTextRect(part);
+	int lineHeight = part.lineHeight;
+	if (lineHeight <= 0) lineHeight = part.textSize + 4;
+	auto it = scrolls.find({ background, part.id });
+	const int scroll = it == scrolls.end() ? 0 : it->second;
+	const int line = (y - textRect.top() + scroll) / std::max(lineHeight, 1) + 1;
+	return std::max(line, 1);
+}
+
+std::string ZacCardWindow::clickLine() {
+	if (!m_clickPart.valid()) return {};
+	const Part *p = findPart(m_clickPart);
+	if (!p) return {};
+	const std::string field = clickField();
+	const int line = clickedLine(*p, m_clickPart.backgroundPart, m_clickAt.y(), m_state.fieldScroll);
+	return "line " + std::to_string(line) + " of " + field;
+}
+
+std::string ZacCardWindow::clickText() {
+	const std::string chunk = clickLine();
+	if (chunk.empty()) return {};
+	const std::string text = this->text(m_clickPart);
+	const size_t at = chunk.find("line ");
+	const int line = at == std::string::npos ? 1 : std::atoi(chunk.c_str() + at + 5);
+	size_t start = 0;
+	for (int n = 1; n < line && start < text.size(); n++) {
+		const size_t end = text.find('\r', start);
+		if (end == std::string::npos) return {};
+		start = end + 1;
+	}
+	const size_t end = text.find('\r', start);
+	return text.substr(start, end == std::string::npos ? std::string::npos : end - start);
+}
+
+std::string ZacCardWindow::clickChunk() {
+	const std::string line = clickText();
+	const std::string expr = clickLine();
+	if (expr.empty()) return {};
+	return "char 1 to " + std::to_string(line.size()) + " of " + expr;
+}
+
 const Card &ZacCardWindow::cardForRef(const ObjectRef &ref) const {
 	if (ref.cardId) {
 		const int i = m_stack->cardIndexById(ref.cardId);
@@ -1236,7 +1299,7 @@ bool ZacCardWindow::property(const ObjectRef &o, const std::string &rawName, std
 	case ObjectRef::Kind::Stack:
 		if (name == "name" || name == "abbr name") value = "stack " + quote(fromQString(shortStackName()));
 		else if (name == "short name") value = fromQString(shortStackName());
-		else if (name == "long name") value = "stack " + quote(fromQString(m_path));
+		else if (name == "long name") value = "stack " + quote(macPath(m_path));
 		else if (name == "script") value = m_stack->script;
 		else if (name == "size") value = std::to_string(m_stack->fileSize);
 		else if (name == "freesize") value = std::to_string(m_stack->freeSize);
@@ -1256,7 +1319,7 @@ bool ZacCardWindow::property(const ObjectRef &o, const std::string &rawName, std
 		const std::string named = c.name.empty() ? "card id " + std::to_string(c.id) : "card " + quote(c.name);
 		if (name == "name" || name == "abbr name") value = named;
 		else if (name == "short name") value = c.name.empty() ? "card id " + std::to_string(c.id) : c.name;
-		else if (name == "long name") value = named + " of stack " + quote(fromQString(m_path));
+		else if (name == "long name") value = named + " of stack " + quote(macPath(m_path));
 		else if (name == "id") value = std::to_string(c.id);
 		else if (name == "number") value = std::to_string(i + 1);
 		else if (name == "marked") value = c.marked ? "true" : "false";
@@ -1274,7 +1337,7 @@ bool ZacCardWindow::property(const ObjectRef &o, const std::string &rawName, std
 		const std::string named = bg->name.empty() ? "bkgnd id " + std::to_string(bg->id) : "bkgnd " + quote(bg->name);
 		if (name == "name" || name == "abbr name") value = named;
 		else if (name == "short name") value = bg->name.empty() ? named : bg->name;
-		else if (name == "long name") value = named + " of stack " + quote(fromQString(m_path));
+		else if (name == "long name") value = named + " of stack " + quote(macPath(m_path));
 		else if (name == "id") value = std::to_string(bg->id);
 		else if (name == "number") {
 			for (size_t i = 0; i < m_stack->backgrounds.size(); i++) {
@@ -1296,7 +1359,7 @@ bool ZacCardWindow::property(const ObjectRef &o, const std::string &rawName, std
 		auto flag = [&](bool b) { value = b ? "true" : "false"; return true; };
 		if (name == "name" || name == "abbr name") value = named;
 		else if (name == "short name") value = p->name.empty() ? named : p->name;
-		else if (name == "long name") value = named + " of card id " + std::to_string(context.id) + " of stack " + quote(fromQString(m_path));
+		else if (name == "long name") value = named + " of card id " + std::to_string(context.id) + " of stack " + quote(macPath(m_path));
 		else if (name == "id") value = std::to_string(p->id);
 		else if (name == "number") {
 			int n = 0;
@@ -1767,8 +1830,10 @@ void ZacCardWindow::doMenu(const std::string &item) {
 }
 
 std::string ZacCardWindow::openStacks() {
-	/* Frontmost first, as HyperCard's "the stacks" has it; Addresses'
-	 * wrongStack() compares itself with line 1. */
+	/* Frontmost first, as HyperCard's "the stacks" has it.  Lines are the
+	 * stacks' long names in HFS colon form: Addresses' wrongStack()
+	 * compares itself with line 1, and Home's Help handler looks for
+	 * ":<stack name>" at the end. */
 	std::string out;
 	std::vector<ZacCardWindow *> ordered;
 	if (s_active) ordered.push_back(s_active);
@@ -1777,7 +1842,11 @@ std::string ZacCardWindow::openStacks() {
 	}
 	for (ZacCardWindow *w : ordered) {
 		if (!out.empty()) out += "\r";
-		out += fromQString(w->shortStackName());
+		if (w->m_path.isEmpty()) {
+			out += fromQString(w->shortStackName());
+		} else {
+			out += fromQString(QString(w->m_path).replace('/', ':'));
+		}
 	}
 	return out;
 }
@@ -1836,25 +1905,42 @@ void ZacCardWindow::setMenuItem(const std::string &menuName, const std::string &
 		const std::string &property, const std::string &value) {
 	for (QAction *top : menuBar()->actions()) {
 		if (!top->menu() || top->text().compare(QString::fromStdString(menuName), Qt::CaseInsensitive) != 0) continue;
-		for (QAction *action : top->menu()->actions()) {
-			if (action->isSeparator() || action->text().compare(QString::fromStdString(item), Qt::CaseInsensitive) != 0) continue;
-			const bool on = lowerAscii(value) == "true";
-			if (property == "checkmark") {
-				action->setCheckable(true);
-				action->setChecked(on);
-			} else if (property == "enabled") {
-				action->setEnabled(on);
-			} else if (property == "name") {
-				action->setText(toQString(value));
-			} else if (property == "cmdchar" || property == "commandchar") {
-				if (value.empty()) {
-					action->setShortcut(QKeySequence());
-				} else {
-					action->setShortcut(QKeySequence(QString("Ctrl+") + toQString(value.substr(0, 1))));
+		QAction *action = nullptr;
+		if (item == "__last__" || item == "__first__" || item == "__middle__") {
+			std::vector<QAction *> items;
+			for (QAction *candidate : top->menu()->actions()) {
+				if (!candidate->isSeparator()) items.push_back(candidate);
+			}
+			if (items.empty()) return;
+			if (item == "__last__") action = items.back();
+			else if (item == "__first__") action = items.front();
+			else action = items[items.size() / 2];
+		} else {
+			for (QAction *candidate : top->menu()->actions()) {
+				if (!candidate->isSeparator()
+						&& candidate->text().compare(QString::fromStdString(item), Qt::CaseInsensitive) == 0) {
+					action = candidate;
+					break;
 				}
 			}
-			return;
 		}
+		if (!action) return;
+		const bool on = lowerAscii(value) == "true";
+		if (property == "checkmark") {
+			action->setCheckable(true);
+			action->setChecked(on);
+		} else if (property == "enabled") {
+			action->setEnabled(on);
+		} else if (property == "name") {
+			action->setText(toQString(value));
+		} else if (property == "cmdchar" || property == "commandchar") {
+			if (value.empty()) {
+				action->setShortcut(QKeySequence());
+			} else {
+				action->setShortcut(QKeySequence(QString("Ctrl+") + toQString(value.substr(0, 1))));
+			}
+		}
+		return;
 	}
 }
 
@@ -1897,6 +1983,149 @@ long long ZacCardWindow::freeDiskSpace() {
 
 void ZacCardWindow::pumpEvents() {
 	QApplication::processEvents(QEventLoop::AllEvents, 5);
+}
+
+void ZacCardWindow::showTemplatePalette(const std::string &topName, const std::string &bottomName,
+		int x, int y) {
+	if (m_templatePalette) {
+		m_templatePalette->show();
+		m_templatePalette->raise();
+		return;
+	}
+	auto *panel = new QWidget(this, Qt::Tool | Qt::FramelessWindowHint
+		| Qt::WindowStaysOnTopHint);
+	panel->setWindowTitle("StackTemplatePal");
+	auto *layout = new QVBoxLayout(panel);
+	layout->setContentsMargins(4, 4, 4, 4);
+	layout->setSpacing(3);
+	auto send = [this](const char *message) {
+		sendMessage(thisCard(), message, {}, false);
+	};
+	auto *create = new QPushButton(toQString(topName), panel);
+	create->setObjectName("createStack");
+	create->setMinimumHeight(34);
+	QObject::connect(create, &QPushButton::clicked, panel, [send] { send("createStack"); });
+	layout->addWidget(create);
+	auto *nav = new QHBoxLayout;
+	auto *prev = new QPushButton("◀", panel);
+	auto *next = new QPushButton("▶", panel);
+	QObject::connect(prev, &QPushButton::clicked, panel, [send] { send("goPrev"); });
+	QObject::connect(next, &QPushButton::clicked, panel, [send] { send("goNext"); });
+	nav->addWidget(prev);
+	nav->addWidget(next);
+	layout->addLayout(nav);
+	auto *bottom = new QPushButton(toQString(bottomName), panel);
+	bottom->setObjectName("bottom");
+	QObject::connect(bottom, &QPushButton::clicked, panel, [send] { send("goCategories"); });
+	layout->addWidget(bottom);
+	auto *home = new QPushButton("Home", panel);
+	QObject::connect(home, &QPushButton::clicked, panel, [send] { send("goHome"); });
+	layout->addWidget(home);
+	auto *info = new QPushButton("About Template", panel);
+	QObject::connect(info, &QPushButton::clicked, panel, [send] { send("showInfo"); });
+	layout->addWidget(info);
+	auto *close = new QPushButton("Close Palette", panel);
+	QObject::connect(close, &QPushButton::clicked, panel, [this, panel, send] {
+		send("paletteDismiss");
+		panel->hide();
+	});
+	layout->addWidget(close);
+	panel->adjustSize();
+	if (x == 0 && y == 0) {
+		panel->move(geometry().right() - panel->width() - 20, geometry().top() + 80);
+	} else {
+		panel->move(x, y);
+	}
+	panel->show();
+	m_templatePalette = panel;
+}
+
+std::string ZacCardWindow::windowLocation() {
+	if (!m_view) return "0,0";
+	const QPoint at = m_view->mapToGlobal(QPoint(0, 0));
+	return std::to_string(at.x()) + "," + std::to_string(at.y());
+}
+
+bool ZacCardWindow::windowVisible(const std::string &name) {
+	const QString wanted = QString::fromStdString(name);
+	if (m_templatePalette && m_templatePalette->windowTitle().compare(wanted, Qt::CaseInsensitive) == 0) {
+		return m_templatePalette->isVisible();
+	}
+	for (QWidget *widget : QApplication::topLevelWidgets()) {
+		if (widget->windowTitle().compare(wanted, Qt::CaseInsensitive) == 0) return widget->isVisible();
+	}
+	return false;
+}
+
+void ZacCardWindow::showWindow(const std::string &name) {
+	if (!m_templatePalette) return;
+	if (QString::fromStdString(name).compare("StackTemplatePal", Qt::CaseInsensitive) != 0) return;
+	m_templatePalette->show();
+	m_templatePalette->raise();
+}
+
+void ZacCardWindow::hideWindow(const std::string &name) {
+	if (!m_templatePalette) return;
+	if (QString::fromStdString(name).compare("StackTemplatePal", Qt::CaseInsensitive) != 0) return;
+	m_templatePalette->hide();
+}
+
+void ZacCardWindow::closeWindow(const std::string &name) {
+	if (!m_templatePalette) return;
+	if (QString::fromStdString(name).compare("StackTemplatePal", Qt::CaseInsensitive) != 0) return;
+	m_templatePalette->hide();
+	m_templatePalette->deleteLater();
+	m_templatePalette = nullptr;
+}
+
+bool ZacCardWindow::askFile(const std::string &prompt, const std::string &initial,
+		std::string &path) {
+	QString start = toQString(initial);
+	if (start.isEmpty()) start = shortStackName();
+	const QString selected = QFileDialog::getSaveFileName(this,
+		prompt.empty() ? QString("Save stack") : toQString(prompt),
+		QFileInfo(m_path).absolutePath() + "/" + start,
+		"HyperCard stacks (*.stack);;All files (*)");
+	if (selected.isEmpty()) return false;
+	path = fromQString(QString(selected).replace('/', ':'));
+	return true;
+}
+
+bool ZacCardWindow::createStackFromBackground(const std::string &path, int backgroundId) {
+	QString native = toQString(path);
+	native.replace(':', '/');
+	if (native.isEmpty()) return false;
+	const Background *source = backgroundId ? m_stack->background(backgroundId) : &background();
+	if (!source) return false;
+	Stack copy = *m_stack;
+	copy.script.clear();
+	const Background bg = *source;
+	copy.backgrounds.clear();
+	copy.backgrounds.push_back(bg);
+	/* One blank card of the template's background: its layout and picture,
+	 * with empty fields rather than the sample data. */
+	Card fresh;
+	fresh.id = 1;
+	fresh.backgroundId = bg.id;
+	fresh.bitmapId = 0;
+	copy.cards.clear();
+	copy.cards.push_back(fresh);
+	/* The stack's own script (palette, template menu) does not belong in
+	 * the new stack. */
+	copy.backgrounds[0].cardCount = 1;
+	std::string error;
+	const Bytes data = writeStack(copy, error);
+	if (data.empty()) return false;
+	QSaveFile file(native);
+	if (!file.open(QIODevice::WriteOnly)
+			|| file.write(reinterpret_cast<const char *>(data.data()), qint64(data.size()))
+				!= qint64(data.size())
+			|| !file.commit()) {
+		return false;
+	}
+	closeWindow("StackTemplatePal");
+	ZacCardWindow *opened = ZacCardWindow::open(native);
+	return opened != nullptr;
 }
 
 void ZacCardWindow::chooseTool(const std::string &name) {

@@ -140,6 +140,32 @@ public:
 	virtual bool hasWindow(const std::string &name) { (void)name; return false; }
 	/* "the script of stack "Home"" while another stack is in front. */
 	virtual std::string stackScript(const std::string &name) { (void)name; return {}; }
+	/* The field, line, text and chunk under the last mouse press:
+	 * "clickLine" and friends. */
+	virtual std::string clickField() { return {}; }
+	virtual std::string clickLine() { return {}; }
+	virtual std::string clickText() { return {}; }
+	virtual std::string clickChunk() { return {}; }
+	/* Stack Templates' palette XCMD, and the window commands it uses. */
+	virtual void showTemplatePalette(const std::string &top, const std::string &bottom,
+		int x, int y) { (void)top; (void)bottom; (void)x; (void)y; }
+	/* "loc of cd window": the card window's screen position. */
+	virtual std::string windowLocation() { return "0,0"; }
+	virtual bool windowVisible(const std::string &name) { (void)name; return false; }
+	virtual void showWindow(const std::string &name) { (void)name; }
+	virtual void hideWindow(const std::string &name) { (void)name; }
+	virtual void closeWindow(const std::string &name) { (void)name; }
+	/* `ask file`: a save path, in the colon form stacks use. */
+	virtual bool askFile(const std::string &prompt, const std::string &initial,
+		std::string &path) {
+		(void)prompt; (void)initial; (void)path;
+		return false;
+	}
+	/* `create stack <path> with this background`. */
+	virtual bool createStackFromBackground(const std::string &path, int backgroundId) {
+		(void)path; (void)backgroundId;
+		return false;
+	}
 	/* FontExists(), an XFCN in Apple's Home stack. */
 	virtual bool fontExists(const std::string &name, const std::string &size) {
 		(void)name; (void)size;

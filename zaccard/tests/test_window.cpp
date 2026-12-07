@@ -92,6 +92,30 @@ int main(int argc, char **argv) {
 	w->runMessageBox("put the number of cds in this bg into msg");
 	CHECK(MessageBox::instance()->text() == "2");
 
+	/* The line under a field click; Stack Templates uses clickLine to
+	 * choose a template. */
+	const Part &titleField = w->background().parts[0];
+	w->setClickLocation(w->partRef(titleField, true),
+		QPoint(titleField.rect.left + 5, titleField.rect.top + 5));
+	CHECK(w->runMessageBox("the clickLine").value == "line 1 of bkgnd field id 1");
+	CHECK(w->runMessageBox("the clickText").value == "First card");
+	CHECK(w->runMessageBox("the clickChunk").value
+		== "char 1 to 10 of line 1 of bkgnd field id 1");
+
+	/* Menu items by position, as Home and Stack Templates address the
+	 * last item. */
+	CHECK(w->runMessageBox("create menu \"Test Menu\"").ok);
+	CHECK(w->runMessageBox("put \"One,Two\" into menu \"Test Menu\" with \"first,second\"").ok);
+	CHECK(w->runMessageBox("set name of last menuItem of menu \"Test Menu\" to \"Last\"").ok);
+	CHECK(w->runMessageBox("disable last menuItem of menu \"Test Menu\"").ok);
+	stackMenu = nullptr;
+	for (QAction *action : w->menuBar()->actions()) {
+		if (action->menu() && action->menu()->title() == "Test Menu") stackMenu = action->menu();
+	}
+	CHECK(stackMenu != nullptr && stackMenu->actions().last()->text() == "Last");
+	CHECK(stackMenu != nullptr && !stackMenu->actions().last()->isEnabled());
+	CHECK(w->runMessageBox("delete menu \"Test Menu\"").ok);
+
 	/* `choose` changes the tool, as Home's New Link does after making a
 	 * button. */
 	ZacCardWindow::setTool(Tool::Button);

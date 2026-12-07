@@ -247,6 +247,11 @@ static void testChunks() {
 	CHECK(chunkCount("a,b,", ChunkType::Item) == 2);
 	CHECK(chunkCount("", ChunkType::Line) == 0);
 	CHECK(chunkCount("  x  y ", ChunkType::Word) == 2);
+	/* A quoted stack path with spaces is one word, so Home's and Stack
+	 * Templates' "word 2 of the long name" tests compare whole paths. */
+	CHECK_EQ(chunkGet("stack \":home:More Stacks:Stack Templates\"", ChunkType::Word, 2, 2),
+		"\":home:More Stacks:Stack Templates\"");
+	CHECK(chunkCount("stack \":home:More Stacks:Stack Templates\"", ChunkType::Word) == 2);
 	CHECK_EQ(chunkPut("a,b,c", ChunkType::Item, 2, 2, "X", 0), "a,X,c");
 	CHECK_EQ(chunkPut("a", ChunkType::Item, 3, 3, "X", 0), "a,,X");
 	CHECK_EQ(chunkPut("", ChunkType::Item, 3, 3, "X", 0), ",,X");

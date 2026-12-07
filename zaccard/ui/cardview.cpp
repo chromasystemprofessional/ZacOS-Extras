@@ -673,6 +673,9 @@ void CardView::mousePressEvent(QMouseEvent *e) {
 	}
 	m_trackBackground = background;
 	m_trackPart = part->id;
+	if (!part->isButton) {
+		m_window->setClickLocation(m_window->partRef(*part, background), pos);
+	}
 	if (part->isButton) {
 		if (!part->enabled) return; /* disabled buttons get no messages */
 		m_track = Track::Button;
