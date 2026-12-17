@@ -4,7 +4,7 @@ qt6_print = dependency('qt6', modules: ['PrintSupport'])
 zaccard_sdl2 = dependency('sdl2')
 
 zaccard_core = static_library('zaccard-core',
-  'core/bytes.cpp', 'core/macfile.cpp', 'core/resources.cpp',
+  'core/bytes.cpp', 'core/macfile.cpp', 'core/hfsvolume.cpp', 'core/resources.cpp',
   'core/stack.cpp', 'core/stackwriter.cpp', 'core/xcmd.cpp', 'core/xcmdclient.cpp',
   'hypertalk/hypertalk.cpp', 'render/hypercardicons.cpp',
   cpp_args: ['-std=c++17'],

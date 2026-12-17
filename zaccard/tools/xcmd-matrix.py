@@ -227,8 +227,10 @@ def render_markdown(rows: list[dict], helper: str) -> str:
         "boxes on TextWindow and movie XCMD windows; scrollbar thumb dragging,",
         "mouse-wheel and focused-window keyboard scrolling; the Escape/ESC quit",
         "dialog and `doMenu Quit`; sending `print` to a text window and cancelling",
-        "Qt's print dialog; and cross-window navigation preserving the Home",
-        "window's state without stale `closeCard` messages.",
+        "Qt's print dialog; cross-window navigation preserving the Home",
+        "window's state without stale `closeCard` messages; and The Great",
+        "Wall's `Click Me` launcher opening directly from a Linux-mounted HFS",
+        "CD, playing its logo and showing the Main Menu instead of a blank card.",
     ]
     return "\n".join(lines) + "\n"
 

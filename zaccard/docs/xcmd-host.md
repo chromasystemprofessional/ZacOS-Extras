@@ -125,10 +125,13 @@ The host and ZacCard need the same view of a Mac volume:
 - handle HFS and HFS+ images, Apple partition maps, MacBinary/AppleDouble
 - keep the original resource forks when a stack is opened from an image
 
-The Linux HFS driver exposes only data forks. Opening an image through that
-mount is therefore not enough. Use `tools/mac-hfs.py` (the Classic tools
-already use it) or the `ad-resource` reader, and expose a shared volume root to
-both processes.
+The Linux HFS driver exposes only data forks. ZacCard's stack loader and the
+XCMD helper therefore trace a path on a mounted HFS volume through
+`/proc/self/mountinfo` and sysfs to the loop device's backing image (the CD
+image file) and read the resource fork directly from the HFS catalog. The
+helper's sandbox adds only that specific image file, read-only, alongside the
+mounted volume. Sidecar forks still take precedence, so `tools/mac-hfs.py`
+or `ad-resource` extractions keep working too.
 
 ## Color and PICT
 
@@ -408,8 +411,13 @@ red link words that reveal a top-right target icon, glossary popups, slideshow
 Prev/Next/Quit buttons (drawn by `DrawPictRes`/`ColorizeHC`, visible and
 clickable, advancing/retreating the numbered slides), maps, Help Back, video
 playback/Quit and closing windows from
-their close boxes. ZacCard routes mouse events over visible XCMD windows to
-their owning XCMD instead of the card beneath. `TrackControl` follows classic
+their close boxes. The Great Wall's `Click Me` launcher was also verified
+directly from the Linux-mounted HFS CD: its resource forks (including Home's
+XCMDs, the Logo/Check movies and the Main Menu picture) now come from the
+backing image, so the logo plays and the Main Menu appears instead of a blank
+card; History and the photo slideshow open normally from that mount.
+ZacCard routes mouse events over visible XCMD windows to their owning XCMD
+instead of the card beneath. `TrackControl` follows classic
 semantics: it leaves the control value alone and runs the Pascal `actionProc`
 synchronously inside the trap through a custom A-line return trampoline,
 restoring the caller's registers, PC and SP; this keeps `TextWindow`'s
@@ -456,20 +464,24 @@ cross-window `closeCard` suppression.
 Resource and file lookups now cover the common stack helpers too. `OpenResFile`
 resolves Mac paths against the mounted volume and loads sidecar resource forks
 (`AppleSingle`/`AppleDouble` `._name` or `.AppleDouble/name`, `.rsrc/name`,
-`name.rsrc`, `..namedfork/rsrc`), and `UseResFile`, `CloseResFile`,
-`CurResFile`/`HomeResFile`, `Count1Types` and `Get1IxType` switch and enumerate
-open resource files; Power Tools' `Resources` XFCN uses these to list a stack's
-resources. Each external call starts with the stack's own resource fork
-current, as HyperCard does, while files opened by `OpenResFile` stay open by
-refnum for a later `CloseResFile`. That keeps `show1Map`'s `OpenResFile(I029)`
+`name.rsrc`, `..namedfork/rsrc`), falling back to the backing HFS image for a
+volume mounted by Linux's data-fork-only HFS driver; stack loading, named
+resources and QuickTime `moov` lookup all use that fallback. `UseResFile`,
+`CloseResFile`, `CurResFile`/`HomeResFile`, `Count1Types` and `Get1IxType`
+switch and enumerate open resource files; Power Tools' `Resources` XFCN uses
+these to list a stack's resources. Each external call starts with the
+stack's own resource fork current, as HyperCard does, while files opened by
+`OpenResFile` stay open by refnum for a later `CloseResFile`. That keeps
+`show1Map`'s `OpenResFile(I029)`
 from hiding Home's `PrevDepressed`/`NextButton`/`QuitButton` PICTs from
 `DrawPictRes empty,...` and the `ColorizeHC` update scripts. `GetVolInfo`/`HGetVInfo`
 expose a single read-only volume with a fixed 1 GiB / 512 MiB free geometry for
 `XDiskSpace`, and `GetFNum`/`RealFont` map the classic System font names for
 `FontExists`. The Rust unit tests cover sidecar selection, `OpenResFile`,
-volume parameters, resource-file switching/restoration and font lookup; the
-env-gated `zaccard-xcmdhost` test still runs `ColorizeHC` and `DrawPictRes`
-against the real Pyramids data end to end.
+volume parameters, resource-file switching/restoration, mounted-HFS
+catalog/backing-image lookup and font lookup; the env-gated `zaccard-xcmdhost`
+test still runs `ColorizeHC` and `DrawPictRes` against the real Pyramids data
+end to end.
 
 Other installed-library externals now work through the same traps and
 callbacks: `Search` uses IntlUtils `Pack6` (`IUMagString`/`IUMagIDString`) plus

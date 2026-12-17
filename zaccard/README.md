@@ -53,8 +53,11 @@ overlay refreshed from a 30 Hz timer. Live Qt mouse and key events are
 forwarded to the helper while an external is running. Sidecar resource forks
 are available to `OpenResFile`/`Resources`, each external call restores the
 stack's own resource fork as current (so `DrawPictRes empty,...` still finds
-the stack's named PICTs after a script opens another file), `GetVolInfo`/`HGetVInfo` answer
-`XDiskSpace`, and `GetFNum`/`RealFont` cover `FontExists`. QuickTime `moov`
+the stack's named PICTs after a script opens another file), and stacks or
+resources opened directly from a Linux-mounted HFS CD are read from the
+loop-backed CD image when the kernel mount exposes only data forks.
+`GetVolInfo`/`HGetVInfo` answer `XDiskSpace`, and `GetFNum`/`RealFont` cover
+`FontExists`. QuickTime `moov`
 metadata is read from data forks or resource-fork sidecars. QuickTime audio
 tracks (`raw ` 8-bit and 16-bit `twos`/`sowt` PCM) are decoded, resampled to
 44.1 kHz stereo and played through SDL while the movie runs, with seeks,
