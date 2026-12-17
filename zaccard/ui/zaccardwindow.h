@@ -154,6 +154,8 @@ public:
 	bool hasExternal(const std::string &name, bool function) override;
 	bool sendWindowMessage(const std::string &window, const std::string &message,
 		std::string &value, std::string &error) override;
+	/* Native Qt printing for an XCMD window's content pixmap. */
+	bool printXcmdWindow(const std::string &window, std::string &error);
 	bool windowProperty(const std::string &window, const std::string &property,
 		std::string &value) override;
 	bool setWindowProperty(const std::string &window, const std::string &property,

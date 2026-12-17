@@ -64,6 +64,8 @@ struct MockHost : Host {
 	int windowId = 0;
 	bool hasWindowResult = false;
 	bool windowVisibleResult = true;
+	std::string windowsList;
+	std::string windowVisibleQuery;
 
 	ObjectRef button() { return { ObjectRef::Kind::Button, false, cards[size_t(current)].id, 1 }; }
 	ObjectRef card(int i) { return { ObjectRef::Kind::Card, false, cards[size_t(i)].id, 0 }; }
@@ -217,8 +219,12 @@ struct MockHost : Host {
 	bool hasExternal(const std::string &name, bool function) override {
 		return !function && (name == "zacexternal" || name == "zacexternalfail");
 	}
+	std::string openWindows() override { return windowsList; }
 	bool hasWindow(const std::string &) override { return hasWindowResult; }
-	bool windowVisible(const std::string &) override { return windowVisibleResult; }
+	bool windowVisible(const std::string &name) override {
+		windowVisibleQuery = name;
+		return windowVisibleResult;
+	}
 	void showWindow(const std::string &name) override { shownWindow = name; windowVisibleResult = true; }
 	void hideWindow(const std::string &name) override { hiddenWindow = name; windowVisibleResult = false; }
 	void closeWindow(const std::string &name) override { closedWindow = name; hasWindowResult = false; }
@@ -752,6 +758,37 @@ static void testDeleteOutOfRangeAndMenu() {
 	CHECK_EQ(host.msg, "G024");
 }
 
+static void testTextWindowVisibleHelper() {
+	MockHost host;
+	Engine e(host);
+	host.engine = &e;
+	host.windowsList = "Home\rW1";
+	host.windowVisibleResult = true;
+	host.stackScript =
+		"function textWinVisible\r"
+		"  global winCounter\r"
+		"  if winCounter <= 0 then return false\r"
+		"  repeat with winNum = 1 to winCounter\r"
+		"    put \"W\"&winNum into winName\r"
+		"    if winName is in the windows then\r"
+		"      if the visible of window winName is true then return true\r"
+		"    end if\r"
+		"  end repeat\r"
+		"  return false\r"
+		"end textWinVisible\r"
+		"on setCounter\r"
+		"  global winCounter\r"
+		"  put 1 into winCounter\r"
+		"end setCounter";
+	Result r = e.send(host.stack(), "setCounter");
+	CHECK(r.ok);
+	const std::string v = eval(e, "textWinVisible()");
+	CHECK_EQ(v, "true");
+	CHECK_EQ(host.windowVisibleQuery, "W1");
+	CHECK_EQ(eval(e, "visible of window \"W1\" is true"), "true");
+	CHECK_EQ(host.windowVisibleQuery, "W1");
+}
+
 int main() {
 	testTokens();
 	testCompile();
@@ -763,6 +800,7 @@ int main() {
 	testPlaySoundCommand();
 	testXcmdWindows();
 	testDeleteOutOfRangeAndMenu();
+	testTextWindowVisibleHelper();
 	if (failures) {
 		fprintf(stderr, "%d failure(s)\n", failures);
 		return 1;

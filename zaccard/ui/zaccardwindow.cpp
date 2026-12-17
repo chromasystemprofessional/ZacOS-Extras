@@ -2760,6 +2760,9 @@ bool ZacCardWindow::sendWindowMessage(const std::string &window, const std::stri
 	 * text window even after one was closed from its title bar. */
 	if (!hasWindow(window)) return true;
 	if (!m_xcmd || !m_xcmd->running()) return false;
+	if (lowerAscii(message) == "print") {
+		return printXcmdWindow(window, error);
+	}
 	std::string helperError;
 	if (!m_xcmd->sendWindowMessage(window, message, value, helperError)) {
 		error = "The XCMD helper couldn't send to window \"" + window + "\": " + helperError;
@@ -2767,6 +2770,46 @@ bool ZacCardWindow::sendWindowMessage(const std::string &window, const std::stri
 	}
 	refreshXcmdSurface();
 	refresh();
+	return true;
+}
+
+bool ZacCardWindow::printXcmdWindow(const std::string &window, std::string &error) {
+	int width = 0, height = 0;
+	Bytes rgb;
+	bool found = false;
+	std::string helperError;
+	if (!m_xcmd || !m_xcmd->running()) return false;
+	if (!m_xcmd->windowSnapshot(window, width, height, rgb, found, helperError)) {
+		qWarning().noquote() << "XCMD window snapshot:" << toQString(helperError);
+		return true;
+	}
+	if (!found || width <= 0 || height <= 0 || rgb.size() < size_t(width) * size_t(height) * 3) {
+		return true;
+	}
+	QImage image(width, height, QImage::Format_RGB32);
+	for (int y = 0; y < height; y++) {
+		const uint8_t *src = rgb.data() + size_t(y) * size_t(width) * 3;
+		QRgb *dst = reinterpret_cast<QRgb *>(image.scanLine(y));
+		for (int x = 0; x < width; x++) {
+			dst[x] = qRgb(src[size_t(x) * 3], src[size_t(x) * 3 + 1], src[size_t(x) * 3 + 2]);
+		}
+	}
+	QPrinter printer(QPrinter::HighResolution);
+	printer.setColorMode(QPrinter::GrayScale);
+	QPrintDialog dialog(&printer, this);
+	dialog.setWindowTitle("Print Text Window");
+	if (dialog.exec() != QDialog::Accepted) {
+		return true;
+	}
+	QPainter painter(&printer);
+	if (!painter.isActive()) {
+		error = "The printer couldn’t be opened.";
+		return true;
+	}
+	const QRect page = printer.pageLayout().paintRectPixels(printer.resolution());
+	const QSize size = image.size().scaled(page.size(), Qt::KeepAspectRatio);
+	const QRect target(page.center() - QPoint(size.width() / 2, size.height() / 2), size);
+	painter.drawImage(target, image);
 	return true;
 }
 

@@ -76,19 +76,22 @@ QuickDraw text (TextWindow, dialogs and externals) remains readable.
 
 External windows are interactive: hit testing (`FindWindow`, `FindControl`,
 title-bar `TrackGoAway` and `FrontWindow`), classic 20-pixel title bars and
-close boxes, scrollbar drawing and synchronous `TrackControl` action callbacks
-let `TextWindow` and movie windows scroll, play and close. Clicks on its media
-icons and red link words route back to HyperTalk (`WinCommand`), including
-Home's map/photo/glossary links, slideshow navigation and video Quit;
-`ScrollRect` snapshots and clears to the background colour so transparent text
-does not smear. `ShowHide` keeps `VisibleOn`/`VisibleOff` window state in sync,
-messages to closed windows are silent no-ops, and the first visible stack
-opened at launch receives `startUp`. HyperTalk also accepts two-argument
-`doMenu` through stack handlers, dispatches `escape` on the Escape key, treats
-out-of-range `delete chunk` as a no-op, shares `push card`/`pop card` across
-stack windows so Help's Back button returns to the previous card, and keeps a
-background window's old card from receiving `closeCard` when navigation moves
-it to another card (preserving Pyramids' Home state across Slideshow/Video).
+close boxes, scrollbar drawing, synchronous `TrackControl` action callbacks and
+paused-handler scrollbar thumb dragging let `TextWindow` and movie windows
+scroll, play and close. Clicks on its media icons and red link words route
+back to HyperTalk (`WinCommand`), including Home's map/photo/glossary links,
+slideshow navigation and video Quit; `ScrollRect` snapshots and clears to the
+background colour so transparent text does not smear. `send print to window`
+prints an XCMD window's pixmap through Qt's print dialog. `ShowHide` keeps
+`VisibleOn`/`VisibleOff` window state in sync, messages to closed windows are
+silent no-ops, and the first visible stack opened at launch receives `startUp`.
+HyperTalk also accepts two-argument `doMenu` through stack handlers, dispatches
+`escape` on the Escape key, treats out-of-range `delete chunk` as a no-op,
+parses `the visible of window <name> is true` without swallowing `is true`,
+shares `push card`/`pop card` across stack windows so Help's Back button
+returns to the previous card, and keeps a background window's old card from
+receiving `closeCard` when navigation moves it to another card (preserving
+Pyramids' Home state across Slideshow/Video).
 
 ## Format research
 

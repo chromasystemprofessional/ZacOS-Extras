@@ -31,6 +31,7 @@ constexpr uint8_t kWindowClose = 10;
 constexpr uint8_t kWindowSend = 11;
 constexpr uint8_t kWindowProp = 12;
 constexpr uint8_t kWindowEvent = 13;
+constexpr uint8_t kWindowSnapshot = 14;
 
 std::string errnoText(const char *what) {
 	return std::string(what) + ": " + std::strerror(errno);
@@ -478,6 +479,42 @@ bool XcmdClient::windows(std::vector<WindowInfo> &out, std::string &error) {
 		info.visible = visible != 0;
 		out.push_back(std::move(info));
 	}
+	return true;
+}
+
+bool XcmdClient::windowSnapshot(const std::string &title, int &width, int &height,
+		Bytes &rgb, bool &found, std::string &error) {
+	width = 0;
+	height = 0;
+	rgb.clear();
+	found = false;
+	Bytes request{ kWindowSnapshot };
+	putBlob(request, title);
+	Bytes response;
+	if (!exchange(request, response, error)) {
+		stop();
+		return false;
+	}
+	if (response.empty() || response[0] != 0) {
+		error = responseError(response);
+		return false;
+	}
+	Cursor cursor{ response, 1 };
+	uint8_t available = 0;
+	if (!cursor.u8(available)) {
+		error = "malformed window snapshot from XCMD helper";
+		return false;
+	}
+	if (!available) return true;
+	uint16_t w = 0, h = 0;
+	if (!cursor.u16(w) || !cursor.u16(h) || !cursor.blob(rgb)) {
+		error = "malformed window snapshot from XCMD helper";
+		rgb.clear();
+		return false;
+	}
+	width = int(w);
+	height = int(h);
+	found = true;
 	return true;
 }
 

@@ -30,6 +30,10 @@ bool CardView::s_pixelClipboardCurrent = false;
 
 namespace {
 
+/* Window-event type ZacCard sends to a captured XCMD window while the mouse
+ * moves with the button held (see Windows TrackControl thumb dragging). */
+constexpr int16_t kXcmdDragMoveEvent = 1002;
+
 uint16_t macEventModifiers(Qt::KeyboardModifiers modifiers) {
 	uint16_t out = 0;
 	if (modifiers & Qt::ShiftModifier) out |= 0x0200;   // shiftKey
@@ -1357,9 +1361,16 @@ void CardView::enterEvent(QEnterEvent *) {
 }
 
 void CardView::mouseMoveEvent(QMouseEvent *e) {
-	if (m_xcmdClick) return;
-	if (m_window->xcmdBusy()) return;
 	const QPoint pos = e->position().toPoint();
+	if (m_xcmdClick) {
+		if (e->buttons() & Qt::LeftButton) {
+			std::string hitTitle;
+			m_window->forwardXcmdWindowEvent(m_xcmdWindow, kXcmdDragMoveEvent, 0, 0,
+				int16_t(pos.x()), int16_t(pos.y()), macEventModifiers(e->modifiers()), hitTitle);
+		}
+		return;
+	}
+	if (m_window->xcmdBusy()) return;
 	m_activity.restart();
 	updateCursor(pos);
 	if (m_selecting || m_movingSelection) {

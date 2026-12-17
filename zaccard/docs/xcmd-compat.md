@@ -58,6 +58,8 @@ page clicks through synchronous `TrackControl` action procedures;
 `ScrollRect` clearing/snapshot behavior; paragraph media icons and red
 link words revealing target icons; map/photo slideshow Prev/Next/Quit;
 glossary popups; Help Back; movie playback and Quit; title-bar close
-boxes on TextWindow and movie XCMD windows; the Escape/ESC quit dialog
-and `doMenu Quit`; and cross-window navigation preserving the Home
-window's state without stale `closeCard` messages.
+boxes on TextWindow and movie XCMD windows; scrollbar thumb dragging in
+both directions; the Escape/ESC quit dialog and `doMenu Quit`; sending
+`print` to a text window and cancelling Qt's print dialog; and
+cross-window navigation preserving the Home window's state without
+stale `closeCard` messages.

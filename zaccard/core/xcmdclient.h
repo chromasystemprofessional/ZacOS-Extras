@@ -58,6 +58,9 @@ public:
 		std::string title;
 	};
 	bool windows(std::vector<WindowInfo> &out, std::string &error);
+	/* Copy an XCMD window's content pixmap as RGB888 for native printing. */
+	bool windowSnapshot(const std::string &title, int &width, int &height, Bytes &rgb,
+		bool &found, std::string &error);
 	bool showWindow(const std::string &title, bool show, std::string &error);
 	bool closeWindow(const std::string &title, std::string &error);
 	bool sendWindowMessage(const std::string &title, const std::string &message,

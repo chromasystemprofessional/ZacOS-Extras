@@ -1460,7 +1460,7 @@ struct Engine::Impl {
 		}
 		if (w == "visible" && c.is("of", 1) && c.is("window", 2)) {
 			c.pos += 3;
-			const std::string name = expression(c, f);
+			const std::string name = concatenation(c, f);
 			return boolean(host.windowVisible(name));
 		}
 		/* "visible of msg box": Home's New Link saves and restores it. */
@@ -1567,7 +1567,10 @@ struct Engine::Impl {
 			}
 			if (c.is("window")) {
 				c.pos++;
-				const std::string window = expression(c, f);
+				/* A window name is an operand, not a full expression:
+				 * "the visible of window winName is true" must leave
+				 * `is true` for the enclosing comparison. */
+				const std::string window = concatenation(c, f);
 				if (prop == "visible") return boolean(host.windowVisible(window));
 				if (prop == "rect" || prop == "rectangle") {
 					/* XCMD movie windows report their rect through the XCMD;

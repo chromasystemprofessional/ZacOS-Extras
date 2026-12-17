@@ -383,9 +383,9 @@ mount/namespace changes and kernel-control syscalls. The rust integration test
 that ordinary volume reads succeed while ambient reads, writes to the volume
 and socket creation fail.
 
-Initial text editing in external windows, scrollbar thumb dragging, print
-routing through the full Qt window mirror, non-PCM QuickTime audio codecs and
-the MovieController UI remain.
+Text editing in external windows, wheel/keyboard forwarding into XCMD windows,
+the full Qt window mirror, non-PCM QuickTime audio codecs and the
+MovieController UI remain.
 
 ## Compatibility matrix
 
@@ -411,14 +411,22 @@ restoring the caller's registers, PC and SP; this keeps `TextWindow`'s
 line-pointer table in its absolute form for the duration of its event handler.
 `ScrollRect` snapshots the whole source rect, clears the rect to the background
 colour and copies the shifted overlap, so transparent-text redraws cannot
-smear. XCMD windows now render a 20-pixel title bar and close box above their
-content; `FindWindow` reports `inContent`/`inDrag`/`inGoAway`, `TrackGoAway`
-and `FrontWindow` are implemented, and title-bar hit testing is part of the
+smear. Scrollbar thumb presses pause the 68k handler inside `TrackControl` and
+resume it on mouseUp after drag updates (with saved CPU registers, stack and
+script frame), so dragging the thumb scrolls text in both directions. XCMD
+windows now render a 20-pixel title bar and close box above their content;
+`FindWindow` reports `inContent`/`inDrag`/`inGoAway`, `TrackGoAway` and
+`FrontWindow` are implemented, and title-bar hit testing is part of the
 compositor. Cross-window `go` suppresses `closeCard`/`closeBackground` on the
 background window's already-closed card, preserving Pyramids' Home state for
 its next Slideshow/Video card. Messages sent to a closed window are silent
 no-ops (which Pyramids' `showTextWin`/`hideTextWin` rely on), and the Escape
-key dispatches HyperTalk's `escape` message. The QuickDraw `Pt2Rect` trap was
+key dispatches HyperTalk's `escape` message. `the visible of window <name>`
+parses the window name as an operand instead of swallowing a following `is
+true`, so Pyramids' `textWinVisible` returns true and its Print button reaches
+`send print to window W1`; the helper returns an RGB snapshot of the window's
+content pixmap and ZacCard prints it through its Qt print dialog. The QuickDraw
+`Pt2Rect` trap was
 added for `TextWindow`'s scrolling layout, and callback request 2 now answers
 `the version`/`the long version` so QuickTime-aware XCMDs get past their
 HyperCard version gate. The register Memory Manager trap `_HandAndHand`
@@ -428,8 +436,9 @@ with legacy PCM audio tracks now play sound through the helper's per-screen
 audio stream and ZacCard's SDL output. Guest-supplied lengths in memory reads
 and returned string handles are also bounded so malformed 68k results (for
 example `PlayMovie`'s bogus handle) report an error instead of aborting the
-helper. Rust tests cover synchronous `TrackControl` action calls and
-`ScrollRect` clearing/overlap; ZacCard window tests cover title-bar hit tests,
+helper. Rust tests cover synchronous `TrackControl` action calls, suspended
+thumb-drag handlers, `ScrollRect` clearing/overlap and window snapshots;
+ZacCard HyperTalk/window tests cover the `visible of window` operand parse,
 Escape delivery, missing-window sends and cross-window `closeCard` suppression.
 
 Resource and file lookups now cover the common stack helpers too. `OpenResFile`
