@@ -95,6 +95,7 @@ private:
 	QImage m_image;
 	bool m_xcmdClick = false;
 	std::string m_xcmdWindow;
+	std::string m_xcmdFocusWindow;
 	Track m_track = Track::None;
 	bool m_trackBackground = false;
 	int m_trackPart = 0;

@@ -33,6 +33,7 @@ namespace {
 /* Window-event type ZacCard sends to a captured XCMD window while the mouse
  * moves with the button held (see Windows TrackControl thumb dragging). */
 constexpr int16_t kXcmdDragMoveEvent = 1002;
+constexpr int16_t kXcmdWheelEvent = 1003;
 
 uint16_t macEventModifiers(Qt::KeyboardModifiers modifiers) {
 	uint16_t out = 0;
@@ -756,9 +757,11 @@ void CardView::mousePressEvent(QMouseEvent *e) {
 				int16_t(pos.x()), int16_t(pos.y()), modifiers, hitTitle)) {
 			m_xcmdClick = true;
 			m_xcmdWindow = hitTitle;
+			m_xcmdFocusWindow = hitTitle;
 			return;
 		}
 	}
+	m_xcmdFocusWindow.clear();
 	m_window->postXcmdEvent(1, 0, int16_t(pos.x()), int16_t(pos.y()), modifiers);
 	if (m_window->xcmdBusy()) return;
 	m_activity.restart();
@@ -1491,9 +1494,21 @@ void CardView::mouseDoubleClickEvent(QMouseEvent *e) {
 
 void CardView::wheelEvent(QWheelEvent *e) {
 	if (m_window->xcmdBusy()) return;
+	const QPoint pos = e->position().toPoint();
+	const int dy = e->angleDelta().y();
+	if (dy != 0) {
+		/* Positive steps scroll down through an XCMD window's scrollbar. */
+		const int steps = dy < 0 ? std::max(1, (-dy) / 120) : -std::max(1, dy / 120);
+		std::string hitTitle;
+		if (m_window->forwardXcmdWindowEvent(std::string(), kXcmdWheelEvent,
+				uint32_t(int32_t(steps)), 0, int16_t(pos.x()), int16_t(pos.y()),
+				macEventModifiers(e->modifiers()), hitTitle)) {
+			return;
+		}
+	}
 	m_activity.restart();
 	bool background = false;
-	const Part *part = partAt(e->position().toPoint(), background);
+	const Part *part = partAt(pos, background);
 	if (!part || part->isButton || part->style != PartStyle::Scrolling) return;
 	const int line = m_window->renderer().fieldLineHeight(m_window->card(), *part, background);
 	scrollField(background, part->id, e->angleDelta().y() > 0 ? -line : line);
@@ -1501,9 +1516,9 @@ void CardView::wheelEvent(QWheelEvent *e) {
 
 void CardView::keyPressEvent(QKeyEvent *e) {
 	const uint32_t message = macKeyMessage(e, true);
+	const uint16_t modifiers = macEventModifiers(e->modifiers());
 	if (message != 0) {
-		m_window->postXcmdEvent(e->isAutoRepeat() ? 5 : 3, message, 0, 0,
-			macEventModifiers(e->modifiers()));
+		m_window->postXcmdEvent(e->isAutoRepeat() ? 5 : 3, message, 0, 0, modifiers);
 	}
 	if (m_window->xcmdBusy()) return;
 	m_activity.restart();
@@ -1552,6 +1567,14 @@ void CardView::keyPressEvent(QKeyEvent *e) {
 		}
 		return;
 	}
+	if (!m_xcmdFocusWindow.empty() && message != 0) {
+		std::string hitTitle;
+		if (m_window->forwardXcmdWindowEvent(m_xcmdFocusWindow,
+				e->isAutoRepeat() ? 5 : 3, message, 0, 0, 0, modifiers, hitTitle)) {
+			return;
+		}
+		m_xcmdFocusWindow.clear();
+	}
 	if ((e->key() == Qt::Key_Delete || e->key() == Qt::Key_Backspace) &&
 			(m_window->renderState().tool == Tool::Button ||
 				m_window->renderState().tool == Tool::Field)) {
@@ -1578,8 +1601,17 @@ void CardView::keyPressEvent(QKeyEvent *e) {
 
 void CardView::keyReleaseEvent(QKeyEvent *e) {
 	const uint32_t message = macKeyMessage(e, false);
+	const uint16_t modifiers = macEventModifiers(e->modifiers());
 	if (message != 0) {
-		m_window->postXcmdEvent(4, message, 0, 0, macEventModifiers(e->modifiers()));
+		m_window->postXcmdEvent(4, message, 0, 0, modifiers);
+		if (!m_window->xcmdBusy() && !m_xcmdFocusWindow.empty()) {
+			std::string hitTitle;
+			if (m_window->forwardXcmdWindowEvent(m_xcmdFocusWindow, 4, message, 0, 0, 0,
+					modifiers, hitTitle)) {
+				return;
+			}
+			m_xcmdFocusWindow.clear();
+		}
 	}
 	if (m_window->xcmdBusy()) return;
 	m_activity.restart();

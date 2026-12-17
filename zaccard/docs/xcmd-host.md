@@ -383,9 +383,8 @@ mount/namespace changes and kernel-control syscalls. The rust integration test
 that ordinary volume reads succeed while ambient reads, writes to the volume
 and socket creation fail.
 
-Text editing in external windows, wheel/keyboard forwarding into XCMD windows,
-the full Qt window mirror, non-PCM QuickTime audio codecs and the
-MovieController UI remain.
+Text editing in external windows, the full Qt window mirror, non-PCM QuickTime
+audio codecs and the MovieController UI remain.
 
 ## Compatibility matrix
 
@@ -413,8 +412,13 @@ line-pointer table in its absolute form for the duration of its event handler.
 colour and copies the shifted overlap, so transparent-text redraws cannot
 smear. Scrollbar thumb presses pause the 68k handler inside `TrackControl` and
 resume it on mouseUp after drag updates (with saved CPU registers, stack and
-script frame), so dragging the thumb scrolls text in both directions. XCMD
-windows now render a 20-pixel title bar and close box above their content;
+script frame), so dragging the thumb scrolls text in both directions. Mouse
+wheel events over an XCMD window become synthetic scrollbar arrow clicks
+(one line per notch); clicking an XCMD window focuses it for keyboard events,
+and arrow/PageUp/PageDown keys click the matching scrollbar arrows/page track
+while other keys are forwarded as classic keyDown/keyUp events to the owning
+XCMD. XCMD windows now render a 20-pixel title bar and close box above their
+content;
 `FindWindow` reports `inContent`/`inDrag`/`inGoAway`, `TrackGoAway` and
 `FrontWindow` are implemented, and title-bar hit testing is part of the
 compositor. Cross-window `go` suppresses `closeCard`/`closeBackground` on the
@@ -437,9 +441,10 @@ audio stream and ZacCard's SDL output. Guest-supplied lengths in memory reads
 and returned string handles are also bounded so malformed 68k results (for
 example `PlayMovie`'s bogus handle) report an error instead of aborting the
 helper. Rust tests cover synchronous `TrackControl` action calls, suspended
-thumb-drag handlers, `ScrollRect` clearing/overlap and window snapshots;
-ZacCard HyperTalk/window tests cover the `visible of window` operand parse,
-Escape delivery, missing-window sends and cross-window `closeCard` suppression.
+thumb-drag handlers, scrollbar click-point geometry, `ScrollRect` clearing/
+overlap and window snapshots; ZacCard HyperTalk/window tests cover the
+`visible of window` operand parse, Escape delivery, missing-window sends and
+cross-window `closeCard` suppression.
 
 Resource and file lookups now cover the common stack helpers too. `OpenResFile`
 resolves Mac paths against the mounted volume and loads sidecar resource forks

@@ -78,7 +78,10 @@ External windows are interactive: hit testing (`FindWindow`, `FindControl`,
 title-bar `TrackGoAway` and `FrontWindow`), classic 20-pixel title bars and
 close boxes, scrollbar drawing, synchronous `TrackControl` action callbacks and
 paused-handler scrollbar thumb dragging let `TextWindow` and movie windows
-scroll, play and close. Clicks on its media icons and red link words route
+scroll, play and close. Mouse-wheel scrolling and focused-window
+arrow/PageUp/PageDown scrolling work through synthetic scrollbar clicks, while
+other keys are forwarded to the focused XCMD window. Clicks on its media icons
+and red link words route
 back to HyperTalk (`WinCommand`), including Home's map/photo/glossary links,
 slideshow navigation and video Quit; `ScrollRect` snapshots and clears to the
 background colour so transparent text does not smear. `send print to window`
