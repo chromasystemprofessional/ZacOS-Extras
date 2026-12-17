@@ -279,6 +279,32 @@ QImage CardRenderer::render(int cardIndex, const RenderState &state) {
 		image = mergeColor(image, colorOverlay(m_stack, card, bg));
 		p.begin(&image);
 	}
+	if (!state.externalOverlay.isNull()) {
+		p.end();
+		const QImage bwMask = image;
+		/* Redo the card's black ink over the external layer: ColorizeHC's
+		 * CopyBits patch used OR mode so black stayed black and white let
+		 * the colour image through. */
+		const QImage overlay = state.externalOverlay.format() == QImage::Format_RGB32
+			? state.externalOverlay
+			: state.externalOverlay.convertToFormat(QImage::Format_RGB32);
+		const int w = std::min(image.width(), overlay.width());
+		const int h = std::min(image.height(), overlay.height());
+		for (int y = 0; y < h; y++) {
+			const QRgb *bwLine = reinterpret_cast<const QRgb *>(bwMask.constScanLine(y));
+			const QRgb *ovLine = reinterpret_cast<const QRgb *>(overlay.constScanLine(y));
+			QRgb *dst = reinterpret_cast<QRgb *>(image.scanLine(y));
+			for (int x = 0; x < w; x++) {
+				if ((bwLine[x] & 0xFFFFFF) == 0) {
+					dst[x] = qRgb(0, 0, 0);
+					continue;
+				}
+				const QRgb ov = ovLine[x] & 0xFFFFFF;
+				if (ov != 0xFFFFFF) dst[x] = 0xFF000000u | ov;
+			}
+		}
+		p.begin(&image);
+	}
 
 	/* The Button and Field tools outline what they can select. */
 	if (state.tool == Tool::Button || state.tool == Tool::Field) {

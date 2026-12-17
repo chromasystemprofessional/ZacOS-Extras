@@ -82,6 +82,19 @@ static void testSynthetic() {
 
 	/* out-of-range cards are blank, not a crash */
 	CHECK(renderer.render(99, RenderState()).size() == QSize(512, 342));
+
+	/* An XCMD colour overlay replaces white card areas with its colours but
+	 * the card's black ink stays on top. */
+	state = RenderState();
+	QImage layer(512, 342, QImage::Format_RGB32);
+	layer.fill(qRgb(255, 255, 255));
+	layer.setPixel(40, 10, qRgb(255, 0, 0));
+	layer.setPixel(500, 330, qRgb(0, 200, 0));
+	CHECK(!black(one, 500, 330));
+	state.externalOverlay = layer;
+	const QImage overlaid = renderer.render(0, state);
+	CHECK(black(overlaid, 40, 10));
+	CHECK(overlaid.pixel(500, 330) == qRgb(0, 200, 0));
 }
 
 static void testBuiltinIcon() {

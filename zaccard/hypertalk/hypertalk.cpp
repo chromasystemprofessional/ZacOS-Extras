@@ -494,8 +494,22 @@ std::string chunkPut(const std::string &text, ChunkType type, int from, int to,
 }
 
 std::string ObjectRef::key() const {
-	return std::to_string(int(kind)) + (backgroundPart ? "b" : "c") + std::to_string(layerId) + ":"
+	return std::to_string(stackWindow) + ":" + std::to_string(int(kind))
+		+ (backgroundPart ? "b" : "c") + std::to_string(layerId) + ":"
 		+ std::to_string(partId);
+}
+
+/* HyperCard globals belong to the application, not to one stack window. */
+static std::map<std::string, std::string> &sharedGlobals() {
+	static std::map<std::string, std::string> globals;
+	return globals;
+}
+
+/* `push card` / `pop card` are also application-wide, so Help opened from
+ * Wonder can pop back to the card that was pushed before the stack changed. */
+static std::vector<ObjectRef> &sharedPushedCards() {
+	static std::vector<ObjectRef> cards;
+	return cards;
 }
 
 /* ---- the interpreter --------------------------------------------------- */
@@ -664,7 +678,10 @@ struct Engine::Impl {
 			return true;
 		}
 		int guard = 0;
+		ObjectRef lastStack;
+		ObjectRef first = object;
 		while (object.valid() && guard++ < 16) {
+			if (object.kind == ObjectRef::Kind::Stack) lastStack = object;
 			if (auto script = scriptFor(object)) {
 				const Handler *handler = script->find(message, function);
 				if (!script->error.empty() && !handler) {
@@ -684,6 +701,37 @@ struct Engine::Impl {
 				}
 			}
 			object = host.parent(object);
+		}
+		/* HyperCard puts the Home stack at the bottom of every message
+		 * path.  Pyramids keeps showPict, showText, show1Map and the
+		 * slideshow helpers in its custom Home stack, invoked from cards
+		 * in Wonder and other stacks. */
+		const bool alreadyHome = first.kind == ObjectRef::Kind::Stack
+			&& host.script(first) == host.stackScript("Home");
+		if (!alreadyHome) {
+			const std::string text = host.stackScript("Home");
+			if (!text.empty()) {
+				auto &slot = e.m_scripts["@home"];
+				if (!slot.second || slot.first != text) {
+					slot.first = text;
+					slot.second = std::make_shared<Script>(compile(text));
+				}
+				if (slot.second) {
+					const Handler *handler = slot.second->find(message, function);
+					if (handler) {
+						Frame frame;
+						frame.me = lastStack.valid() ? lastStack : first;
+						frame.target = target;
+						frame.params = args;
+						frame.handler = message;
+						const Flow flow = run(*handler, frame);
+						if (flow != Flow::Pass) {
+							value = frame.returnValue;
+							return true;
+						}
+					}
+				}
+			}
 		}
 		return false;
 	}
@@ -810,10 +858,10 @@ struct Engine::Impl {
 
 	std::string *variable(Frame &frame, const std::string &name, bool create) {
 		if (frame.globals.count(name)) {
-			auto it = e.m_globals.find(name);
-			if (it == e.m_globals.end()) {
+			auto it = sharedGlobals().find(name);
+			if (it == sharedGlobals().end()) {
 				if (!create) return nullptr;
-				it = e.m_globals.emplace(name, "").first;
+				it = sharedGlobals().emplace(name, "").first;
 			}
 			return &it->second;
 		}
@@ -885,7 +933,7 @@ struct Engine::Impl {
 	}
 
 	std::string applyChunk(const ChunkSpec &spec, const std::string &text) {
-		int from, to;
+		int from = 1, to = 1;
 		resolveChunk(spec, text, from, to);
 		return chunkGet(text, spec.type, from, to, delimiter());
 	}
@@ -960,7 +1008,7 @@ struct Engine::Impl {
 		if (index >= chunks.size()) {
 			return mode == 1 ? text + value : mode == 2 ? value + text : value;
 		}
-		int from, to;
+		int from = 1, to = 1;
 		resolveChunk(chunks[index], text, from, to);
 		if (index + 1 == chunks.size()) {
 			return chunkPut(text, chunks[index].type, from, to, value, mode, delimiter());
@@ -1037,11 +1085,13 @@ struct Engine::Impl {
 		if (!hasOrdinal) {
 			if (c.accept("id")) {
 				spec.by = ObjectSpec::By::Id;
-				spec.value = factor(c, frame);
+				spec.value = concatenation(c, frame);
 			} else if (spec.type == ObjectSpec::Type::Stack && (c.atEnd() || !startsFactor(c))) {
 				spec.by = ObjectSpec::By::This;
 			} else if (startsFactor(c)) {
-				spec.value = factor(c, frame);
+				/* Object names can be concatenations: Pyramids writes
+				 * "go cd whichCard of stack VolumName&\"Wonder\"". */
+				spec.value = concatenation(c, frame);
 				double n;
 				spec.by = toNumber(spec.value, n) ? ObjectSpec::By::Number : ObjectSpec::By::Name;
 			} else if (spec.type == ObjectSpec::Type::Card || spec.type == ObjectSpec::Type::Background) {
@@ -1515,10 +1565,18 @@ struct Engine::Impl {
 				c.pos++;
 				return "0.0";
 			}
-			if (prop == "visible" && c.is("window")) {
+			if (c.is("window")) {
 				c.pos++;
 				const std::string window = expression(c, f);
-				return boolean(host.windowVisible(window));
+				if (prop == "visible") return boolean(host.windowVisible(window));
+				if (prop == "rect" || prop == "rectangle") {
+					/* XCMD movie windows report their rect through the XCMD;
+					 * fall back to the generic property hook below. */
+				}
+				std::string value;
+				if (host.windowProperty(window, prop, value)) return value;
+				if (prop == "visible") return boolean(host.windowVisible(window));
+				fail("ZacCard can't get the " + prop + " of that window yet.");
 			}
 			/* Color Tools inspects Home's script from its own window. */
 			if (prop == "script" && c.is("stack")) {
@@ -1652,6 +1710,10 @@ struct Engine::Impl {
 		if (prop == "lockscreen") return "false";
 		if (prop == "mouse") return host.mouseDown() ? "down" : "up";
 		if (prop == "diskspace") return std::to_string(host.freeDiskSpace());
+		/* HyperCard reports "done" once its sound playback finishes. ZacCard's
+		 * HyperCard `play` command accepts sound cues silently, so sounds are
+		 * immediately done; Pyramids' SlideShowCard idle checks this. */
+		if (prop == "sound") return "done";
 		/* Plenty of room for the old memory checks (handbook p. 749). */
 		if (prop == "heapspace" || prop == "stackspace") return std::to_string(16 * 1024 * 1024);
 		if (prop == "longwindowtitles") return "false";
@@ -1754,6 +1816,11 @@ struct Engine::Impl {
 		if (dispatch(f.me, name, args, true, f.me, value)) {
 			return value;
 		}
+		std::string externalError;
+		if (host.external(name, args, true, value, externalError)) {
+			if (!externalError.empty()) fail(externalError);
+			return value;
+		}
 		fail("Can't understand " + quoted(name) + ".");
 	}
 
@@ -1778,7 +1845,13 @@ struct Engine::Impl {
 		std::vector<std::string> args;
 		if (c.atEnd()) return args;
 		do {
-			args.push_back(expression(c, f));
+			// HyperCard allowed omitted middle arguments ("cmd a,,c"), which
+			// arrive as empty strings.
+			if (c.atEnd() || (c.peek()->kind == Token::Op && c.peek()->text == ",")) {
+				args.push_back("");
+			} else {
+				args.push_back(expression(c, f));
+			}
 		} while (c.accept(","));
 		return args;
 	}
@@ -1790,6 +1863,10 @@ struct Engine::Impl {
 		std::vector<std::string> args;
 		if (c.atEnd()) return args;
 		do {
+			if (c.atEnd() || (c.peek()->kind == Token::Op && c.peek()->text == ",")) {
+				args.push_back("");
+				continue;
+			}
 			const Token *t = c.peek();
 			const bool alone = !c.peek(1) || c.peek(1)->kind == Token::Newline
 				|| (c.peek(1)->kind == Token::Op && c.peek(1)->text == ",");
@@ -1926,6 +2003,13 @@ struct Engine::Impl {
 			for (int i = 0; i < std::min(times, 10); i++) host.beep();
 			return Flow::Normal;
 		}
+		if (name == "play") {
+			/* HyperCard's sound command. ZacCard has no sound playback yet;
+			 * accepting it silently lets cleanup handlers such as Pyramids'
+			 * "play stop" finish their work. */
+			c.pos = c.t.size();
+			return Flow::Normal;
+		}
 		if (name == "find") {
 			bool whole = false;
 			if (c.accept("whole")) {
@@ -2059,15 +2143,28 @@ struct Engine::Impl {
 					const std::string text = containerValue(k, f);
 					int from = 1, to = 1;
 					resolveChunk(spec, text, from, to);
-					store(k, f, text.substr(0, size_t(from - 1)) + text.substr(size_t(to)), 0);
+					const int count = chunkCount(text, spec.type, delimiter());
+					if (count <= 0 || from < 1 || from > count) return Flow::Normal;
+					if (to > count) to = count;
+					if (to < from) to = from;
+					store(k, f, chunkPut(text, spec.type, from, to, "", 0, delimiter()), 0);
 					return Flow::Normal;
 				}
 			}
 		}
 		if (name == "domenu") {
-			const std::string item = c.atEnd() ? std::string() : expression(c, f);
+			/* `doMenu menuItem[, menuName]` is both a command and a message:
+			 * a stack handler such as Home's `on doMenu menuItem, menuName`
+			 * runs first, and `pass doMenu` reaches HyperCard's own menu. */
+			const std::vector<std::string> args = handlerArguments(c, f);
 			endOfCommand(c, name);
-			host.doMenu(item);
+			std::string value;
+			if (dispatch(f.me, name, args, false, f.target, value)) {
+				e.m_result = value;
+				return Flow::Normal;
+			}
+			host.doMenu(args.empty() ? std::string() : args[0]);
+			e.m_result = "";
 			return Flow::Normal;
 		}
 		if (name == "enable" || name == "disable") {
@@ -2204,7 +2301,17 @@ struct Engine::Impl {
 			const std::string message = expression(c, f);
 			ObjectRef target = f.me;
 			if (c.accept("to")) {
-				if (c.isAny({ "hypercard", "zaccard" })) {
+				if (c.accept("window")) {
+					const std::string window = expression(c, f);
+					endOfCommand(c, name);
+					std::string value, externalError;
+					if (!host.sendWindowMessage(window, message, value, externalError)) {
+						fail("No such window.");
+					}
+					if (!externalError.empty()) fail(externalError);
+					e.m_result = value;
+					return Flow::Normal;
+				} else if (c.isAny({ "hypercard", "zaccard" })) {
 					c.pos++;
 					target = ObjectRef();
 				} else {
@@ -2226,7 +2333,9 @@ struct Engine::Impl {
 				objectReference(c, f, card, true);
 			}
 			endOfCommand(c, name);
-			if (e.m_pushedCards.size() < 20) e.m_pushedCards.push_back(card);
+			if (card.stackWindow == 0) card.stackWindow = host.hostWindowId();
+			std::vector<ObjectRef> &pushed = sharedPushedCards();
+			if (pushed.size() < 20) pushed.push_back(card);
 			return Flow::Normal;
 		}
 		if (name == "pop") {
@@ -2237,9 +2346,10 @@ struct Engine::Impl {
 			const bool into = c.accept("into") || c.accept("after") || c.accept("before");
 			if (into) destination = container(c, f);
 			endOfCommand(c, name);
-			if (!e.m_pushedCards.empty()) {
-				const ObjectRef card = e.m_pushedCards.back();
-				e.m_pushedCards.pop_back();
+			std::vector<ObjectRef> &pushed = sharedPushedCards();
+			if (!pushed.empty()) {
+				const ObjectRef card = pushed.back();
+				pushed.pop_back();
 				if (into) {
 					std::string name;
 					if (!host.property(card, "long name", name)) name = objectName(card);
@@ -2270,8 +2380,8 @@ struct Engine::Impl {
 			if (args.size() > 2) x = int(number(args[2]));
 			if (args.size() > 3) y = int(number(args[3]));
 			host.showTemplatePalette(top, bottom, x, y);
-			e.m_globals["havestacktemplatepal"] = "true";
-			e.m_globals["stacktemplatepalloc"] = std::to_string(x) + "," + std::to_string(y);
+			sharedGlobals()["havestacktemplatepal"] = "true";
+			sharedGlobals()["stacktemplatepalloc"] = std::to_string(x) + "," + std::to_string(y);
 			return Flow::Normal;
 		}
 		/* Native Super Grouper and Window Manager replace Power Tools'
@@ -2304,8 +2414,8 @@ struct Engine::Impl {
 			if (args.size() > 1) x = int(number(args[1]));
 			if (args.size() > 2) y = int(number(args[2]));
 			host.showGeneralPalette(center, x, y);
-			e.m_globals["havegeneralpalette"] = "true";
-			e.m_globals["generalpaletteloc"] = std::to_string(x) + "," + std::to_string(y);
+			sharedGlobals()["havegeneralpalette"] = "true";
+			sharedGlobals()["generalpaletteloc"] = std::to_string(x) + "," + std::to_string(y);
 			return Flow::Normal;
 		}
 		if (name == "opencolortools") {
@@ -2335,6 +2445,15 @@ struct Engine::Impl {
 		 * through handlers the first one calls; ReadyMade Buttons uses
 		 * "top of target" inside currentLine, called from goCard. */
 		if (dispatch(f.me, name, args, false, f.target, value)) {
+			e.m_result = value;
+			return Flow::Normal;
+		}
+		/* An XCMD is a global command, not a handler on the message path.
+		 * The host owns its execution; a refusal here preserves HyperCard's
+		 * usual error for a command nobody knows. */
+		std::string externalError;
+		if (host.external(name, args, false, value, externalError)) {
+			if (!externalError.empty()) fail(externalError);
 			e.m_result = value;
 			return Flow::Normal;
 		}
@@ -2376,6 +2495,12 @@ struct Engine::Impl {
 		}
 		std::string value;
 		if (parsed && target.valid() && dispatch(target, name, args, false, target, value)) {
+			e.m_result = value;
+			return;
+		}
+		std::string externalError;
+		if (parsed && host.external(name, args, false, value, externalError)) {
+			if (!externalError.empty()) fail(externalError);
 			e.m_result = value;
 			return;
 		}
@@ -2591,6 +2716,25 @@ struct Engine::Impl {
 			host.showMessageBox(truth(value));
 			return;
 		}
+		if (c.is("of") && c.is("window", 1)) {
+			c.pos += 2;
+			const std::string window = expression(c, f);
+			c.expect("to", "Can't understand arguments of command set.");
+			const std::string value = expression(c, f);
+			std::string full = value;
+			while (c.accept(",")) full += "," + expression(c, f);
+			endOfCommand(c, "set");
+			if (prop == "visible") {
+				if (truth(full)) host.showWindow(window);
+				else host.hideWindow(window);
+				return;
+			}
+			std::string error;
+			if (!host.setWindowProperty(window, prop, full, error)) {
+				fail(error.empty() ? "No such window." : error);
+			}
+			return;
+		}
 		ObjectRef ref;
 		const bool ofObject = c.accept("of");
 		if (ofObject) objectReference(c, f, ref, true);
@@ -2656,6 +2800,25 @@ Result Engine::send(const ObjectRef &target, const std::string &message,
 	return result;
 }
 
+Result Engine::sendTextMessage(const std::string &message) {
+	Result result;
+	Impl impl(*this);
+	if (m_depth == 0) m_steps = 0;
+	Frame frame;
+	frame.me = frame.target = m_host.thisCard();
+	frame.handler = "msg";
+	try {
+		impl.sendText(message, frame.me, frame);
+		result.handled = true;
+		result.value = m_result;
+	} catch (const ScriptError &err) {
+		result = failure(err);
+	} catch (const ExitAll &) {
+		result.handled = true;
+	}
+	return result;
+}
+
 Result Engine::runMessageBox(const std::string &line) {
 	Result result;
 	Impl impl(*this);
@@ -2674,7 +2837,8 @@ Result Engine::runMessageBox(const std::string &line) {
 	try {
 		const Token &first = statement[0];
 		bool isCommand = first.kind == Token::Word
-			&& (kBuiltinCommands.count(first.lower) || kUnsupportedCommands.count(first.lower));
+			&& (kBuiltinCommands.count(first.lower) || kUnsupportedCommands.count(first.lower)
+				|| m_host.hasExternal(first.lower, false));
 		if (!isCommand && first.kind == Token::Word) {
 			/* a handler somewhere on the path makes it a command */
 			for (ObjectRef o = frame.me; o.valid(); o = m_host.parent(o)) {

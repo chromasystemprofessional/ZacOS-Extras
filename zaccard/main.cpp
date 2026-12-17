@@ -17,6 +17,7 @@
 #include "cardrenderer.h"
 #include "macfile.h"
 #include "stack.h"
+#include "xcmd.h"
 #include "zaccardwindow.h"
 
 using namespace zaccard;
@@ -54,6 +55,16 @@ static int printInfo(const QString &path) {
 		versionString(stack->modifiedVersion).c_str());
 	printf("size: %dx%d\ncards: %zu\nbackgrounds: %zu\nresources: %zu\n", stack->width, stack->height,
 		stack->cards.size(), stack->backgrounds.size(), stack->resources.all().size());
+	const auto externals = externalResources(*stack);
+	if (!externals.empty()) {
+		printf("externals: %zu", externals.size());
+		for (const ExternalResource &external : externals) {
+			const std::string name = external.name.empty()
+				? "id " + std::to_string(external.id) : macRomanToUtf8(external.name);
+			printf(" %s:%s", externalKind(external).c_str(), name.c_str());
+		}
+		printf("\n");
+	}
 	for (size_t i = 0; i < stack->cards.size(); i++) {
 		const Card &c = stack->cards[i];
 		printf("card %zu: id %d, bkgnd %d, %zu parts, name \"%s\"\n", i + 1, c.id, c.backgroundId,
@@ -120,8 +131,20 @@ int main(int argc, char **argv) {
 	}
 
 	ZacCardWindow::scriptsEnabled = !parser.isSet(noScripts);
-	for (const QString &path : stacks) {
-		ZacCardWindow::open(path);
+	/* HyperCard loads its Home stack behind the stack being opened;
+	 * when both are named on the command line, keep Home as the
+	 * script/resource library and open it first so the other stack's
+	 * openStack/openCard handlers can call Home's handlers. */
+	auto isLibraryHome = [&](const QString &path) {
+		return stacks.size() > 1
+			&& QFileInfo(path).fileName().compare("Home", Qt::CaseInsensitive) == 0;
+	};
+	for (int pass = 0; pass < 2; pass++) {
+		for (const QString &path : stacks) {
+			if (isLibraryHome(path) == (pass == 0)) {
+				ZacCardWindow::open(path, !isLibraryHome(path));
+			}
+		}
 	}
 	if (stacks.isEmpty()) {
 		ZacCardWindow::createBlank();

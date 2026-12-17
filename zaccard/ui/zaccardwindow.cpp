@@ -1,8 +1,10 @@
 #include "zaccardwindow.h"
 
 #include "alert.h"
+#include "audiooutput.h"
 #include "cardview.h"
 #include "palettes.h"
+#include "xcmd.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -149,6 +151,8 @@ void erasePart(Stack &stack, Layer &layer, int id, bool background) {
 
 } // namespace
 
+static std::string xcmdVolumeRoot(const QString &path);
+
 bool ZacCardWindow::scriptsEnabled = true;
 
 ZacCardWindow *ZacCardWindow::active() {
@@ -170,7 +174,32 @@ void ZacCardWindow::setTool(Tool tool) {
 	ToolsPalette::instance()->update();
 }
 
-ZacCardWindow *ZacCardWindow::open(const QString &path) {
+static bool isHomeStackPath(const QString &path) {
+	const QFileInfo fi(path);
+	if (fi.isDir()) return false;
+	const QString suffix = fi.suffix().toLower();
+	if (suffix == "rsrc" || suffix == "finf") return false;
+	return fi.fileName().compare("Home", Qt::CaseInsensitive) == 0
+		|| fi.completeBaseName().compare("Home", Qt::CaseInsensitive) == 0;
+}
+
+static QString siblingHomePath(const QString &path) {
+	const QFileInfo fi(path);
+	QDir dir = fi.absoluteDir();
+	const QFileInfoList entries = dir.entryInfoList(QDir::Files, QDir::Name);
+	for (const QFileInfo &entry : entries) {
+		if (entry.fileName().startsWith('.')) continue;
+		const QString suffix = entry.suffix().toLower();
+		if (suffix == "rsrc" || suffix == "finf") continue;
+		if (entry.fileName().compare("Home", Qt::CaseInsensitive) == 0
+				|| entry.completeBaseName().compare("Home", Qt::CaseInsensitive) == 0) {
+			return entry.absoluteFilePath();
+		}
+	}
+	return {};
+}
+
+ZacCardWindow *ZacCardWindow::open(const QString &path, bool show) {
 	/* Already open: bring it forward, as HyperCard did. */
 	const QString canonical = QFileInfo(path).canonicalFilePath();
 	for (ZacCardWindow *w : s_windows) {
@@ -188,18 +217,51 @@ ZacCardWindow *ZacCardWindow::open(const QString &path) {
 			.arg(QFileInfo(path).fileName(), QString::fromStdString(error)), "OK", QString());
 		return nullptr;
 	}
+	/* The first stack the user sees at launch receives HyperCard's startUp
+	 * message (Click Me uses it to initialise globals such as `showing` and
+	 * check memory/QuickTime).  Hidden helper stacks opened below do not. */
+	bool firstVisible = false;
+	if (show) {
+		firstVisible = true;
+		for (ZacCardWindow *open : s_windows) {
+			if (open->isVisible()) {
+				firstVisible = false;
+				break;
+			}
+		}
+	}
+	/* HyperCard keeps its Home stack loaded behind whatever stack the user
+	 * opens: Click Me's openCard calls PlayMovie, whose XCMD lives in Home.
+	 * Load a sibling Home hidden before running the opened stack's messages,
+	 * unless Home itself is being opened or already exists. */
+	if (show && !isHomeStackPath(path)) {
+		const QString home = siblingHomePath(path);
+		if (!home.isEmpty()) {
+			const QString homeCanonical = QFileInfo(home).canonicalFilePath();
+			bool alreadyOpen = false;
+			for (ZacCardWindow *open : s_windows) {
+				if (!open->m_path.isEmpty()
+						&& QFileInfo(open->m_path).canonicalFilePath() == homeCanonical) {
+					alreadyOpen = true;
+					break;
+				}
+			}
+			if (!alreadyOpen) ZacCardWindow::open(home, false);
+		}
+	}
 	auto *w = new ZacCardWindow(path, std::move(stack), info);
-	w->show();
+	/* A Home stack opened alongside another stack can be the shared handler/
+	 * resource library; its window stays out of the way until a script
+	 * actually navigates to one of its cards. */
+	if (show) w->show();
 	/* HyperCard's opening messages, in order. */
 	if (!w->m_engine.messagesLocked()) {
 		w->sendMessage(ObjectRef{ ObjectRef::Kind::Stack }, "openStack", {}, true);
 		w->sendMessage(w->thisCard(), "openBackground", {}, true);
 		w->sendMessage(w->thisCard(), "openCard", {}, true);
-		/* HyperCard sends startUp to the Home stack when it launches; the
-		 * Home stack reads the user's preferences there. */
-		if (!s_homeStarted && w->shortStackName().compare("Home", Qt::CaseInsensitive) == 0) {
+		if (!s_homeStarted && show && firstVisible) {
 			s_homeStarted = true;
-			w->sendMessage(ObjectRef{ ObjectRef::Kind::Stack }, "startUp", {}, true);
+			w->sendMessage(w->thisCard(), "startUp", {}, true);
 		}
 	}
 	return w;
@@ -214,6 +276,8 @@ void ZacCardWindow::openDialog(QWidget *parent) {
 
 ZacCardWindow::ZacCardWindow(const QString &path, std::unique_ptr<Stack> stack, const MacFile &info)
 	: m_path(path), m_stack(std::move(stack)), m_info(info), m_renderer(*m_stack), m_engine(*this) {
+	static int nextWindowId = 1;
+	m_windowId = nextWindowId++;
 	setAttribute(Qt::WA_DeleteOnClose);
 	updateTitle();
 	m_view = new CardView(this);
@@ -224,6 +288,14 @@ ZacCardWindow::ZacCardWindow(const QString &path, std::unique_ptr<Stack> stack, 
 	m_autoSave.setSingleShot(true);
 	m_autoSave.setInterval(2000);
 	QObject::connect(&m_autoSave, &QTimer::timeout, this, [this] { autoSave(); });
+	/* QuickTime movies and other long-running XCMDs draw into the helper's
+	 * screen; poll it while the helper is alive so playback advances. */
+	m_xcmdTimer.setInterval(33);
+	QObject::connect(&m_xcmdTimer, &QTimer::timeout, this, [this] {
+		if (!m_xcmd || !m_xcmd->running() || m_xcmdBusy) return;
+		if (refreshXcmdSurface()) refresh();
+	});
+	m_xcmdTimer.start();
 	/* HyperCard's card window is exactly the card: no resizing, no zooming past it */
 	layout()->setSizeConstraint(QLayout::SetFixedSize);
 	m_view->setFocus();
@@ -998,7 +1070,7 @@ void ZacCardWindow::refresh() {
 	m_view->refresh();
 }
 
-void ZacCardWindow::goToCard(int index, bool remember) {
+void ZacCardWindow::goToCard(int index, bool remember, bool closePrevious) {
 	if (index < 0 || index >= int(m_stack->cards.size()) || index == m_current) {
 		return;
 	}
@@ -1008,7 +1080,7 @@ void ZacCardWindow::goToCard(int index, bool remember) {
 	const bool messages = !m_engine.messagesLocked();
 	const int fromBg = card().backgroundId;
 	const int toBg = m_stack->cards[size_t(index)].backgroundId;
-	if (messages) {
+	if (messages && closePrevious) {
 		sendMessage(thisCard(), "closeCard", {}, true);
 		if (fromBg != toBg) sendMessage(thisCard(), "closeBackground", {}, true);
 	}
@@ -1020,6 +1092,7 @@ void ZacCardWindow::goToCard(int index, bool remember) {
 	m_state.pressedPart = 0;
 	m_state.selectedPart = 0;
 	m_state.fieldScroll.clear();
+	m_state.externalOverlay = QImage();
 	if (!m_group.empty() || m_groupSelecting) {
 		m_group.clear();
 		m_groupSelecting = false;
@@ -1236,6 +1309,21 @@ bool ZacCardWindow::resolve(const ObjectSpec &spec, ObjectRef &out) {
  * expressions chain through the container: "bg fld "Paths" of cd "Stacks""
  * names the field on that card's background (handbook page 400). */
 bool ZacCardWindow::resolveIn(const ObjectSpec &spec, const ObjectRef *owner, ObjectRef &out) {
+	/* "go to card "General Button" of stack "Home"": resolve cards in
+	 * another open stack window so Pyramids can move between its Wonder
+	 * menu stack and the custom Home stack holding the map helpers. */
+	if (owner && owner->stackWindow && owner->stackWindow != m_windowId) {
+		ZacCardWindow *target = nullptr;
+		for (ZacCardWindow *w : s_windows) {
+			if (w->m_windowId == owner->stackWindow) target = w;
+		}
+		if (!target) return false;
+		if (target->resolveIn(spec, owner, out)) {
+			out.stackWindow = target->m_windowId;
+			return true;
+		}
+		return false;
+	}
 	static std::mt19937 rng(std::random_device{}());
 	const auto pick = [&](int count, int current, int &index) {
 		if (count <= 0) return false;
@@ -1267,6 +1355,26 @@ bool ZacCardWindow::resolveIn(const ObjectSpec &spec, const ObjectRef *owner, Ob
 					 sameName(spec.value, fromQString(stackName()))))) {
 			out = ObjectRef{ ObjectRef::Kind::Stack };
 			return true;
+		}
+		if (spec.by == ObjectSpec::By::Name) {
+			const QString wanted = toQString(spec.value);
+			for (ZacCardWindow *w : s_windows) {
+				if (w == this) continue;
+				if (w->shortStackName().compare(wanted, Qt::CaseInsensitive) == 0
+						|| w->stackName().compare(wanted, Qt::CaseInsensitive) == 0) {
+					out = ObjectRef{ ObjectRef::Kind::Stack };
+					out.stackWindow = w->m_windowId;
+					return true;
+				}
+			}
+			const QString path = findStackFile(toQString(spec.value));
+			if (!path.isEmpty()) {
+				if (ZacCardWindow *opened = ZacCardWindow::open(path)) {
+					out = ObjectRef{ ObjectRef::Kind::Stack };
+					out.stackWindow = opened->m_windowId;
+					return true;
+				}
+			}
 		}
 		return false;
 	case Type::Card: {
@@ -1889,6 +1997,17 @@ void ZacCardWindow::setMenu(const std::string &name, const std::string &items,
 }
 
 void ZacCardWindow::doMenu(const std::string &item) {
+	const QString wanted = QString::fromStdString(item);
+	if (wanted.compare("Quit HyperCard", Qt::CaseInsensitive) == 0
+			|| wanted.compare("Quit ZacCard", Qt::CaseInsensitive) == 0) {
+		/* Home's doMenu handler has already shown its closing screen; let the
+		 * current handler finish before closing the windows it belongs to. */
+		QTimer::singleShot(0, qApp, [] {
+			for (ZacCardWindow *w : std::vector<ZacCardWindow *>(s_windows)) w->close();
+			qApp->quit();
+		});
+		return;
+	}
 	if (m_stackMenu) {
 		const QString wanted = QString::fromStdString(item);
 		for (QAction *action : m_stackMenu->actions()) {
@@ -1899,7 +2018,6 @@ void ZacCardWindow::doMenu(const std::string &item) {
 		}
 	}
 	/* HyperCard's own menu commands that stacks call by name. */
-	const QString wanted = QString::fromStdString(item);
 	if (wanted.compare("Find...", Qt::CaseInsensitive) == 0) {
 		bool ok = false;
 		const QString text = QInputDialog::getText(this, "Find", "Find:", QLineEdit::Normal, QString(), &ok);
@@ -1950,6 +2068,14 @@ std::string ZacCardWindow::openStacks() {
 std::string ZacCardWindow::openWindows() {
 	QStringList names;
 	for (ZacCardWindow *w : s_windows) names << w->windowTitle();
+	std::vector<XcmdClient::WindowInfo> helperWindows;
+	std::string helperError;
+	if (m_xcmd && m_xcmd->running() && m_xcmd->windows(helperWindows, helperError)) {
+		for (const XcmdClient::WindowInfo &info : helperWindows) {
+			const QString title = toQString(info.title);
+			if (!title.isEmpty() && !names.contains(title)) names << title;
+		}
+	}
 	for (const char *standard : { "Message", "Message Watcher", "Variable Watcher", "Tools",
 			"Patterns", "Scroll", "FatBits" }) {
 		if (!names.contains(standard)) names << standard;
@@ -1985,6 +2111,15 @@ bool ZacCardWindow::hasWindow(const std::string &name) {
 		if (w->windowTitle().compare(wanted, Qt::CaseInsensitive) == 0
 				|| w->shortStackName().compare(wanted, Qt::CaseInsensitive) == 0) {
 			return true;
+		}
+	}
+	std::vector<XcmdClient::WindowInfo> helperWindows;
+	std::string helperError;
+	if (m_xcmd && m_xcmd->running() && m_xcmd->windows(helperWindows, helperError)) {
+		for (const XcmdClient::WindowInfo &info : helperWindows) {
+			if (QString::fromStdString(info.title).compare(wanted, Qt::CaseInsensitive) == 0) {
+				return true;
+			}
 		}
 	}
 	for (QWidget *widget : QApplication::topLevelWidgets()) {
@@ -2163,6 +2298,15 @@ bool ZacCardWindow::windowVisible(const std::string &name) {
 	}
 	if (m_generalPalette && m_generalPalette->windowTitle().compare(wanted, Qt::CaseInsensitive) == 0) {
 		return m_generalPalette->isVisible();
+	}
+	std::vector<XcmdClient::WindowInfo> helperWindows;
+	std::string helperError;
+	if (m_xcmd && m_xcmd->running() && m_xcmd->windows(helperWindows, helperError)) {
+		for (const XcmdClient::WindowInfo &info : helperWindows) {
+			if (QString::fromStdString(info.title).compare(wanted, Qt::CaseInsensitive) == 0) {
+				return info.visible;
+			}
+		}
 	}
 	for (QWidget *widget : QApplication::topLevelWidgets()) {
 		if (widget->windowTitle().compare(wanted, Qt::CaseInsensitive) == 0) return widget->isVisible();
@@ -2416,6 +2560,247 @@ bool ZacCardWindow::showPowerPalette(const std::string &name) {
 		return true;
 	}
 	return false;
+}
+
+/* HyperCard's external table is global to the running HyperCard, not to one
+ * stack: Click Me calls PlayMovie, a resource loaded from Home.  Search every
+ * open window so the same script keeps working when the launcher and its
+ * helper stack are both open. */
+bool ZacCardWindow::hasExternal(const std::string &name, bool function) {
+	for (ZacCardWindow *w : s_windows) {
+		if (w->m_stack && findExternal(*w->m_stack, name, function)) return true;
+	}
+	return false;
+}
+
+static QStorageInfo stackStorage(const QString &path) {
+	if (path.isEmpty()) return QStorageInfo(QDir::rootPath());
+	return QStorageInfo(QFileInfo(path).absolutePath());
+}
+
+static std::string xcmdVolumeRoot(const QString &path) {
+	if (const char *env = std::getenv("ZACCARD_XCMD_VOLUME_ROOT")) {
+		if (*env) return env;
+	}
+	const QStorageInfo info = stackStorage(path);
+	return info.isValid() ? info.rootPath().toStdString() : std::string();
+}
+
+static std::string xcmdVolumeName(const QString &path) {
+	if (const char *env = std::getenv("ZACCARD_XCMD_VOLUME_NAME")) {
+		if (*env) return env;
+	}
+	const QStorageInfo info = stackStorage(path);
+	if (!info.isValid()) return {};
+	const QString name = info.name();
+	if (!name.isEmpty()) return name.toStdString();
+	return {};
+}
+
+bool ZacCardWindow::ensureXcmd(std::string &error) {
+	if (!m_xcmd) m_xcmd = std::make_unique<XcmdClient>();
+	if (m_xcmd->running()) return true;
+	const std::string workingDir = m_path.isEmpty()
+		? std::string()
+		: QFileInfo(m_path).absolutePath().toStdString();
+	return m_xcmd->start(xcmdVolumeRoot(m_path), xcmdVolumeName(m_path), workingDir, error);
+}
+
+bool ZacCardWindow::refreshXcmdSurface() {
+	if (!m_xcmd || !m_xcmd->running()) return false;
+	int width = 0, height = 0;
+	Bytes rgb, audio;
+	bool audioClear = false;
+	std::string error;
+	if (!m_xcmd->screen(width, height, rgb, audioClear, audio, error)) {
+		qWarning().noquote() << "XCMD helper screen:" << QString::fromStdString(error);
+		return false;
+	}
+	if (audioClear && m_audio) m_audio->flush();
+	if (!audio.empty()) {
+		if (!m_audio) m_audio = std::make_unique<AudioOutput>();
+		m_audio->push(audio);
+	}
+	if (width <= 0 || height <= 0 || rgb.size() < size_t(width) * size_t(height) * 3) return false;
+	QImage image(m_stack->width, m_stack->height, QImage::Format_RGB32);
+	image.fill(qRgb(255, 255, 255));
+	const int w = std::min(width, m_stack->width);
+	const int h = std::min(height, m_stack->height);
+	for (int y = 0; y < h; y++) {
+		const uint8_t *src = rgb.data() + size_t(y) * size_t(width) * 3;
+		QRgb *dst = reinterpret_cast<QRgb *>(image.scanLine(y));
+		for (int x = 0; x < w; x++) {
+			dst[x] = qRgb(src[size_t(x) * 3], src[size_t(x) * 3 + 1], src[size_t(x) * 3 + 2]);
+		}
+	}
+	if (m_state.externalOverlay == image) return false;
+	m_state.externalOverlay = image;
+	return true;
+}
+
+void ZacCardWindow::postXcmdEvent(int16_t what, uint32_t message, int16_t h, int16_t v,
+		uint16_t modifiers) {
+	if (!m_xcmd || !m_xcmd->running()) return;
+	std::string error;
+	if (!m_xcmd->postEventLive(what, message, h, v, modifiers, error)) {
+		qWarning().noquote() << "XCMD helper event:" << QString::fromStdString(error);
+	}
+}
+
+bool ZacCardWindow::forwardXcmdWindowEvent(const std::string &title, int16_t what,
+		uint32_t message, uint32_t when, int16_t h, int16_t v, uint16_t modifiers,
+		std::string &hitTitle) {
+	hitTitle.clear();
+	if (!m_xcmd || !m_xcmd->running() || m_xcmdBusy) return false;
+	bool captured = false;
+	std::vector<std::string> messages;
+	std::string helperError;
+	if (!m_xcmd->sendWindowEvent(title, what, message, when, h, v, modifiers,
+			captured, hitTitle, messages, helperError)) {
+		qWarning().noquote() << "XCMD window event:" << toQString(helperError);
+		return false;
+	}
+	if (!captured) return false;
+	refreshXcmdSurface();
+	refresh();
+	for (const std::string &text : messages) {
+		Result r = m_engine.sendTextMessage(text);
+		if (!r.ok) reportError(r, true);
+	}
+	return true;
+}
+
+bool ZacCardWindow::external(const std::string &name, const std::vector<std::string> &args,
+		bool function, std::string &value, std::string &error) {
+	const Resource *resource = nullptr;
+	ZacCardWindow *owner = nullptr;
+	for (ZacCardWindow *w : s_windows) {
+		if (!w->m_stack) continue;
+		resource = findExternal(*w->m_stack, name, function);
+		if (resource) {
+			owner = w;
+			break;
+		}
+	}
+	if (!resource || !owner) return false;
+	std::string helperError;
+	if (!ensureXcmd(helperError)) {
+		error = "ZacCard couldn't start the XCMD helper: " + helperError;
+		return true;
+	}
+	const std::string forkId = owner->m_path.isEmpty()
+		? "window-" + std::to_string(reinterpret_cast<uintptr_t>(owner))
+		: QFileInfo(owner->m_path).canonicalFilePath().toStdString();
+	Bytes fork = owner->m_info.resourceFork;
+	if (fork.empty()) {
+		std::string serializeError;
+		fork = owner->m_stack->resources.serialize(serializeError);
+	}
+	if (!m_xcmd->loadFork(forkId, fork, helperError)) {
+		error = "ZacCard couldn't load the stack resources into the XCMD helper: " + helperError;
+		return true;
+	}
+	const std::string resourceName = resource->name.empty() ? name : resource->name;
+	XcmdClient::InvokeResult result;
+	m_xcmdBusy = true;
+	m_xcmd->setIdlePump([this] {
+		QApplication::processEvents(QEventLoop::AllEvents, 5);
+	});
+	const bool invoked = m_xcmd->invoke(resourceName, function, args, result, helperError);
+	m_xcmd->setIdlePump({});
+	m_xcmdBusy = false;
+	if (!invoked) {
+		error = "The XCMD helper failed: " + helperError;
+		return true;
+	}
+	if (!result.ok) {
+		error = "The " + std::string(function ? "XFCN" : "XCMD") + " \""
+			+ macRomanToUtf8(resource->name) + "\" failed: " + result.error;
+		return true;
+	}
+	value = result.value;
+	if (result.flushNeeded) {
+		/* Give the helper the real 1-bit card bitmap HyperCard's patched
+		 * CopyBits would have received, so its overlay is built against the
+		 * current card rather than a blank white buffer. */
+		RenderState bwState = m_state;
+		bwState.color = false;
+		bwState.externalOverlay = QImage();
+		bwState.tool = Tool::Browse;
+		bwState.pressedPart = 0;
+		bwState.selectedPart = 0;
+		const QImage bwImage = m_renderer.render(m_current, bwState);
+		const int width = std::max(1, int(m_stack->width));
+		const int height = std::max(1, int(m_stack->height));
+		const int rowBytes = ((width + 15) / 16) * 2;
+		Bytes mono(size_t(rowBytes) * size_t(height), 0);
+		for (int y = 0; y < height && y < bwImage.height(); y++) {
+			const QRgb *line = reinterpret_cast<const QRgb *>(bwImage.constScanLine(y));
+			for (int x = 0; x < width && x < bwImage.width(); x++) {
+				if ((line[x] & 0xFFFFFF) == 0) {
+					mono[size_t(y) * size_t(rowBytes) + size_t(x >> 3)]
+						|= uint8_t(0x80u >> (x & 7));
+				}
+			}
+		}
+		std::string flushError;
+		if (!m_xcmd->flush(width, height, rowBytes, mono, flushError)) {
+			qWarning().noquote() << "XCMD helper flush:" << QString::fromStdString(flushError);
+		}
+	}
+	refreshXcmdSurface();
+	refresh();
+	return true;
+}
+
+bool ZacCardWindow::sendWindowMessage(const std::string &window, const std::string &message,
+		std::string &value, std::string &error) {
+	/* HyperCard treats a message to a window that has gone away as a no-op.
+	 * Pyramids' showTextWin/hideTextWin send VisibleOn/Off to every numbered
+	 * text window even after one was closed from its title bar. */
+	if (!hasWindow(window)) return true;
+	if (!m_xcmd || !m_xcmd->running()) return false;
+	std::string helperError;
+	if (!m_xcmd->sendWindowMessage(window, message, value, helperError)) {
+		error = "The XCMD helper couldn't send to window \"" + window + "\": " + helperError;
+		return true;
+	}
+	refreshXcmdSurface();
+	refresh();
+	return true;
+}
+
+bool ZacCardWindow::windowProperty(const std::string &window, const std::string &property,
+		std::string &value) {
+	if (!m_xcmd || !m_xcmd->running()) return false;
+	bool found = false;
+	std::string helperError;
+	if (!m_xcmd->getWindowProperty(window, property, value, found, helperError)) {
+		return false;
+	}
+	return found;
+}
+
+bool ZacCardWindow::setWindowProperty(const std::string &window, const std::string &property,
+		const std::string &value, std::string &error) {
+	if (!m_xcmd || !m_xcmd->running()) return false;
+	if (!hasWindow(window)) {
+		error = "No such window.";
+		return true;
+	}
+	bool found = false;
+	std::string helperError;
+	if (!m_xcmd->setWindowProperty(window, property, value, found, helperError)) {
+		error = "The XCMD helper couldn't set that window property: " + helperError;
+		return true;
+	}
+	if (!found) {
+		error = "No such window.";
+		return true;
+	}
+	refreshXcmdSurface();
+	refresh();
+	return true;
 }
 
 std::string ZacCardWindow::addColor(const std::string &rawSelector,
@@ -3128,6 +3513,11 @@ void ZacCardWindow::showWindow(const std::string &name) {
 		m_addColorPalette->show();
 		m_addColorPalette->raise();
 		m_addColorActive = true;
+	} else if (m_xcmd && m_xcmd->running()) {
+		std::string helperError;
+		m_xcmd->showWindow(name, true, helperError);
+		refreshXcmdSurface();
+		refresh();
 	}
 }
 
@@ -3145,6 +3535,11 @@ void ZacCardWindow::hideWindow(const std::string &name) {
 	} else if (m_addColorPalette && wanted.compare("AddColor", Qt::CaseInsensitive) == 0) {
 		m_addColorPalette->hide();
 		m_addColorActive = false;
+	} else if (m_xcmd && m_xcmd->running()) {
+		std::string helperError;
+		m_xcmd->showWindow(name, false, helperError);
+		refreshXcmdSurface();
+		refresh();
 	}
 }
 
@@ -3177,6 +3572,11 @@ void ZacCardWindow::closeWindow(const std::string &name) {
 		m_addColorPalette->deleteLater();
 		m_addColorPalette = nullptr;
 		m_addColorActive = false;
+	} else if (m_xcmd && m_xcmd->running()) {
+		std::string helperError;
+		m_xcmd->closeWindow(name, helperError);
+		refreshXcmdSurface();
+		refresh();
 	}
 }
 
@@ -3263,6 +3663,7 @@ void ZacCardWindow::showHome() {
 	}
 	for (ZacCardWindow *w : s_windows) {
 		if (w->shortStackName().compare("Home", Qt::CaseInsensitive) == 0) {
+			w->show();
 			w->raise();
 			w->activateWindow();
 			s_active = w;
@@ -3273,6 +3674,7 @@ void ZacCardWindow::showHome() {
 	if (openStack("Home")) {
 		for (ZacCardWindow *w : s_windows) {
 			if (w->shortStackName().compare("Home", Qt::CaseInsensitive) == 0) {
+				w->show();
 				w->raise();
 				w->activateWindow();
 				s_active = w;
@@ -3316,6 +3718,36 @@ QString ZacCardWindow::findStackFile(const QString &name) const {
 	const QString wanted = name.trimmed();
 	if (wanted.isEmpty()) return {};
 	if (QFileInfo(wanted).isFile()) return wanted;
+	/* HyperCard paths are colon-separated and may begin with a volume
+	 * name ("Pyramids:Egypt data:Egypt:Wonder").  Map them
+	 * case-insensitively into the mounted volume before name search. */
+	if (wanted.contains(':')) {
+		const QString rootPath = toQString(xcmdVolumeRoot(m_path));
+		const QStringList parts = wanted.split(':', Qt::SkipEmptyParts);
+		for (int start = 0; start < std::min(2, int(parts.size())); start++) {
+			QString current = rootPath;
+			bool ok = !rootPath.isEmpty();
+			for (int i = start; i < parts.size() && ok; i++) {
+				QDir dir(current);
+				if (!dir.exists()) { ok = false; break; }
+				const bool last = i + 1 == parts.size();
+				QString found;
+				for (const QFileInfo &entry : dir.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot,
+						QDir::Name)) {
+					const QString fileName = entry.fileName();
+					if (fileName.startsWith('.')) continue;
+					const bool match = last
+						? (fileName.compare(parts[i], Qt::CaseInsensitive) == 0
+							|| entry.completeBaseName().compare(parts[i], Qt::CaseInsensitive) == 0)
+						: fileName.compare(parts[i], Qt::CaseInsensitive) == 0;
+					if (match) { found = entry.absoluteFilePath(); break; }
+				}
+				if (found.isEmpty()) ok = false;
+				else current = found;
+			}
+			if (ok && QFileInfo(current).isFile()) return current;
+		}
+	}
 	/* Home's stacks live in folders such as "HyperCard Stacks" and
 	 * "More Stacks"; HyperCard searched the paths, so look below each
 	 * search folder too.  Shallow matches win. */
@@ -3365,6 +3797,7 @@ bool ZacCardWindow::openStack(const std::string &name) {
 	for (ZacCardWindow *w : s_windows) {
 		if (w->shortStackName().compare(wanted, Qt::CaseInsensitive) == 0 ||
 				w->stackName().compare(wanted, Qt::CaseInsensitive) == 0) {
+			w->show();
 			w->raise();
 			w->activateWindow();
 			s_active = w;
@@ -3401,6 +3834,59 @@ void ZacCardWindow::showHelp() {
 }
 
 bool ZacCardWindow::goTo(const ObjectRef &target) {
+	if (target.stackWindow && target.stackWindow != m_windowId) {
+		ZacCardWindow *other = nullptr;
+		for (ZacCardWindow *w : s_windows) {
+			if (w->m_windowId == target.stackWindow) other = w;
+		}
+		if (!other) return false;
+		int index = -1;
+		if (target.kind == ObjectRef::Kind::Card) {
+			index = other->m_stack->cardIndexById(target.layerId);
+			if (index < 0) return false;
+		}
+		/* Going to another stack leaves the current card, so HyperCard sends
+		 * its close messages before switching windows. */
+		if (!m_engine.messagesLocked()) {
+			if (m_view) m_view->commitFieldEdit();
+			sendMessage(thisCard(), "closeCard", {}, true);
+			sendMessage(parent(thisCard()), "closeBackground", {}, true);
+		}
+		ObjectRef local = target;
+		local.stackWindow = 0;
+		other->show();
+		other->raise();
+		other->activateWindow();
+		s_active = other;
+		if (index >= 0 && index == other->m_current) {
+			/* "go to card X of stack Other" when Other already displays X
+			 * still reopens it: Pyramids returns to Main Menu after a movie,
+			 * then selects Maps, whose target General Button card is still
+			 * the current card of the hidden Home window. */
+			if (other->m_view) other->m_view->commitFieldEdit();
+			other->m_state.pressedPart = 0;
+			other->m_state.selectedPart = 0;
+			other->m_state.fieldScroll.clear();
+			other->m_state.externalOverlay = QImage();
+			other->refresh();
+			if (!other->m_engine.messagesLocked()) {
+				other->sendMessage(other->parent(other->thisCard()), "openBackground", {}, true);
+				other->sendMessage(other->thisCard(), "openCard", {}, true);
+			}
+			other->updateMenus();
+			return true;
+		}
+		if (index >= 0) {
+			/* The background window's old card was already closed when that
+			 * window stopped being active; opening another card there must not
+			 * re-send closeCard (Pyramids' Home card caches `whichOne` for the
+			 * next Slideshow/Video card). */
+			other->goToCard(index, false, false);
+			other->updateMenus();
+			return true;
+		}
+		return other->goTo(local);
+	}
 	if (target.kind == ObjectRef::Kind::Background) {
 		/* the first card of that background, after this one */
 		const int n = int(m_stack->cards.size());

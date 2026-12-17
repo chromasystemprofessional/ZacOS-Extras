@@ -43,6 +43,7 @@ protected:
 	void mouseDoubleClickEvent(QMouseEvent *) override;
 	void wheelEvent(QWheelEvent *) override;
 	void keyPressEvent(QKeyEvent *) override;
+	void keyReleaseEvent(QKeyEvent *) override;
 	void leaveEvent(QEvent *) override;
 	bool eventFilter(QObject *, QEvent *) override;
 
@@ -92,6 +93,8 @@ private:
 
 	ZacCardWindow *m_window;
 	QImage m_image;
+	bool m_xcmdClick = false;
+	std::string m_xcmdWindow;
 	Track m_track = Track::None;
 	bool m_trackBackground = false;
 	int m_trackPart = 0;

@@ -30,6 +30,75 @@ bool CardView::s_pixelClipboardCurrent = false;
 
 namespace {
 
+uint16_t macEventModifiers(Qt::KeyboardModifiers modifiers) {
+	uint16_t out = 0;
+	if (modifiers & Qt::ShiftModifier) out |= 0x0200;   // shiftKey
+	if (modifiers & (Qt::ControlModifier | Qt::MetaModifier)) out |= 0x0100; // cmdKey
+	if (modifiers & Qt::AltModifier) out |= 0x0800;      // optionKey
+	return out;
+}
+
+int16_t macVirtualKey(int key) {
+	switch (key) {
+	case Qt::Key_A: return 0x00; case Qt::Key_S: return 0x01;
+	case Qt::Key_D: return 0x02; case Qt::Key_F: return 0x03;
+	case Qt::Key_H: return 0x04; case Qt::Key_G: return 0x05;
+	case Qt::Key_Z: return 0x06; case Qt::Key_X: return 0x07;
+	case Qt::Key_C: return 0x08; case Qt::Key_V: return 0x09;
+	case Qt::Key_B: return 0x0B; case Qt::Key_Q: return 0x0C;
+	case Qt::Key_W: return 0x0D; case Qt::Key_E: return 0x0E;
+	case Qt::Key_R: return 0x0F; case Qt::Key_Y: return 0x10;
+	case Qt::Key_T: return 0x11; case Qt::Key_1: return 0x12;
+	case Qt::Key_2: return 0x13; case Qt::Key_3: return 0x14;
+	case Qt::Key_4: return 0x15; case Qt::Key_6: return 0x16;
+	case Qt::Key_5: return 0x17; case Qt::Key_Equal: return 0x18;
+	case Qt::Key_9: return 0x19; case Qt::Key_7: return 0x1A;
+	case Qt::Key_Minus: return 0x1B; case Qt::Key_8: return 0x1C;
+	case Qt::Key_0: return 0x1D; case Qt::Key_BracketRight: return 0x1E;
+	case Qt::Key_O: return 0x1F; case Qt::Key_U: return 0x20;
+	case Qt::Key_BracketLeft: return 0x21; case Qt::Key_I: return 0x22;
+	case Qt::Key_P: return 0x23; case Qt::Key_Return: return 0x24;
+	case Qt::Key_Enter: return 0x4C; case Qt::Key_L: return 0x25;
+	case Qt::Key_J: return 0x26; case Qt::Key_Apostrophe: return 0x27;
+	case Qt::Key_K: return 0x28; case Qt::Key_Semicolon: return 0x29;
+	case Qt::Key_Backslash: return 0x2A; case Qt::Key_Comma: return 0x2B;
+	case Qt::Key_Slash: return 0x2C; case Qt::Key_N: return 0x2D;
+	case Qt::Key_M: return 0x2E; case Qt::Key_Period: return 0x2F;
+	case Qt::Key_Tab: return 0x30; case Qt::Key_Space: return 0x31;
+	case Qt::Key_Backspace: return 0x33; case Qt::Key_Escape: return 0x35;
+	case Qt::Key_Left: return 0x7B; case Qt::Key_Right: return 0x7C;
+	case Qt::Key_Down: return 0x7D; case Qt::Key_Up: return 0x7E;
+	case Qt::Key_Delete: return 0x75;
+	case Qt::Key_Home: return 0x73; case Qt::Key_End: return 0x77;
+	case Qt::Key_PageUp: return 0x74; case Qt::Key_PageDown: return 0x79;
+	default: return -1;
+	}
+}
+
+uint32_t macKeyMessage(QKeyEvent *event, bool down) {
+	const int16_t code = macVirtualKey(event->key());
+	if (code < 0) return 0;
+	uint32_t character = 0;
+	switch (event->key()) {
+	case Qt::Key_Return: case Qt::Key_Enter: character = 13; break;
+	case Qt::Key_Tab: character = 9; break;
+	case Qt::Key_Backspace: character = 8; break;
+	case Qt::Key_Escape: character = 27; break;
+	case Qt::Key_Delete: character = 127; break;
+	case Qt::Key_Left: character = 0x1C; break;
+	case Qt::Key_Right: character = 0x1D; break;
+	case Qt::Key_Up: character = 0x1E; break;
+	case Qt::Key_Down: character = 0x1F; break;
+	default: {
+		const QByteArray text = event->text().toLatin1();
+		if (!text.isEmpty()) character = static_cast<uint8_t>(text.at(0));
+		break;
+	}
+	}
+	const uint32_t message = (uint32_t(uint8_t(code)) << 8) | character;
+	return down ? message : (uint32_t(uint8_t(code)) << 8);
+}
+
 bool paintTool(Tool tool) {
 	switch (tool) {
 	case Tool::Pencil: case Tool::Brush: case Tool::Eraser: case Tool::Line:
@@ -675,8 +744,20 @@ void CardView::deleteSelectedPart() {
 
 void CardView::mousePressEvent(QMouseEvent *e) {
 	if (e->button() != Qt::LeftButton) return;
-	m_activity.restart();
 	const QPoint pos = e->position().toPoint();
+	const uint16_t modifiers = macEventModifiers(e->modifiers());
+	if (!m_window->xcmdBusy()) {
+		std::string hitTitle;
+		if (m_window->forwardXcmdWindowEvent(std::string(), 1, 0, 0,
+				int16_t(pos.x()), int16_t(pos.y()), modifiers, hitTitle)) {
+			m_xcmdClick = true;
+			m_xcmdWindow = hitTitle;
+			return;
+		}
+	}
+	m_window->postXcmdEvent(1, 0, int16_t(pos.x()), int16_t(pos.y()), modifiers);
+	if (m_window->xcmdBusy()) return;
+	m_activity.restart();
 	bool background = false;
 	const Part *part = partAt(pos, background);
 	RenderState &state = m_window->renderState();
@@ -1276,6 +1357,8 @@ void CardView::enterEvent(QEnterEvent *) {
 }
 
 void CardView::mouseMoveEvent(QMouseEvent *e) {
+	if (m_xcmdClick) return;
+	if (m_window->xcmdBusy()) return;
 	const QPoint pos = e->position().toPoint();
 	m_activity.restart();
 	updateCursor(pos);
@@ -1308,6 +1391,17 @@ void CardView::mouseMoveEvent(QMouseEvent *e) {
 void CardView::mouseReleaseEvent(QMouseEvent *e) {
 	if (e->button() != Qt::LeftButton) return;
 	const QPoint pos = e->position().toPoint();
+	const uint16_t modifiers = macEventModifiers(e->modifiers());
+	if (m_xcmdClick) {
+		m_xcmdClick = false;
+		std::string hitTitle;
+		m_window->forwardXcmdWindowEvent(m_xcmdWindow, 2, 0, 0,
+			int16_t(pos.x()), int16_t(pos.y()), modifiers, hitTitle);
+		m_xcmdWindow.clear();
+		return;
+	}
+	m_window->postXcmdEvent(2, 0, int16_t(pos.x()), int16_t(pos.y()), modifiers);
+	if (m_window->xcmdBusy()) return;
 	if (m_selecting || m_movingSelection) {
 		selectionRelease(pos);
 		return;
@@ -1362,6 +1456,9 @@ void CardView::mouseReleaseEvent(QMouseEvent *e) {
 }
 
 void CardView::mouseDoubleClickEvent(QMouseEvent *e) {
+	const QPoint pos = e->position().toPoint();
+	m_window->postXcmdEvent(1, 1, int16_t(pos.x()), int16_t(pos.y()), macEventModifiers(e->modifiers()));
+	if (m_window->xcmdBusy()) return;
 	m_activity.restart();
 	const Tool tool = ZacCardWindow::tool();
 	if (tool == Tool::Polygon) {
@@ -1382,6 +1479,7 @@ void CardView::mouseDoubleClickEvent(QMouseEvent *e) {
 }
 
 void CardView::wheelEvent(QWheelEvent *e) {
+	if (m_window->xcmdBusy()) return;
 	m_activity.restart();
 	bool background = false;
 	const Part *part = partAt(e->position().toPoint(), background);
@@ -1391,6 +1489,12 @@ void CardView::wheelEvent(QWheelEvent *e) {
 }
 
 void CardView::keyPressEvent(QKeyEvent *e) {
+	const uint32_t message = macKeyMessage(e, true);
+	if (message != 0) {
+		m_window->postXcmdEvent(e->isAutoRepeat() ? 5 : 3, message, 0, 0,
+			macEventModifiers(e->modifiers()));
+	}
+	if (m_window->xcmdBusy()) return;
 	m_activity.restart();
 	if (e->key() == Qt::Key_Escape && m_hasSelection) {
 		clearSelection();
@@ -1430,6 +1534,12 @@ void CardView::keyPressEvent(QKeyEvent *e) {
 			refresh();
 			return;
 		}
+		/* In browse mode Escape is HyperCard's `escape` system message
+		 * (Pyramids' Home stack asks whether to quit). */
+		if (!e->isAutoRepeat()) {
+			m_window->sendMessage(m_window->thisCard(), "escape", {}, true);
+		}
+		return;
 	}
 	if ((e->key() == Qt::Key_Delete || e->key() == Qt::Key_Backspace) &&
 			(m_window->renderState().tool == Tool::Button ||
@@ -1453,4 +1563,14 @@ void CardView::keyPressEvent(QKeyEvent *e) {
 		return;
 	}
 	QWidget::keyPressEvent(e);
+}
+
+void CardView::keyReleaseEvent(QKeyEvent *e) {
+	const uint32_t message = macKeyMessage(e, false);
+	if (message != 0) {
+		m_window->postXcmdEvent(4, message, 0, 0, macEventModifiers(e->modifiers()));
+	}
+	if (m_window->xcmdBusy()) return;
+	m_activity.restart();
+	QWidget::keyReleaseEvent(e);
 }
