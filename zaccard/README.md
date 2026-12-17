@@ -51,7 +51,9 @@ window properties) and Cinepak/QuickTime Animation video decoding, frame
 drawing, playback timing and `closeOnFinish` callbacks, with the card colour
 overlay refreshed from a 30 Hz timer. Live Qt mouse and key events are
 forwarded to the helper while an external is running. Sidecar resource forks
-are available to `OpenResFile`/`Resources`, `GetVolInfo`/`HGetVInfo` answer
+are available to `OpenResFile`/`Resources`, each external call restores the
+stack's own resource fork as current (so `DrawPictRes empty,...` still finds
+the stack's named PICTs after a script opens another file), `GetVolInfo`/`HGetVInfo` answer
 `XDiskSpace`, and `GetFNum`/`RealFont` cover `FontExists`. QuickTime `moov`
 metadata is read from data forks or resource-fork sidecars. QuickTime audio
 tracks (`raw ` 8-bit and 16-bit `twos`/`sowt` PCM) are decoded, resampled to
@@ -59,7 +61,9 @@ tracks (`raw ` 8-bit and 16-bit `twos`/`sowt` PCM) are decoded, resampled to
 pauses and window closes flushing queued audio. HyperTalk shares globals
 across stack windows, keeps the Home stack at the bottom of the message path,
 resolves colon-path stacks/photos across windows and accepts omitted comma
-arguments, concatenated object names and native `play` statements; the PICT
+arguments, concatenated object names and native `play` statements; external
+command arguments evaluate HyperTalk word constants such as `empty` and `true`
+while leaving other bare words literal; the PICT
 decoder also draws direct-colour (`DirectBitsRect`) pictures such as
 Pyramids' main menu. The bundled MacroMind Player runtime for VideoWorks/
 Director (`VWMD`) movies also runs in the helper: Pyramids' `Opening` animation

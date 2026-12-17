@@ -635,6 +635,21 @@ const std::set<std::string> kQuietGlobals = {
 	"lockerrordialogs", "messagewatcher", "variablewatcher", "scripttextfont", "scripttextsize",
 };
 
+/* HyperTalk's word constants.  Bare words in handler arguments stay literal
+ * ("newLink stack"), but these must still evaluate to their values so calls
+ * like Pyramids' `DrawPictRes empty,"PrevDepressed",475,345` work. */
+const std::map<std::string, std::string> &wordConstants() {
+	static const std::map<std::string, std::string> constants = {
+		{ "empty", "" }, { "return", "\r" }, { "space", " " }, { "tab", "\t" },
+		{ "quote", "\"" }, { "comma", "," }, { "colon", ":" }, { "formfeed", "\f" },
+		{ "linefeed", "\n" }, { "true", "true" }, { "false", "false" }, { "up", "up" },
+		{ "down", "down" }, { "pi", "3.14159265358979323846" }, { "zero", "0" }, { "one", "1" },
+		{ "two", "2" }, { "three", "3" }, { "four", "4" }, { "five", "5" }, { "six", "6" },
+		{ "seven", "7" }, { "eight", "8" }, { "nine", "9" }, { "ten", "10" },
+	};
+	return constants;
+}
+
 } // namespace
 
 struct Engine::Impl {
@@ -1409,14 +1424,6 @@ struct Engine::Impl {
 			fail("Can't understand " + quoted(t->text) + ".");
 		}
 		const std::string &w = t->lower;
-		static const std::map<std::string, std::string> constants = {
-			{ "empty", "" }, { "return", "\r" }, { "space", " " }, { "tab", "\t" },
-			{ "quote", "\"" }, { "comma", "," }, { "colon", ":" }, { "formfeed", "\f" },
-			{ "linefeed", "\n" }, { "true", "true" }, { "false", "false" }, { "up", "up" },
-			{ "down", "down" }, { "pi", "3.14159265358979323846" }, { "zero", "0" }, { "one", "1" },
-			{ "two", "2" }, { "three", "3" }, { "four", "4" }, { "five", "5" }, { "six", "6" },
-			{ "seven", "7" }, { "eight", "8" }, { "nine", "9" }, { "ten", "10" },
-		};
 		ChunkSpec spec;
 		if (chunkSpec(c, f, spec)) {
 			return applyChunk(spec, factor(c, f));
@@ -1526,6 +1533,7 @@ struct Engine::Impl {
 			return callFunction(w, args, f);
 		}
 		c.pos++;
+		const auto &constants = wordConstants();
 		auto constant = constants.find(w);
 		if (constant != constants.end()) {
 			return constant->second;
@@ -1873,7 +1881,8 @@ struct Engine::Impl {
 			const Token *t = c.peek();
 			const bool alone = !c.peek(1) || c.peek(1)->kind == Token::Newline
 				|| (c.peek(1)->kind == Token::Op && c.peek(1)->text == ",");
-			if (t && t->kind == Token::Word && alone && !variable(f, t->lower, false)) {
+			if (t && t->kind == Token::Word && alone && !variable(f, t->lower, false)
+					&& !wordConstants().count(t->lower)) {
 				args.push_back(c.take().text);
 			} else {
 				args.push_back(expression(c, f));

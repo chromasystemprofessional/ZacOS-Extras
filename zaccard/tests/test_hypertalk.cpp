@@ -670,6 +670,18 @@ static void testXcmdWindows() {
 	CHECK(r.ok);
 	CHECK_EQ(host.windowMessageTarget, "Movie");
 	CHECK_EQ(host.windowMessage, "Play");
+	/* Bare word constants in XCMD command arguments evaluate: Pyramids
+	 * calls DrawPictRes empty,"PrevDepressed",475,345. */
+	host.externalArgs.clear();
+	r = e.runMessageBox("zacexternal empty, unnamed, true, 5");
+	CHECK(r.ok);
+	CHECK(host.externalArgs.size() == 4);
+	if (host.externalArgs.size() == 4) {
+		CHECK(host.externalArgs[0].empty());
+		CHECK_EQ(host.externalArgs[1], "unnamed");
+		CHECK_EQ(host.externalArgs[2], "true");
+		CHECK_EQ(host.externalArgs[3], "5");
+	}
 	r = e.runMessageBox("if there is a window \"Movie\" then close window \"Movie\"");
 	CHECK(r.ok);
 	CHECK_EQ(host.closedWindow, "Movie");

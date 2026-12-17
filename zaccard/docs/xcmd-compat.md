@@ -56,7 +56,8 @@ In addition to the one-shot cases above, the live desktop flows were
 verified against the real Pyramids volume: `TextWindow` scrolling and
 page clicks through synchronous `TrackControl` action procedures;
 `ScrollRect` clearing/snapshot behavior; paragraph media icons and red
-link words revealing target icons; map/photo slideshow Prev/Next/Quit;
+link words revealing target icons; map/photo slideshow with visible
+Prev/Next/Quit icons and working navigation;
 glossary popups; Help Back; movie playback and Quit; title-bar close
 boxes on TextWindow and movie XCMD windows; scrollbar thumb dragging,
 mouse-wheel and focused-window keyboard scrolling; the Escape/ESC quit

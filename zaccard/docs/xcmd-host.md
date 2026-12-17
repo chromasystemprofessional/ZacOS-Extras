@@ -166,7 +166,11 @@ HyperCard), the Home stack stays at the bottom of the message path for
 shared handlers, and names such as `stack VolumName&"Wonder"` resolve through
 colon-separated HFS paths and cross-window object references. Command parsing
 accepts omitted comma arguments and native `play` statements without aborting
-the handler.
+the handler. Handler arguments keep bare words as literal text (`newLink
+stack`) while HyperTalk's word constants (`empty`, `true`, `false`, and the
+punctuation/control words) still evaluate; Pyramids' `DrawPictRes
+empty,"PrevDepressed",475,345` now passes an empty filename rather than the
+literal word `empty`.
 
 ## QuickTime
 
@@ -401,7 +405,9 @@ externals (including `ShowList`, `TextWindow`, `Ants`, `Search`, `ColorizeHC`,
 Interactive `TextWindow` and media-link flows were verified against the real
 Pyramids stacks: scrolling arrows and page clicks, clickable paragraph icons,
 red link words that reveal a top-right target icon, glossary popups, slideshow
-Prev/Next/Quit, maps, Help Back, video playback/Quit and closing windows from
+Prev/Next/Quit buttons (drawn by `DrawPictRes`/`ColorizeHC`, visible and
+clickable, advancing/retreating the numbered slides), maps, Help Back, video
+playback/Quit and closing windows from
 their close boxes. ZacCard routes mouse events over visible XCMD windows to
 their owning XCMD instead of the card beneath. `TrackControl` follows classic
 semantics: it leaves the control value alone and runs the Pascal `actionProc`
@@ -442,8 +448,9 @@ and returned string handles are also bounded so malformed 68k results (for
 example `PlayMovie`'s bogus handle) report an error instead of aborting the
 helper. Rust tests cover synchronous `TrackControl` action calls, suspended
 thumb-drag handlers, scrollbar click-point geometry, `ScrollRect` clearing/
-overlap and window snapshots; ZacCard HyperTalk/window tests cover the
-`visible of window` operand parse, Escape delivery, missing-window sends and
+overlap, window snapshots and per-call stack resource-file restoration;
+ZacCard HyperTalk/window tests cover the `visible of window` operand parse,
+word-constant handler arguments, Escape delivery, missing-window sends and
 cross-window `closeCard` suppression.
 
 Resource and file lookups now cover the common stack helpers too. `OpenResFile`
@@ -452,12 +459,17 @@ resolves Mac paths against the mounted volume and loads sidecar resource forks
 `name.rsrc`, `..namedfork/rsrc`), and `UseResFile`, `CloseResFile`,
 `CurResFile`/`HomeResFile`, `Count1Types` and `Get1IxType` switch and enumerate
 open resource files; Power Tools' `Resources` XFCN uses these to list a stack's
-resources. `GetVolInfo`/`HGetVInfo` expose a single read-only volume with a
-fixed 1 GiB / 512 MiB free geometry for `XDiskSpace`, and `GetFNum`/`RealFont`
-map the classic System font names for `FontExists`. The Rust unit tests cover
-sidecar selection, `OpenResFile`, volume parameters, resource-file switching and
-font lookup; the env-gated `zaccard-xcmdhost` test still runs `ColorizeHC` and
-`DrawPictRes` against the real Pyramids data end to end.
+resources. Each external call starts with the stack's own resource fork
+current, as HyperCard does, while files opened by `OpenResFile` stay open by
+refnum for a later `CloseResFile`. That keeps `show1Map`'s `OpenResFile(I029)`
+from hiding Home's `PrevDepressed`/`NextButton`/`QuitButton` PICTs from
+`DrawPictRes empty,...` and the `ColorizeHC` update scripts. `GetVolInfo`/`HGetVInfo`
+expose a single read-only volume with a fixed 1 GiB / 512 MiB free geometry for
+`XDiskSpace`, and `GetFNum`/`RealFont` map the classic System font names for
+`FontExists`. The Rust unit tests cover sidecar selection, `OpenResFile`,
+volume parameters, resource-file switching/restoration and font lookup; the
+env-gated `zaccard-xcmdhost` test still runs `ColorizeHC` and `DrawPictRes`
+against the real Pyramids data end to end.
 
 Other installed-library externals now work through the same traps and
 callbacks: `Search` uses IntlUtils `Pack6` (`IUMagString`/`IUMagIDString`) plus
