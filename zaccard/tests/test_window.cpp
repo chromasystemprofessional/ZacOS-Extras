@@ -10,10 +10,12 @@
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMenuBar>
+#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QTextEdit>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <cstdio>
 
 using namespace zaccard;
@@ -80,6 +82,44 @@ int main(int argc, char **argv) {
 	}
 
 	const Bytes bytes = buildStack();
+	/* A stack on a read-only volume can be changed in memory by its scripts,
+	 * but closing it must not try to save and trap the user on an alert. */
+	{
+		const QString readOnlyPath = dir.path() + "/ReadOnly.stack";
+		QFile file(readOnlyPath);
+		CHECK(file.open(QIODevice::WriteOnly));
+		file.write(reinterpret_cast<const char *>(bytes.data()), qint64(bytes.size()));
+		file.close();
+		CHECK(QFile::setPermissions(readOnlyPath, QFileDevice::ReadOwner
+			| QFileDevice::ReadGroup | QFileDevice::ReadOther));
+		ZacCardWindow *readOnly = ZacCardWindow::open(readOnlyPath);
+		CHECK(readOnly != nullptr);
+		if (readOnly) {
+			readOnly->touch();
+			CHECK(readOnly->modified());
+			bool sawAlert = false;
+			QTimer alertCloser;
+			alertCloser.setSingleShot(true);
+			QObject::connect(&alertCloser, &QTimer::timeout, [&sawAlert] {
+				for (QWidget *top : QApplication::topLevelWidgets()) {
+					if (auto *box = qobject_cast<QMessageBox *>(top)) {
+						sawAlert = true;
+						box->reject();
+					}
+				}
+			});
+			alertCloser.start(50);
+			CHECK(readOnly->close());
+			QApplication::processEvents();
+			alertCloser.stop();
+			CHECK(!sawAlert);
+		}
+		QFile untouched(readOnlyPath);
+		CHECK(untouched.open(QIODevice::ReadOnly));
+		CHECK(untouched.readAll() == QByteArray(reinterpret_cast<const char *>(bytes.data()),
+			qsizetype(bytes.size())));
+	}
+
 	/* push card / pop card crosses stack windows: Help's Back button uses
 	 * it to return from Help to Wonder's Main Menu card. */
 	{

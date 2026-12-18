@@ -4059,8 +4059,10 @@ void ZacCardWindow::closeEvent(QCloseEvent *event) {
 				event->ignore();
 				return;
 			}
-		} else if (!m_stack->cantModify) {
-			/* Existing writable stacks save themselves; no prompt. */
+		} else if (!m_stack->cantModify && QFileInfo(m_path).isWritable()) {
+			/* Existing writable stacks save themselves; no prompt.  A
+			 * read-only CD or locked file keeps scripted changes in
+			 * memory only, so closing it must not try to write and fail. */
 			if (!save()) {
 				event->ignore();
 				return;
