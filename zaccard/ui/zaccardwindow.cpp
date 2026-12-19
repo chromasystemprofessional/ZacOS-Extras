@@ -2710,7 +2710,7 @@ bool ZacCardWindow::external(const std::string &name, const std::vector<std::str
 		QApplication::processEvents(QEventLoop::AllEvents, 5);
 	});
 	const bool invoked = m_xcmd->invoke(resourceName, function, args, result, helperError,
-		m_engine.externalIt());
+		m_engine.externalIt(), m_stack->width, m_stack->height);
 	m_xcmd->setIdlePump({});
 	m_xcmdBusy = false;
 	if (!invoked) {

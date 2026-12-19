@@ -355,7 +355,7 @@ bool XcmdClient::loadFork(const std::string &id, const Bytes &fork, std::string 
 
 bool XcmdClient::invoke(const std::string &name, bool function,
 		const std::vector<std::string> &args, InvokeResult &result, std::string &error,
-		const std::string &itValue) {
+		const std::string &itValue, int cardWidth, int cardHeight) {
 	result = {};
 	Bytes request;
 	request.push_back(kInvoke);
@@ -364,6 +364,8 @@ bool XcmdClient::invoke(const std::string &name, bool function,
 	for (const std::string &arg : args) putBlob(request, arg);
 	putBlob(request, name);
 	putBlob(request, itValue);
+	putU16(request, uint16_t(std::clamp(cardWidth, 0, 65535)));
+	putU16(request, uint16_t(std::clamp(cardHeight, 0, 65535)));
 	Bytes response;
 	if (!exchange(request, response, error)) {
 		stop();
