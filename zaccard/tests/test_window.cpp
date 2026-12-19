@@ -138,6 +138,58 @@ int main(int argc, char **argv) {
 		}
 	}
 
+	/* Field scroll is a readable property in pixels, and arithmetic after
+	 * the object reference stays outside it: "get the scroll of bg fld
+	 * 1 + 26" must mean field 1 plus 26, as History of Psychology uses it. */
+	{
+		StackOptions options;
+		options.stackScript =
+			"on openStack\r"
+			"  set the scroll of bg fld \"Title\" to 26\r"
+			"  get the scroll of bg fld 1 + 26\r"
+			"  put it into field 1\r"
+			"end openStack";
+		const Bytes scrollBytes = buildStack(options);
+		const QString scrollPath = dir.path() + "/Scroll.stack";
+		QFile scrollFile(scrollPath);
+		CHECK(scrollFile.open(QIODevice::WriteOnly));
+		scrollFile.write(reinterpret_cast<const char *>(scrollBytes.data()),
+			qint64(scrollBytes.size()));
+		scrollFile.close();
+		ZacCardWindow *scroll = ZacCardWindow::open(scrollPath);
+		CHECK(scroll != nullptr);
+		if (scroll) {
+			const Part &field = scroll->background().parts[0];
+			CHECK(scroll->text(scroll->partRef(field, true)) == "52");
+			scroll->close();
+			QApplication::processEvents();
+		}
+	}
+
+	/* A scripted "click at loc of ..." presses a button (History of
+	 * Psychology's Travel button uses it for its Time Machine easter egg). */
+	{
+		StackOptions options;
+		options.stackScript =
+			"on openStack\r"
+			"  click at loc of bg btn \"Next\"\r"
+			"end openStack";
+		const Bytes clickAtBytes = buildStack(options);
+		const QString clickAtPath = dir.path() + "/ClickAt.stack";
+		QFile clickAtFile(clickAtPath);
+		CHECK(clickAtFile.open(QIODevice::WriteOnly));
+		clickAtFile.write(reinterpret_cast<const char *>(clickAtBytes.data()),
+			qint64(clickAtBytes.size()));
+		clickAtFile.close();
+		ZacCardWindow *clicked = ZacCardWindow::open(clickAtPath);
+		CHECK(clicked != nullptr);
+		if (clicked) {
+			CHECK(clicked->currentCard() == 1);
+			clicked->close();
+			QApplication::processEvents();
+		}
+	}
+
 	/* start using stack: a sibling library supplies stack-script handlers,
 	 * XCMDs and snd resources; the hidden library joins stacksInUse and
 	 * leaves the message path on stop using. */
@@ -441,6 +493,11 @@ int main(int argc, char **argv) {
 			CHECK(hidden.pixel(11, 21) != qRgb(255, 0, 0));
 			pictWin->showWindow("Red.PICT");
 			CHECK(pictWin->windowVisible("Red.PICT"));
+			/* Showing the same picture name in the same style reuses its
+			 * window; a different style still opens a separate viewer. */
+			CHECK(pictWin->showPicture(fromQString(imagePath), "file",
+				"rect", true, 0, false).empty());
+			CHECK(pictWin->pictureWindows().size() == 1);
 			const std::string zoomError = pictWin->showPicture(fromQString(imagePath), "file",
 				"zoom", true, 0, false);
 			CHECK(zoomError.empty());
@@ -495,7 +552,8 @@ int main(int argc, char **argv) {
 			ZacCardWindow *b = ZacCardWindow::open(crossB);
 			CHECK(b != nullptr);
 			if (b) {
-				CHECK(b->runMessageBox("go to card \"Two\" of stack \"CrossA\"").ok);
+				CHECK(b->runMessageBox("go to card \"Two\" of stack \"CrossA\" in a new window").ok);
+				CHECK(ZacCardWindow::active() == a);
 				CHECK(a->currentCard() == 1);
 				CHECK(a->runMessageBox("put crossValue() into msg").ok);
 				CHECK(MessageBox::instance()->text() == "OPENED");
@@ -532,6 +590,23 @@ int main(int argc, char **argv) {
 	CHECK(w->runMessageBox("there is a menu \"Test Menu\"").value == "true");
 	CHECK(w->runMessageBox("delete menu \"Test Menu\"").ok);
 	CHECK(w->runMessageBox("there is a menu \"Test Menu\"").value == "false");
+	/* menuMsgs is return-delimited as well as comma-delimited: History of
+	 * Psychology's menu puts its script lines into a return-separated list. */
+	CHECK(w->runMessageBox("create menu \"Line Menu\"").ok);
+	CHECK(w->runMessageBox("put \"One,Two\" into menu \"Line Menu\" with "
+		"(\"put 1,2 into field 1\" & return & \"put 3 into field 1\")").ok);
+	QMenu *lineMenu = nullptr;
+	for (QAction *action : w->menuBar()->actions()) {
+		if (action->menu() && action->menu()->title() == "Line Menu") lineMenu = action->menu();
+	}
+	CHECK(lineMenu != nullptr && lineMenu->actions().size() == 2);
+	if (lineMenu && lineMenu->actions().size() == 2) {
+		CHECK(lineMenu->actions()[0]->property("hcMessage").toString()
+			== "put 1,2 into field 1");
+		CHECK(lineMenu->actions()[1]->property("hcMessage").toString()
+			== "put 3 into field 1");
+	}
+	CHECK(w->runMessageBox("delete menu \"Line Menu\"").ok);
 
 	/* `put item after menu` keeps earlier items, and menu names in
 	 * MacRoman (People at Leisure's bullet before Display) decode. */

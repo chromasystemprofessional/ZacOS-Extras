@@ -162,6 +162,16 @@ bool parseInts(const std::string &v, std::vector<int> &out) {
 	return true;
 }
 
+QStringList menuMessageList(const std::string &messages) {
+	QString text = toQString(messages);
+	if (text.contains('\r') || text.contains('\n')) {
+		text.replace("\r\n", "\n");
+		text.replace('\r', '\n');
+		return text.split('\n', Qt::KeepEmptyParts);
+	}
+	return text.split(',', Qt::KeepEmptyParts);
+}
+
 /* HyperTalk window rectangles are left,top,right,bottom. */
 bool parsePictureRect(const std::string &text, QRect &out) {
 	std::vector<int> v;
@@ -1313,6 +1323,20 @@ void ZacCardWindow::clickPosition(int &h, int &v) {
 	v = m_clickAt.y();
 }
 
+bool ZacCardWindow::clickAt(int h, int v) {
+	if (!m_view) return false;
+	bool backgroundPart = false;
+	const Part *part = m_view->partAt(QPoint(h, v), backgroundPart);
+	if (!part || !part->isButton || !part->enabled) return false;
+	const ObjectRef ref = partRef(*part, backgroundPart);
+	const int cardId = card().id;
+	sendMessage(ref, "mouseDown");
+	/* The mouseDown script may have changed cards or removed the button. */
+	if (card().id != cardId || !findPart(ref)) return true;
+	sendMessage(ref, "mouseUp");
+	return true;
+}
+
 std::string ZacCardWindow::selectWordAt(int h, int v, ObjectRef &part) {
 	if (!m_view) return {};
 	const QPoint pos(h, v);
@@ -1879,7 +1903,10 @@ bool ZacCardWindow::property(const ObjectRef &o, const std::string &rawName, std
 		else if (name == "bottom") value = std::to_string(p->rect.bottom);
 		else if (name == "width") value = std::to_string(p->rect.width());
 		else if (name == "height") value = std::to_string(p->rect.height());
-		else if (name == "text" || name == "contents") value = text(o);
+		else if (name == "scroll" && p->isButton == false) {
+			const auto scroll = m_state.fieldScroll.find({ o.backgroundPart, p->id });
+			value = std::to_string(scroll == m_state.fieldScroll.end() ? 0 : scroll->second);
+		} else if (name == "text" || name == "contents") value = text(o);
 		else return false;
 		return true;
 	}
@@ -2281,7 +2308,7 @@ void ZacCardWindow::setMenu(const std::string &name, const std::string &items,
 	if (!m_stackMenu) return;
 	m_stackMenu->clear();
 	const QStringList itemList = toQString(items).split(',', Qt::KeepEmptyParts);
-	const QStringList messageList = toQString(messages).split(',', Qt::KeepEmptyParts);
+	const QStringList messageList = menuMessageList(messages);
 	for (int i = 0; i < itemList.size(); i++) {
 		const QString item = itemList[i].trimmed();
 		if (item.isEmpty()) continue;
@@ -2302,7 +2329,7 @@ void ZacCardWindow::putMenu(const std::string &name, const std::string &items, i
 	}
 	if (!m_stackMenu) return;
 	const QStringList itemList = toQString(items).split(',', Qt::KeepEmptyParts);
-	const QStringList messageList = toQString(messages).split(',', Qt::KeepEmptyParts);
+	const QStringList messageList = menuMessageList(messages);
 	for (int i = 0; i < itemList.size(); i++) {
 		const QString item = itemList[i].trimmed();
 		if (item.isEmpty()) continue;
@@ -4399,7 +4426,16 @@ std::string ZacCardWindow::showPicture(const std::string &file, const std::strin
 			}
 		}
 	}
-	ZacPictureWindow *picture = newPictureWindow(name);
+	ZacPictureWindow *picture = findPictureWindow(name);
+	if (!picture || picture->style != styleName) {
+		picture = newPictureWindow(name);
+		QRect defaultRect(0, 0, image.isNull() ? 100 : image.width(), image.isNull() ? 100 : image.height());
+		picture->rect = std::to_string(defaultRect.left()) + "," + std::to_string(defaultRect.top()) + ","
+			+ std::to_string(defaultRect.right() + 1) + "," + std::to_string(defaultRect.bottom() + 1);
+	}
+	/* Showing the same picture again updates its window instead of making
+	 * a duplicate with the same name (History of Psychology's Show Picture
+	 * button can be pressed repeatedly). */
 	picture->path = path;
 	picture->image = image;
 	picture->style = styleName;
@@ -4407,9 +4443,6 @@ std::string ZacCardWindow::showPicture(const std::string &file, const std::strin
 	picture->floating = floating;
 	picture->depth = depth;
 	picture->error = fromQString(error);
-	QRect defaultRect(0, 0, image.isNull() ? 100 : image.width(), image.isNull() ? 100 : image.height());
-	picture->rect = std::to_string(defaultRect.left()) + "," + std::to_string(defaultRect.top()) + ","
-		+ std::to_string(defaultRect.right() + 1) + "," + std::to_string(defaultRect.bottom() + 1);
 	syncPictureWindow(*picture);
 	refresh();
 	return fromQString(error);

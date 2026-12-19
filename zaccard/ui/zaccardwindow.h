@@ -229,6 +229,7 @@ public:
 	void mousePosition(int &h, int &v) override;
 	bool modifierDown(const std::string &key) override;
 	void clickPosition(int &h, int &v) override;
+	bool clickAt(int h, int v) override;
 	std::string selectWordAt(int h, int v, zaccard::hypertalk::ObjectRef &part) override;
 	void selectionChanged(const zaccard::hypertalk::ObjectRef &part, int lineFrom,
 		int lineTo) override;

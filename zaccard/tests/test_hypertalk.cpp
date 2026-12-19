@@ -223,6 +223,7 @@ struct MockHost : Host {
 		}
 		if (o.kind == ObjectRef::Kind::Button && name == "name") { value = "card button \"Go\""; return true; }
 		if (o.kind == ObjectRef::Kind::Button && name == "visible") { value = buttonVisible ? "true" : "false"; return true; }
+		if (o.kind == ObjectRef::Kind::Field && name == "scroll") { value = "26"; return true; }
 		if (o.kind == ObjectRef::Kind::Stack && name == "short name") { value = "Test"; return true; }
 		if (o.kind == ObjectRef::Kind::Stack && name == "name") { value = "stack \"Test\""; return true; }
 		if (o.kind == ObjectRef::Kind::Background && name == "name") { value = "bkgnd id 1"; return true; }
@@ -785,6 +786,20 @@ static void testSelectionAndOpen() {
 	CHECK_EQ(host.msg, "flag");
 	CHECK(host.clickH == 89 && host.clickV == 155);
 	CHECK_EQ(eval(e, "the selection"), "");
+
+	/* "the scroll of bg fld 1 + 26" is arithmetic outside the object
+	 * reference, not a field numbered 27 (History of Psychology's Travel
+	 * button depends on it). */
+	r = e.runMessageBox("put the scroll of bg fld 1 + 26 into msg");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "52");
+
+	/* "go to card ... of stack ... in a new window" is accepted after
+	 * resolving the card in the other stack. */
+	host.current = 0;
+	r = e.runMessageBox("go to card \"Two\" of stack \"Other\" in a new window");
+	CHECK(r.ok);
+	CHECK(host.current == 1);
 
 	/* `put item after menu` appends without replacing the first item. */
 	host.buttonScript = "on mouseUp\r  put \"Third\" after menu \"Home\"\r"
