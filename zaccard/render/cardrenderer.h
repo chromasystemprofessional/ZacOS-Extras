@@ -43,6 +43,10 @@ struct RenderState {
 	bool selectedOnBackground = false;
 	/* Scroll of scrolling fields, in pixels, by (background part, part ID). */
 	std::map<std::pair<bool, int>, int> fieldScroll;
+	/* Selected lines from HyperTalk's Select command. */
+	int selectedFieldPart = 0;
+	bool selectedFieldBackground = false;
+	int selectionLineFrom = 0, selectionLineTo = 0;
 	/* Color/ink layer produced by a 68k XCMD helper (ColorizeHC and
 	 * friends).  White pixels are transparent; card ink stays on top. */
 	QImage externalOverlay;
@@ -64,6 +68,11 @@ public:
 	int fieldTextHeight(const Card &card, const Part &part, bool backgroundPart);
 	static QRect fieldTextRect(const Part &part);
 	int fieldLineHeight(const Card &card, const Part &part, bool backgroundPart);
+	/* The word in a field under a card point, as the Browse tool's
+	 * double-click selects it. False when there is no field text there. */
+	bool wordAtPoint(const Card &card, const Part &part, bool backgroundPart,
+		int x, int y, int scroll, std::string &word, int &lineNumber,
+		int &charStart, int &charEnd);
 
 	/* Pictures and icons that couldn't be shown, for Stack Info. */
 	const std::set<int> &missingIcons() const { return m_missingIcons; }
@@ -79,7 +88,8 @@ private:
 		const RenderState &state);
 	void drawPicture(QPainter &p, int bitmapId);
 	void drawButton(QPainter &p, const Card &card, const Part &part, bool background, bool pressed);
-	void drawField(QPainter &p, const Card &card, const Part &part, bool background, int scroll);
+	void drawField(QPainter &p, const Card &card, const Part &part, bool background, int scroll,
+		int selectionFrom, int selectionTo);
 	void drawName(QPainter &p, const Part &part, const QString &name, const QRect &rect, bool center);
 	bool icon(int id, QImage &out);
 	Layout layout(const Card &card, const Part &part, bool background, int width);

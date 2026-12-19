@@ -30,6 +30,63 @@ static int failures = 0;
 		} \
 	} while (0)
 
+static void putPict16(QByteArray &b, quint16 v) {
+	b.append(char(v >> 8));
+	b.append(char(v));
+}
+static void putPict32(QByteArray &b, quint32 v) {
+	b.append(char(v >> 24));
+	b.append(char(v >> 16));
+	b.append(char(v >> 8));
+	b.append(char(v));
+}
+static void putPictRect(QByteArray &b, int top, int left, int bottom, int right) {
+	putPict16(b, quint16(qint16(top)));
+	putPict16(b, quint16(qint16(left)));
+	putPict16(b, quint16(qint16(bottom)));
+	putPict16(b, quint16(qint16(right)));
+}
+/* A 2x2 24-bit PICT filled with red pixels, as a 512-byte-headed file. */
+static QByteArray makeRedPict() {
+	QByteArray p(512, '\0');
+	putPict16(p, 0);
+	putPictRect(p, 0, 0, 2, 2);
+	p.append(char(0x00));
+	p.append(char(0x11));
+	p.append(char(0x02));
+	p.append(char(0xFF));
+	putPict16(p, 0x0C00);
+	p.append(QByteArray(24, '\0'));
+	putPict16(p, 0x009A); /* DirectBitsRect */
+	putPict32(p, 0);
+	putPict16(p, quint16(0x8000 | 6));
+	putPictRect(p, 0, 0, 2, 2);
+	putPict16(p, 0);
+	putPict16(p, 0); /* packType */
+	putPict32(p, 0);
+	putPict32(p, 0);
+	putPict32(p, 0);
+	putPict16(p, 0);
+	putPict16(p, 24); /* pixelSize */
+	putPict16(p, 3);  /* components */
+	putPict16(p, 8);  /* componentSize */
+	putPict32(p, 0);
+	putPict32(p, 0);
+	putPict32(p, 0);
+	putPictRect(p, 0, 0, 2, 2);
+	putPictRect(p, 0, 0, 2, 2);
+	putPict16(p, 0);
+	QByteArray row;
+	for (int x = 0; x < 2; x++) {
+		row.append(char(0xFF));
+		row.append(char(0x00));
+		row.append(char(0x00));
+	}
+	for (int y = 0; y < 2; y++) p.append(row);
+	putPict16(p, 0x00FF);
+	return p;
+}
+
 static void click(QWidget *w, QPoint p) {
 	QMouseEvent press(QEvent::MouseButtonPress, p, w->mapToGlobal(p), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
 	QApplication::sendEvent(w, &press);
@@ -174,6 +231,27 @@ int main(int argc, char **argv) {
 		}
 	}
 
+	/* keyDown reaches the current card with the typed character. */
+	{
+		StackOptions options;
+		options.stackScript = "on keyDown whichKey\r  put whichKey into field 1\rend keyDown";
+		const Bytes keyBytes = buildStack(options);
+		const QString keyPath = dir.path() + "/KeyDown.stack";
+		QFile file(keyPath);
+		CHECK(file.open(QIODevice::WriteOnly));
+		file.write(reinterpret_cast<const char *>(keyBytes.data()), qint64(keyBytes.size()));
+		file.close();
+		ZacCardWindow *keys = ZacCardWindow::open(keyPath);
+		CHECK(keys != nullptr);
+		if (keys) {
+			QKeyEvent press(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, QStringLiteral("a"));
+			QApplication::sendEvent(keys->cardView(), &press);
+			CHECK(keys->text(keys->partRef(keys->background().parts[0], true)) == "a");
+			keys->close();
+			QApplication::processEvents();
+		}
+	}
+
 	/* `repeat until the mouseClick` waits for a real click, as People at
 	 * Leisure's loading panel does, then carries on. */
 	{
@@ -234,6 +312,74 @@ int main(int argc, char **argv) {
 			const Part &field = pict->background().parts[0];
 			CHECK(pict->text(pict->partRef(field, true)) == "10,20,30,40/true");
 			pict->close();
+			QApplication::processEvents();
+		}
+	}
+
+	/* Picture-command windows decode and draw PICT files: `rect` style is
+	 * a borderless overlay in card coordinates, while `zoom` opens a
+	 * separate viewer window whose close sends closePicture. */
+	{
+		QTemporaryDir pictDir;
+		const QString imagePath = pictDir.path() + "/Red.PICT";
+		QFile imageFile(imagePath);
+		CHECK(imageFile.open(QIODevice::WriteOnly));
+		const QByteArray pict = makeRedPict();
+		imageFile.write(pict);
+		imageFile.close();
+		StackOptions options;
+		options.stackScript =
+			"on openStack\r"
+			"  picture \"" + imagePath.toStdString() + "\",file,rect,false,32\r"
+			"  set the rect of window \"Red.PICT\" to \"10,20,14,24\"\r"
+			"  set the visible of window \"Red.PICT\" to true\r"
+			"end openStack\r"
+			"on closePicture\r"
+			"  put \"closed\" into field 1\r"
+			"end closePicture";
+		const Bytes pictureBytes = buildStack(options);
+		const QString picturePath = dir.path() + "/PictureDraw.stack";
+		QFile file(picturePath);
+		CHECK(file.open(QIODevice::WriteOnly));
+		file.write(reinterpret_cast<const char *>(pictureBytes.data()), qint64(pictureBytes.size()));
+		file.close();
+		ZacCardWindow *pictWin = ZacCardWindow::open(picturePath);
+		CHECK(pictWin != nullptr);
+		if (pictWin) {
+			CHECK(pictWin->pictureWindows().size() == 1);
+			if (!pictWin->pictureWindows().empty()) {
+				const ZacPictureWindow &pw = *pictWin->pictureWindows()[0];
+				CHECK(pw.style == "rect");
+				CHECK(pw.visible);
+				CHECK(pw.image.width() == 2 && pw.image.height() == 2);
+				CHECK(pw.image.pixelColor(0, 0) == QColor(255, 0, 0));
+			}
+			QApplication::processEvents();
+			const QImage shown = pictWin->cardView()->grab().toImage().convertToFormat(QImage::Format_RGB32);
+			CHECK(shown.pixel(11, 21) == qRgb(255, 0, 0));
+			CHECK(shown.pixel(10, 20) == qRgb(0, 0, 0));
+			pictWin->hideWindow("Red.PICT");
+			CHECK(!pictWin->windowVisible("Red.PICT"));
+			const QImage hidden = pictWin->cardView()->grab().toImage().convertToFormat(QImage::Format_RGB32);
+			CHECK(hidden.pixel(11, 21) != qRgb(255, 0, 0));
+			pictWin->showWindow("Red.PICT");
+			CHECK(pictWin->windowVisible("Red.PICT"));
+			const std::string zoomError = pictWin->showPicture(fromQString(imagePath), "file",
+				"zoom", true, 0, false);
+			CHECK(zoomError.empty());
+			CHECK(pictWin->pictureWindows().size() == 2);
+			QWidget *viewer = nullptr;
+			for (QWidget *top : QApplication::topLevelWidgets()) {
+				if (top->windowTitle() == "Red.PICT" && top->isVisible()) viewer = top;
+			}
+			CHECK(viewer != nullptr);
+			if (viewer) {
+				viewer->close();
+				QApplication::processEvents();
+				QApplication::processEvents();
+				CHECK(pictWin->text(pictWin->partRef(pictWin->background().parts[0], true)) == "closed");
+			}
+			pictWin->close();
 			QApplication::processEvents();
 		}
 	}
@@ -309,6 +455,34 @@ int main(int argc, char **argv) {
 	CHECK(w->runMessageBox("there is a menu \"Test Menu\"").value == "true");
 	CHECK(w->runMessageBox("delete menu \"Test Menu\"").ok);
 	CHECK(w->runMessageBox("there is a menu \"Test Menu\"").value == "false");
+
+	/* `put item after menu` keeps earlier items, and menu names in
+	 * MacRoman (People at Leisure's bullet before Display) decode. */
+	const std::string bulletMenu = std::string(1, char(0xA5)) + "  Display";
+	CHECK(w->runMessageBox("create menu \"" + bulletMenu + "\"").ok);
+	CHECK(w->runMessageBox("put \"First\" after menu \"" + bulletMenu + "\"").ok);
+	CHECK(w->runMessageBox("put \"Second\" after menu \"" + bulletMenu + "\"").ok);
+	QMenu *built = nullptr;
+	const QString bulletTitle = QString(QChar(0x2022)) + "  Display";
+	for (QAction *action : w->menuBar()->actions()) {
+		if (action->menu() && action->menu()->title() == bulletTitle) built = action->menu();
+	}
+	CHECK(built != nullptr && built->actions().size() == 2);
+	if (built && built->actions().size() == 2) {
+		CHECK(built->actions()[0]->text() == "First");
+		CHECK(built->actions()[1]->text() == "Second");
+	}
+	std::string scriptError;
+	hypertalk::ObjectRef stackRef{ hypertalk::ObjectRef::Kind::Stack };
+	CHECK(w->setProperty(stackRef, "script",
+		"on TriggerItem\r  put \"fired\" into msg\rend TriggerItem", scriptError));
+	CHECK(w->runMessageBox("set the menumessage of menuitem \"Second\" of menu \"" + bulletMenu
+		+ "\" to TriggerItem").ok);
+	if (built && built->actions().size() == 2) {
+		built->actions()[1]->trigger();
+		CHECK(MessageBox::instance()->text() == "fired");
+	}
+	CHECK(w->runMessageBox("delete menu \"" + bulletMenu + "\"").ok);
 
 	/* Object references chain across cards (handbook page 400): the
 	 * background field's text on card 2, and this card's number. */

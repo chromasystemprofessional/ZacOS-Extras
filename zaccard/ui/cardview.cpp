@@ -216,6 +216,46 @@ void CardView::refresh() {
 void CardView::paintEvent(QPaintEvent *) {
 	QPainter p(this);
 	p.drawImage(0, 0, m_image);
+	/* `picture ...,rect` windows are borderless rectangles drawn in card
+	 * window coordinates, above the card they belong to. */
+	for (const std::unique_ptr<ZacPictureWindow> &pw : m_window->pictureWindows()) {
+		if (!pw || !pw->visible || pw->style != "rect" || pw->image.isNull()) continue;
+		std::vector<int> values;
+		size_t start = 0;
+		bool parsed = !pw->rect.empty();
+		for (size_t i = 0; i <= pw->rect.size() && parsed; i++) {
+			if (i == pw->rect.size() || pw->rect[i] == ',') {
+				double n = 0;
+				if (!zaccard::hypertalk::toNumber(pw->rect.substr(start, i - start), n)) parsed = false;
+				else values.push_back(int(n));
+				start = i + 1;
+			}
+		}
+		if (!parsed || values.size() < 4) continue;
+		const QRect windowRect(values[0], values[1], values[2] - values[0], values[3] - values[1]);
+		const QRect target = windowRect.normalized().intersected(rect());
+		if (target.isEmpty()) continue;
+		p.save();
+		p.setClipRect(target);
+		p.fillRect(target, Qt::white);
+		const double factor = std::pow(2.0, pw->scale);
+		const int drawX = int(std::lround(windowRect.left() - pw->scrollX * factor));
+		const int drawY = int(std::lround(windowRect.top() - pw->scrollY * factor));
+		if (pw->scale != 0) {
+			const int w = int(std::lround(pw->image.width() * factor));
+			const int h = int(std::lround(pw->image.height() * factor));
+			p.drawImage(QRect(drawX, drawY, w, h), pw->image);
+		} else {
+			p.drawImage(drawX, drawY, pw->image);
+		}
+		p.restore();
+		if (windowRect.width() > 0 && windowRect.height() > 0) {
+			p.fillRect(QRect(windowRect.left(), windowRect.top(), windowRect.width(), 1), Qt::black);
+			p.fillRect(QRect(windowRect.left(), windowRect.bottom() - 1, windowRect.width(), 1), Qt::black);
+			p.fillRect(QRect(windowRect.left(), windowRect.top(), 1, windowRect.height()), Qt::black);
+			p.fillRect(QRect(windowRect.right() - 1, windowRect.top(), 1, windowRect.height()), Qt::black);
+		}
+	}
 	if (m_showPreview) {
 		p.setBrush(Qt::NoBrush);
 		p.setPen(QPen(Qt::white, 1, Qt::DotLine));
@@ -751,6 +791,7 @@ void CardView::mousePressEvent(QMouseEvent *e) {
 	if (e->button() != Qt::LeftButton) return;
 	m_window->noteMouseClick();
 	const QPoint pos = e->position().toPoint();
+	m_window->setClickPoint(pos);
 	const uint16_t modifiers = macEventModifiers(e->modifiers());
 	if (!m_window->xcmdBusy()) {
 		std::string hitTitle;
@@ -858,11 +899,15 @@ void CardView::mousePressEvent(QMouseEvent *e) {
 			return;
 		}
 	}
-	if (part->lockText) {
-		m_track = Track::Field;
-		m_window->sendMessage(m_window->partRef(*part, background), "mouseDown");
-	} else if (!part->isButton) {
-		beginFieldEdit(*part, background);
+	/* A field script receives the click before the field turns into an
+	 * editor; unlocked fields with no script start editing as usual. */
+	if (part->lockText || !part->isButton) {
+		if (part->lockText || !part->script.empty()) {
+			m_track = Track::Field;
+			m_window->sendMessage(m_window->partRef(*part, background), "mouseDown");
+		} else {
+			beginFieldEdit(*part, background);
+		}
 	}
 }
 
@@ -939,6 +984,12 @@ std::vector<StyleRun> CardView::editorRuns() const {
 		}
 	}
 	return runs;
+}
+
+void CardView::closeFieldEditor(bool background, int partId) {
+	if (m_editor && m_editBackground == background && m_editPart == partId) {
+		finishFieldEdit(false);
+	}
 }
 
 void CardView::finishFieldEdit(bool commit) {
@@ -1581,6 +1632,16 @@ void CardView::keyPressEvent(QKeyEvent *e) {
 				m_window->renderState().tool == Tool::Field)) {
 		deleteSelectedPart();
 		return;
+	}
+	/* HyperCard's keyDown message carries the typed character; stacks such
+	 * as People at Leisure use it for type-ahead in a list field. */
+	if (!e->isAutoRepeat() && !e->text().isEmpty()
+			&& !(e->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
+		const std::string key = fromQString(e->text());
+		if (!key.empty()) {
+			const auto result = m_window->sendMessage(m_window->thisCard(), "keyDown", { key });
+			if (result.ok && result.handled) return;
+		}
 	}
 	const int n = int(m_window->stack().cards.size());
 	const int i = m_window->currentCard();

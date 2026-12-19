@@ -25,6 +25,7 @@ public:
 	bool applyTextStyle(const zaccard::Part &style);
 	bool editingField() const { return m_editor != nullptr; }
 	void commitFieldEdit() { finishFieldEdit(true); }
+	void closeFieldEditor(bool background, int partId);
 	bool hasPixelSelection() const { return m_hasSelection; }
 	/* The pixel clipboard is shared by every stack window. */
 	static bool hasPixelClipboard();

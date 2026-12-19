@@ -27,6 +27,29 @@ class QMenu;
 class CardView;
 class AudioOutput;
 
+/* A window created by HyperTalk's `picture` command. `rect` style windows
+ * are drawn over the card; the others open a separate viewer window. */
+struct ZacPictureWindow {
+	int id = 0;
+	std::string name;      /* MacRoman title, and the name scripts use */
+	QString title;
+	QString path;
+	QImage image;
+	std::string style;     /* lowercased: rect, zoom, plain, document... */
+	std::string rect;      /* "left,top,right,bottom", local to the card */
+	bool rectSet = false;
+	bool visible = false;
+	bool floating = false;
+	bool dithering = false;
+	int depth = 32;
+	int scrollX = 0;
+	int scrollY = 0;
+	int scale = 0;
+	bool zoomed = false;
+	std::string error;
+	QPointer<QWidget> widget; /* separate viewer for non-rect styles */
+};
+
 class ZacCardWindow : public QMainWindow, public zaccard::hypertalk::Host {
 public:
 	/* Open a stack in a new window; on failure tells the user and returns null. */
@@ -74,6 +97,11 @@ public:
 	void refresh();
 	/* The field under the last Browse-tool press, for clickLine et al. */
 	void setClickLocation(const zaccard::hypertalk::ObjectRef &part, QPoint at);
+	void setClickPoint(QPoint at);
+	const std::vector<std::unique_ptr<ZacPictureWindow>> &pictureWindows() const {
+		return m_pictureWindows;
+	}
+	QString resolveMacFile(const QString &name) const;
 	/* Super Grouper: pick parts on this card and act on the group. */
 	bool groupSelecting() const { return m_groupSelecting; }
 	void toggleGroupPart(const zaccard::hypertalk::ObjectRef &part);
@@ -187,10 +215,22 @@ public:
 		const std::string &property, const std::string &value) override;
 	bool answerFile(const std::string &prompt, const std::string &filter,
 		std::string &path) override;
+	bool openTextFile(const std::string &name) override;
+	std::string readTextFile(const std::string &name, int count) override;
+	void closeTextFile(const std::string &name) override;
+	std::string openDocument(const std::string &name, const std::string &withApp,
+		bool stackOnly) override;
 	void mousePosition(int &h, int &v) override;
+	bool modifierDown(const std::string &key) override;
+	void clickPosition(int &h, int &v) override;
+	std::string selectWordAt(int h, int v, zaccard::hypertalk::ObjectRef &part) override;
+	void selectionChanged(const zaccard::hypertalk::ObjectRef &part, int lineFrom,
+		int lineTo) override;
+	void playSound(const std::string &name) override;
+	void stopSound() override;
 	bool mouseDown() override;
 	unsigned long mouseClickCount() const override { return m_mouseClickCount; }
-	void showPicture(const std::string &file, const std::string &source,
+	std::string showPicture(const std::string &file, const std::string &source,
 		const std::string &style, bool visible, int depth, bool floating) override;
 	long long freeDiskSpace() override;
 	void chooseTool(const std::string &name) override;
@@ -203,6 +243,8 @@ public:
 	void deleteMenu(const std::string &name) override;
 	void setMenu(const std::string &name, const std::string &items,
 		const std::string &messages) override;
+	void putMenu(const std::string &name, const std::string &item, int mode,
+		const std::string &message) override;
 	void doMenu(const std::string &item) override;
 
 protected:
@@ -226,6 +268,16 @@ private:
 	void reportError(const zaccard::hypertalk::Result &result, bool quiet = false);
 	/* A stack file named `name` in this stack's folder or a search folder. */
 	QString findStackFile(const QString &name) const;
+	/* Picture-command windows: lookup by script name (the oldest match),
+	 * creation, updating and removal. */
+	ZacPictureWindow *findPictureWindow(const std::string &name);
+	const ZacPictureWindow *findPictureWindow(const std::string &name) const;
+	ZacPictureWindow *newPictureWindow(const std::string &name);
+	void syncPictureWindow(ZacPictureWindow &pw);
+	void closePictureViewer(ZacPictureWindow &pw, bool notify);
+	void removePictureWindow(int id);
+	void closeAllPictureWindows();
+	void armMenuItem(QAction *action, const std::string &message);
 
 	QString m_path;
 	int m_windowId = 0;
@@ -234,9 +286,9 @@ private:
 	std::unique_ptr<AudioOutput> m_audio;
 	bool m_xcmdBusy = false;
 	unsigned long m_mouseClickCount = 0;
-	/* Picture-command windows, keyed by lowercase title: rect string and
-	 * visible flag. PICT drawing isn't implemented, so they hold state. */
-	std::map<std::string, std::pair<std::string, bool>> m_pictureWindows;
+	std::vector<std::unique_ptr<ZacPictureWindow>> m_pictureWindows;
+	int m_nextPictureId = 1;
+	bool m_closing = false;
 	bool m_colorDirty = false;
 	QTimer m_autoSave;
 	QTimer m_xcmdTimer;
