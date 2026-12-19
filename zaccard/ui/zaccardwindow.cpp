@@ -5,6 +5,7 @@
 #include "cardview.h"
 #include "palettes.h"
 #include "pictimage.h"
+#include "snd.h"
 #include "xcmd.h"
 
 #include <QApplication>
@@ -252,77 +253,6 @@ private:
 	std::function<void()> m_onClose;
 	bool m_closing = false;
 };
-
-struct DecodedSndResource {
-	std::vector<uint8_t> samples; /* 8-bit unsigned mono */
-	uint32_t rateHz = 0;
-};
-
-bool decodeSndResource(const Bytes &data, DecodedSndResource &out) {
-	out = {};
-	auto be16 = [&](size_t at) -> int {
-		if (at + 2 > data.size()) return -1;
-		return int(data[at]) << 8 | int(data[at + 1]);
-	};
-	auto be32 = [&](size_t at) -> uint32_t {
-		if (at + 4 > data.size()) return 0;
-		return (uint32_t(data[at]) << 24) | (uint32_t(data[at + 1]) << 16)
-			| (uint32_t(data[at + 2]) << 8) | uint32_t(data[at + 3]);
-	};
-	const int format = be16(0);
-	if (format < 0) return false;
-	size_t at = 2;
-	if (format == 1) {
-		const int synths = be16(at);
-		if (synths < 0) return false;
-		at += 2 + size_t(synths) * 6;
-	} else if (format == 2) {
-		at += 2; /* reference count */
-	} else {
-		return false;
-	}
-	const int commands = be16(at);
-	if (commands < 0) return false;
-	at += 2;
-	for (int i = 0; i < commands; i++) {
-		if (at + 8 > data.size()) return false;
-		const int command = be16(at);
-		const uint32_t param2 = be32(at + 4);
-		at += 8;
-		if ((command & 0x7FFF) != 80 && (command & 0x7FFF) != 81) continue;
-		const size_t header = param2;
-		if (header + 22 > data.size()) return false;
-		const uint32_t length = be32(header + 4);
-		const uint32_t rateFixed = be32(header + 8);
-		const uint8_t encode = data[header + 20];
-		out.rateHz = rateFixed >> 16;
-		if (encode == 0x00) {
-			const size_t start = header + 22;
-			const size_t end = std::min(data.size(), start + size_t(length));
-			if (start > data.size()) return false;
-			out.samples.assign(data.begin() + ptrdiff_t(start), data.begin() + ptrdiff_t(end));
-			return !out.samples.empty();
-		}
-		if (encode == 0xFF) {
-			const uint32_t channels = std::max<uint32_t>(length, 1);
-			const uint32_t frames = be32(header + 22);
-			const int bits = be16(header + 48) > 0 ? be16(header + 48) : 8;
-			const size_t bytesPerSample = size_t(std::max(bits / 8, 1));
-			const size_t start = header + 64;
-			if (start > data.size()) return false;
-			out.samples.reserve(frames);
-			for (uint32_t f = 0; f < frames; f++) {
-				const size_t index = start + size_t(f) * channels * bytesPerSample;
-				if (index >= data.size()) break;
-				const uint8_t byte = data[index];
-				out.samples.push_back(bytesPerSample >= 2 ? uint8_t(byte ^ 0x80) : byte);
-			}
-			return !out.samples.empty();
-		}
-		return false;
-	}
-	return false;
-}
 
 QString hostDestinationPath(const QString &name) {
 	if (name.startsWith('/')) return name;
