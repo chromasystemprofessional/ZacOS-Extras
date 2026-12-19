@@ -52,8 +52,10 @@ struct ZacPictureWindow {
 
 class ZacCardWindow : public QMainWindow, public zaccard::hypertalk::Host {
 public:
-	/* Open a stack in a new window; on failure tells the user and returns null. */
-	static ZacCardWindow *open(const QString &path, bool show = true);
+	/* Open a stack in a new window; on failure tells the user and returns null.
+	 * A library stack (`library`) opens hidden without taking the active slot
+	 * and is registered as a start-using stack before its open messages run. */
+	static ZacCardWindow *open(const QString &path, bool show = true, bool library = false);
 	/* A blank stack in a new window; asks for its size. */
 	static ZacCardWindow *createBlank(int width = 512, int height = 342);
 	static void newStackDialog(QWidget *parent);
@@ -166,6 +168,10 @@ public:
 	void markCard(bool marked) override;
 	std::string openStacks() override;
 	std::string openWindows() override;
+	bool startUsingStack(const std::string &name, bool thisStack, std::string &error) override;
+	bool stopUsingStack(const std::string &name, bool thisStack) override;
+	std::string stacksInUse() override;
+	std::vector<zaccard::hypertalk::ObjectRef> usedStacks() override;
 	std::string menuNames() override;
 	bool hasMenu(const std::string &name) override;
 	bool hasWindow(const std::string &name) override;
@@ -290,6 +296,7 @@ private:
 	int m_nextPictureId = 1;
 	bool m_closing = false;
 	bool m_colorDirty = false;
+	bool m_autoLibrary = false; /* opened hidden by start using stack */
 	QTimer m_autoSave;
 	QTimer m_xcmdTimer;
 	std::unique_ptr<zaccard::Stack> m_stack;

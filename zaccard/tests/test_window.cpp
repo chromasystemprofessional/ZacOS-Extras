@@ -138,6 +138,83 @@ int main(int argc, char **argv) {
 		}
 	}
 
+	/* start using stack: a sibling library supplies stack-script handlers,
+	 * XCMDs and snd resources; the hidden library joins stacksInUse and
+	 * leaves the message path on stop using. */
+	{
+		StackOptions libOptions;
+		libOptions.stackScript =
+			"on libGreet\r  put \"from library\" into field 1\rend libGreet\r"
+			"on libName\r  put the short name of me into field 1\rend libName";
+		const Bytes libBytes = buildStack(libOptions);
+		const QString libPath = dir.path() + "/HelperLib";
+		QFile libFile(libPath);
+		CHECK(libFile.open(QIODevice::WriteOnly));
+		libFile.write(reinterpret_cast<const char *>(libBytes.data()), qint64(libBytes.size()));
+		libFile.close();
+		ResourceFork fork;
+		fork.set(fourCC("XCMD"), 400, "FPlay",
+			Bytes{ 'F', 'a', 'r', 'a', 'l', 'l', 'o', 'n', ' ', 'C', 'o', 'm', 'p',
+				'u', 't', 'i', 'n', 'g', 0 });
+		/* A tiny uncompressed format-2 `snd ` resource. */
+		const Bytes click = {
+			0x00, 0x02, 0x00, 0x00, 0x00, 0x01,
+			0x80, 0x50, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0E,
+			0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08,
+			0x56, 0xEE, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+			0x00, 0x00, 0x00, 0x00, 0x00, 0x3C,
+			0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80
+		};
+		fork.set(fourCC("snd "), 128, "click", click);
+		std::string forkError;
+		const Bytes libFork = fork.serialize(forkError);
+		CHECK(forkError.empty());
+		CHECK(QDir(dir.path()).mkpath(".rsrc"));
+		QFile rsrcFile(dir.path() + "/.rsrc/HelperLib");
+		CHECK(rsrcFile.open(QIODevice::WriteOnly));
+		rsrcFile.write(reinterpret_cast<const char *>(libFork.data()), qint64(libFork.size()));
+		rsrcFile.close();
+
+		StackOptions userOptions;
+		userOptions.stackScript =
+			"on openStack\r"
+			"  get the stacksInUse\r"
+			"  if \"HelperLib\" is not in it then start using stack \"HelperLib\"\r"
+			"  libGreet\r"
+			"end openStack";
+		const Bytes userBytes = buildStack(userOptions);
+		const QString userPath = dir.path() + "/LibraryUser.stack";
+		QFile userFile(userPath);
+		CHECK(userFile.open(QIODevice::WriteOnly));
+		userFile.write(reinterpret_cast<const char *>(userBytes.data()), qint64(userBytes.size()));
+		userFile.close();
+		ZacCardWindow *user = ZacCardWindow::open(userPath);
+		CHECK(user != nullptr);
+		if (user) {
+			const Part &field = user->background().parts[0];
+			CHECK(user->text(user->partRef(field, true)) == "from library");
+			const std::string inUse = user->runMessageBox("the stacksInUse").value;
+			CHECK(inUse.find("HelperLib") != std::string::npos);
+			const hypertalk::Result named = user->sendMessage(user->thisCard(), "libName", {}, true);
+			CHECK(named.ok && named.handled);
+			CHECK(user->text(user->partRef(field, true)) == "HelperLib");
+			CHECK(user->hasExternal("fplay", false));
+			const hypertalk::Result played = user->runMessageBox("fplay \"click\"");
+			CHECK(played.ok);
+			CHECK(played.error.empty());
+			const hypertalk::Result stopped = user->runMessageBox("stop using stack \"HelperLib\"");
+			CHECK(stopped.ok);
+			QApplication::processEvents();
+			QApplication::processEvents();
+			CHECK(user->runMessageBox("the stacksInUse").value.empty());
+			CHECK(!user->hasExternal("fplay", false));
+			const hypertalk::Result gone = user->sendMessage(user->thisCard(), "libGreet", {}, true);
+			CHECK(gone.ok && !gone.handled);
+			user->close();
+			QApplication::processEvents();
+		}
+	}
+
 	const Bytes bytes = buildStack();
 	/* A stack on a read-only volume can be changed in memory by its scripts,
 	 * but closing it must not try to save and trap the user on an alert. */

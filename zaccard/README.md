@@ -106,7 +106,10 @@ runs), decodes and draws `picture` windows from PICT files or resources
 (borderless card overlays and scrollable viewer windows), handles scripted
 `click at` word selection, `keyDown`, `open`, and `snd ` playback,
 shares `push card`/`pop card` across stack windows so Help's Back button
-returns to the previous card, and keeps a background window's old card from
+returns to the previous card, resolves `start using stack` library stacks so
+their stack scripts, XCMDs and `snd ` resources join the message path and
+resource search (including Farallon's FPlay sound command, played through
+ZacCard's native `snd ` decoder), and keeps a background window's old card from
 receiving `closeCard` when navigation moves it to another card (preserving
 Pyramids' Home state across Slideshow/Video).
 
