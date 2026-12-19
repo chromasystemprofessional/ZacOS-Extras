@@ -1144,11 +1144,19 @@ struct Engine::Impl {
 				 * "go cd whichCard of stack VolumName&\"Wonder\"". A
 				 * quoted name ends at its closing quote, though, so
 				 * "first line of field "FileName" & ".PICT"" doesn't
-				 * look for a field called "FileName.PICT". */
+				 * look for a field called "FileName.PICT".  An unquoted
+				 * name is one value joined with &, not an arithmetic
+				 * expression: "the scroll of bg fld 1 + 26" means the
+				 * scroll of field 1 plus 26, not field 27. */
 				if (c.peek()->kind == Token::String) {
 					spec.value = factor(c, frame);
 				} else {
-					spec.value = concatenation(c, frame);
+					spec.value = factor(c, frame);
+					while (true) {
+						if (c.accept("&")) spec.value += factor(c, frame);
+						else if (c.accept("&&")) spec.value += " " + factor(c, frame);
+						else break;
+					}
 				}
 				double n;
 				spec.by = toNumber(spec.value, n) ? ObjectSpec::By::Number : ObjectSpec::By::Name;
@@ -2150,13 +2158,16 @@ struct Engine::Impl {
 				}
 			}
 			if (values.size() >= 2) {
-				ObjectRef part;
-				const std::string selected = host.selectWordAt(int(values[0]), int(values[1]), part);
-				if (!selected.empty()) {
-					e.m_selectionPart = part;
-					e.m_selectionText = selected;
-					e.m_selectionLine = 1;
-					e.m_selectionChunk = selected;
+				const int h = int(values[0]), v = int(values[1]);
+				if (!host.clickAt(h, v)) {
+					ObjectRef part;
+					const std::string selected = host.selectWordAt(h, v, part);
+					if (!selected.empty()) {
+						e.m_selectionPart = part;
+						e.m_selectionText = selected;
+						e.m_selectionLine = 1;
+						e.m_selectionChunk = selected;
+					}
 				}
 			}
 			return Flow::Normal;
@@ -2816,9 +2827,15 @@ struct Engine::Impl {
 				c.pos = c.t.size();
 			}
 		}
-		if (c.is("of") || c.is("in")) {
-			fail("ZacCard can't go to other stacks yet.");
+		/* "in a new window" is accepted: ZacCard opens each stack in its
+		 * own window anyway.  Help buttons use
+		 * "go to card ... of stack ... in a new window". */
+		if (c.accept("in")) {
+			c.accept("a") || c.accept("an");
+			c.accept("new");
+			c.accept("window");
 		}
+		if (c.is("of")) fail("ZacCard can't go to other stacks yet.");
 		endOfCommand(c, "go");
 		if (!found && !stackDestination.empty()) {
 			/* "go "Address"" opens that stack at its first card; the

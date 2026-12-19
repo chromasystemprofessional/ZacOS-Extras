@@ -103,16 +103,21 @@ ends a quoted object name before a following `&` (so
 `first line of field "FileName" & ".PICT"` names the field `FileName`),
 implements `the mouseClick` (latching a click made while the current handler
 runs), decodes and draws `picture` windows from PICT files or resources
-(borderless card overlays and scrollable viewer windows), handles scripted
-`click at` word selection, `keyDown`, `open`, and `snd ` playback,
-shares `push card`/`pop card` across stack windows so Help's Back button
-returns to the previous card, resolves `start using stack` library stacks so
-their stack scripts, XCMDs and `snd ` resources join the message path and
-resource search (including Farallon's FPlay sound command, played through
-ZacCard's native `snd ` decoder with standard, extended and MACE 3:1/6:1
-compressed resources), and keeps a background window's old card from
-receiving `closeCard` when navigation moves it to another card (preserving
-Pyramids' Home state across Slideshow/Video).
+(borderless card overlays and scrollable viewer windows, reusing a window
+when the same picture name and style are shown again), handles scripted
+`click at` on buttons and word selection in fields, reads and writes a
+field's `scroll` in pixels, keeps arithmetic outside unquoted object names
+(so `the scroll of bg fld 1 + 26` is field 1 plus 26), accepts
+`go to card ... of stack ... in a new window`, splits menu messages on
+returns as well as commas, and supports `keyDown`, `open`, and `snd `
+playback, shares `push card`/`pop card` across stack windows so Help's Back
+button returns to the previous card, resolves `start using stack` library
+stacks so their stack scripts, XCMDs and `snd ` resources join the message
+path and resource search (including Farallon's FPlay sound command, played
+through ZacCard's native `snd ` decoder with standard, extended and MACE
+3:1/6:1 compressed resources), and keeps a background window's old card
+from receiving `closeCard` when navigation moves it to another card
+(preserving Pyramids' Home state across Slideshow/Video).
 
 ## Format research
 

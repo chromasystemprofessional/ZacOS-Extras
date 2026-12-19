@@ -277,6 +277,12 @@ public:
 		(void)h; (void)v; (void)part;
 		return {};
 	}
+	/* A scripted "click at" on a button presses it. False when there is no
+	 * button there, so the caller falls back to selectWordAt. */
+	virtual bool clickAt(int h, int v) {
+		(void)h; (void)v;
+		return false;
+	}
 	/* `put ... after menu` / `before menu`: add one item to an existing
 	 * menu without replacing its other items. */
 	virtual void putMenu(const std::string &name, const std::string &item, int mode,
