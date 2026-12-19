@@ -3,6 +3,7 @@
 
 #include "hypertalk.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -71,6 +72,10 @@ struct MockHost : Host {
 	bool clickOnPump = false;
 	std::string soundName;
 	int soundStops = 0;
+	std::string pictureFile, pictureSource, pictureStyle;
+	bool pictureVisible = false;
+	int pictureDepth = -1;
+	bool pictureFloating = true;
 	std::string selectedWord = "flag";
 	int clickH = 0, clickV = 0;
 	std::string openedDocument, openedWith, openDocumentResult;
@@ -79,6 +84,12 @@ struct MockHost : Host {
 	int putMenuMode = 0;
 	std::string fileContent;
 	bool openedTextFile = false, closedTextFile = false;
+	std::vector<std::string> inUse;
+	std::vector<ObjectRef> libraryRefs;
+	std::vector<std::string> libraryScripts;
+	bool startUsingResult = true;
+	std::string lastStarted, lastStopped;
+	bool lastStartThisStack = false;
 
 	ObjectRef button() { return { ObjectRef::Kind::Button, false, cards[size_t(current)].id, 1 }; }
 	ObjectRef card(int i) { return { ObjectRef::Kind::Card, false, cards[size_t(i)].id, 0 }; }
@@ -102,12 +113,45 @@ struct MockHost : Host {
 			for (const Card &c : cards) if (c.id == o.layerId) return c.script;
 			return {};
 		case ObjectRef::Kind::Background: return bgScript;
-		case ObjectRef::Kind::Stack: return stackScript;
+		case ObjectRef::Kind::Stack:
+			for (size_t i = 0; i < libraryRefs.size(); i++) {
+				if (o.stackWindow != 0 && libraryRefs[i].stackWindow == o.stackWindow) {
+					return i < libraryScripts.size() ? libraryScripts[i] : std::string();
+				}
+			}
+			return stackScript;
 		default: return {};
 		}
 	}
 	ObjectRef thisCard() override { return card(current); }
 	int hostWindowId() const override { return windowId; }
+	bool startUsingStack(const std::string &name, bool thisStack, std::string &error) override {
+		lastStarted = name;
+		lastStartThisStack = thisStack;
+		if (!startUsingResult) {
+			error = "Can't start using that stack.";
+			return false;
+		}
+		const std::string entry = thisStack ? "Test" : name;
+		inUse.erase(std::remove(inUse.begin(), inUse.end(), entry), inUse.end());
+		inUse.insert(inUse.begin(), entry);
+		return true;
+	}
+	bool stopUsingStack(const std::string &name, bool thisStack) override {
+		lastStopped = thisStack ? "self" : name;
+		const std::string entry = thisStack ? "Test" : name;
+		inUse.erase(std::remove(inUse.begin(), inUse.end(), entry), inUse.end());
+		return true;
+	}
+	std::string stacksInUse() override {
+		std::string out;
+		for (const std::string &name : inUse) {
+			if (!out.empty()) out += "\r";
+			out += name;
+		}
+		return out;
+	}
+	std::vector<ObjectRef> usedStacks() override { return libraryRefs; }
 	void doMenu(const std::string &item) override { menuItem = item; menuCalls++; }
 	bool findText(const std::string &text, const std::string &field, bool whole) override {
 		(void)whole;
@@ -227,6 +271,16 @@ struct MockHost : Host {
 	void beep() override { beeps++; }
 	void playSound(const std::string &name) override { soundName = name; }
 	void stopSound() override { soundStops++; }
+	std::string showPicture(const std::string &file, const std::string &source,
+			const std::string &style, bool visible, int depth, bool floating) override {
+		pictureFile = file;
+		pictureSource = source;
+		pictureStyle = style;
+		pictureVisible = visible;
+		pictureDepth = depth;
+		pictureFloating = floating;
+		return {};
+	}
 	void clickPosition(int &h, int &v) override { h = clickH; v = clickV; }
 	std::string selectWordAt(int h, int v, ObjectRef &part) override {
 		clickH = h;
@@ -919,6 +973,16 @@ static void testMouseClickAndPicture() {
 	r = e.runMessageBox("picture \"CD:Thumbs:One.PICT\",file,rect,false,32");
 	CHECK(r.ok);
 	CHECK_EQ(eval(e, "the result"), "");
+	CHECK_EQ(host.pictureStyle, "rect");
+	CHECK(!host.pictureVisible);
+	CHECK(host.pictureDepth == 32);
+	/* HyperCard 2.0-era calls put a bit depth in the fourth slot. */
+	r = e.runMessageBox("picture \"Freud\",resource,roundRect,0");
+	CHECK(r.ok);
+	CHECK_EQ(host.pictureStyle, "roundRect");
+	CHECK_EQ(host.pictureSource, "resource");
+	CHECK(host.pictureVisible);
+	CHECK(host.pictureDepth == 0);
 }
 
 static void testTextWindowVisibleHelper() {
@@ -952,6 +1016,73 @@ static void testTextWindowVisibleHelper() {
 	CHECK_EQ(host.windowVisibleQuery, "W1");
 }
 
+static void testLibraryStacks() {
+	MockHost host;
+	Engine e(host);
+	host.engine = &e;
+
+	/* start using/stop using parse the stack expression and update the
+	 * global stacksInUse list.  A later start using is inserted closest
+	 * to the current stack. */
+	Result r = e.runMessageBox("start using stack \"Lib\"");
+	CHECK(r.ok);
+	CHECK_EQ(host.lastStarted, "Lib");
+	CHECK(!host.lastStartThisStack);
+	CHECK_EQ(e.evaluate("the stacksInUse").value, "Lib");
+	r = e.runMessageBox("start using stack \"Other\"");
+	CHECK(r.ok);
+	CHECK_EQ(e.evaluate("the stacksInUse").value, "Other\rLib");
+	r = e.runMessageBox("start using this stack");
+	CHECK(r.ok);
+	CHECK(host.lastStartThisStack);
+	CHECK_EQ(e.evaluate("the number of lines of the stacksInUse").value, "3");
+	r = e.runMessageBox("stop using stack \"Lib\"");
+	CHECK(r.ok);
+	CHECK_EQ(host.lastStopped, "Lib");
+	CHECK_EQ(e.evaluate("the stacksInUse").value, "Test\rOther");
+
+	host.startUsingResult = false;
+	r = e.runMessageBox("start using stack \"Missing\"");
+	CHECK(r.ok);
+	CHECK_EQ(e.evaluate("the result").value, "Can't start using that stack.");
+	host.startUsingResult = true;
+
+	host.stackScript = "on startSelf\r  start using me\rend startSelf";
+	r = e.send(host.stack(), "startSelf");
+	CHECK(r.ok);
+	CHECK(host.lastStartThisStack);
+
+	/* Handlers in a used stack's stack script receive messages after the
+	 * current stack and before Home. */
+	ObjectRef first;
+	first.kind = ObjectRef::Kind::Stack;
+	first.stackWindow = 101;
+	ObjectRef second;
+	second.kind = ObjectRef::Kind::Stack;
+	second.stackWindow = 102;
+	host.libraryRefs = { first, second };
+	host.libraryScripts = {
+		"on libCmd\r  put \"first\" into msg\rend libCmd\r"
+		"function libDouble n\r  return n * 2\rend libDouble\r"
+		"on both\r  put \"one\" into msg\r  pass both\rend both",
+		"on both\r  put \" two\" after msg\rend both"
+	};
+	r = e.runMessageBox("libCmd");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "first");
+	r = e.runMessageBox("put libDouble(21) into msg");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "42");
+	host.buttonScript = "on mouseUp\r  libCmd\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "first");
+	host.buttonScript = "on mouseUp\r  both\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "one two");
+}
+
 int main() {
 	testTokens();
 	testCompile();
@@ -966,6 +1097,7 @@ int main() {
 	testDeleteOutOfRangeAndMenu();
 	testMouseClickAndPicture();
 	testTextWindowVisibleHelper();
+	testLibraryStacks();
 	if (failures) {
 		fprintf(stderr, "%d failure(s)\n", failures);
 		return 1;

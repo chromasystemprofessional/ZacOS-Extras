@@ -721,6 +721,34 @@ struct Engine::Impl {
 			}
 			object = host.parent(object);
 		}
+		/* Library stacks started with "start using" sit between the
+		 * current stack and Home.  `usedStacks` is already in the
+		 * stacksInUse order: the stack inserted most recently first. */
+		for (const ObjectRef &library : host.usedStacks()) {
+			if (!library.valid() || library.kind != ObjectRef::Kind::Stack) continue;
+			if (first.kind == ObjectRef::Kind::Stack && first.stackWindow != 0
+					&& first.stackWindow == library.stackWindow) {
+				continue;
+			}
+			if (auto script = scriptFor(library)) {
+				const Handler *handler = script->find(message, function);
+				if (!script->error.empty() && !handler) {
+					throw ScriptError{ script->error, script->errorLine, objectName(library) };
+				}
+				if (handler) {
+					Frame frame;
+					frame.me = library;
+					frame.target = target;
+					frame.params = args;
+					frame.handler = message;
+					const Flow flow = run(*handler, frame);
+					if (flow != Flow::Pass) {
+						value = frame.returnValue;
+						return true;
+					}
+				}
+			}
+		}
 		/* HyperCard puts the Home stack at the bottom of every message
 		 * path.  Pyramids keeps showPict, showText, show1Map and the
 		 * slideshow helpers in its custom Home stack, invoked from cards
@@ -1753,6 +1781,7 @@ struct Engine::Impl {
 		if (prop == "menus" || prop == "menu") return host.menuNames();
 		if (prop == "windows") return host.openWindows();
 		if (prop == "stacks") return host.openStacks();
+		if (prop == "stacksinuse") return host.stacksInUse();
 		if (prop == "lockmessages") return boolean(e.m_lockMessages);
 		if (prop == "lockscreen") return "false";
 		if (prop == "mouse") return host.mouseDown() ? "down" : "up";
@@ -1766,7 +1795,6 @@ struct Engine::Impl {
 		if (prop == "heapspace" || prop == "stackspace") return std::to_string(16 * 1024 * 1024);
 		if (prop == "longwindowtitles") return "false";
 		if (prop == "shortwindowtitles") return "true";
-		if (prop == "stacksinuse") return "";
 		if (prop == "mousev" || prop == "mouseh" || prop == "mouseloc"
 				|| prop == "clickv" || prop == "clickh" || prop == "clickloc") {
 			int h = 0, v = 0;
@@ -2141,8 +2169,20 @@ struct Engine::Impl {
 				? args[1] : std::string("file");
 			const std::string style = args.size() > 2 && !args[2].empty()
 				? args[2] : std::string("zoom");
-			const bool visible = args.size() > 3 ? truth(args[3]) : true;
-			const int depth = args.size() > 4 ? int(number(args[4])) : 0;
+			bool visible = true;
+			int depth = 0;
+			if (args.size() > 3 && !args[3].empty()) {
+				double numberValue = 0;
+				/* HyperCard 2.0-era picture calls (NLU's ShowThePict)
+				 * put a bit depth where later versions expect the
+				 * visible Boolean: "picture name,resource,roundRect,0". */
+				if (args.size() == 4 && toNumber(args[3], numberValue)) {
+					depth = int(numberValue);
+				} else {
+					visible = truth(args[3]);
+				}
+			}
+			if (args.size() > 4 && !args[4].empty()) depth = int(number(args[4]));
 			const bool floating = args.size() > 5 ? truth(args[5]) : false;
 			e.m_result = host.showPicture(file, source, style, visible, depth, floating);
 			return Flow::Normal;
@@ -2398,9 +2438,37 @@ struct Engine::Impl {
 			return Flow::Normal;
 		}
 		if ((name == "start" || name == "stop") && c.accept("using")) {
-			/* A stack that starts a library ("start using stack ...")
-			 * should still open when the library is not available. */
-			c.pos = c.t.size();
+			const bool start = name == "start";
+			c.accept("stack"); /* usually present; "start using this stack" omits it */
+			bool thisStack = false;
+			std::string which;
+			if (c.is("this") && c.is("stack", 1)) {
+				c.pos += 2;
+				thisStack = true;
+			} else if (c.is("me") && !c.peek(1)) {
+				c.pos++;
+				if (f.me.kind == ObjectRef::Kind::Stack && f.me.stackWindow != 0
+						&& !host.property(f.me, "long name", which)) {
+					host.property(f.me, "short name", which);
+				}
+				if (which.empty()) thisStack = true;
+			} else if (c.atEnd()) {
+				fail("Expected a stack after \"" + name + " using\".");
+			} else {
+				which = expression(c, f);
+			}
+			endOfCommand(c, name);
+			std::string error;
+			if (start) {
+				if (host.startUsingStack(which, thisStack, error)) {
+					e.m_result = "";
+				} else {
+					e.m_result = error.empty() ? "Can't start using that stack." : error;
+				}
+			} else {
+				host.stopUsingStack(which, thisStack);
+				e.m_result = "";
+			}
 			return Flow::Normal;
 		}
 		if (name == "wait") {
@@ -2993,6 +3061,15 @@ Result Engine::runMessageBox(const std::string &line) {
 				if (script && script->find(first.lower, false)) {
 					isCommand = true;
 					break;
+				}
+			}
+			if (!isCommand) {
+				for (const ObjectRef &library : m_host.usedStacks()) {
+					auto script = impl.scriptFor(library);
+					if (script && script->find(first.lower, false)) {
+						isCommand = true;
+						break;
+					}
 				}
 			}
 		}

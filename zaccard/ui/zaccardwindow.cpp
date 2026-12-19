@@ -53,6 +53,7 @@
 #endif
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <random>
 
@@ -64,6 +65,7 @@ using namespace zaccard::hypertalk;
 namespace {
 
 std::vector<ZacCardWindow *> s_windows;
+std::vector<ZacCardWindow *> s_inUse; /* start-using libraries, receive order */
 QPointer<ZacCardWindow> s_active;
 Tool s_tool = Tool::Browse;
 bool s_homeStarted = false; /* HyperCard's startUp goes to Home once */
@@ -71,6 +73,36 @@ bool s_homeStarted = false; /* HyperCard's startUp goes to Home once */
 std::string lowerAscii(std::string s) {
 	for (char &c : s) c = char(std::tolower(uint8_t(c)));
 	return s;
+}
+
+std::string trimmedAscii(std::string s) {
+	while (!s.empty() && std::isspace(uint8_t(s.front()))) s.erase(s.begin());
+	while (!s.empty() && std::isspace(uint8_t(s.back()))) s.pop_back();
+	return s;
+}
+
+/* "start using" takes a stack name, path, or an expression such as
+ * "stack \"Name\"" / the long name of this stack. */
+std::string stackReferenceName(std::string value) {
+	value = trimmedAscii(std::move(value));
+	if (value.size() > 6 && lowerAscii(value.substr(0, 6)) == "stack ") {
+		value = trimmedAscii(value.substr(6));
+	}
+	if (value.size() >= 2 && ((value.front() == '"' && value.back() == '"')
+			|| (value.front() == '\'' && value.back() == '\''))) {
+		value = value.substr(1, value.size() - 2);
+	}
+	return trimmedAscii(std::move(value));
+}
+
+bool containsText(const Bytes &data, const char *needle) {
+	const size_t length = std::strlen(needle);
+	if (length == 0) return true;
+	if (data.size() < length) return false;
+	for (size_t i = 0; i + length <= data.size(); i++) {
+		if (std::memcmp(data.data() + i, needle, length) == 0) return true;
+	}
+	return false;
 }
 
 /* HyperCard script paths use HFS colons; Unix paths use slashes. */
@@ -353,13 +385,16 @@ static QString siblingHomePath(const QString &path) {
 	return {};
 }
 
-ZacCardWindow *ZacCardWindow::open(const QString &path, bool show) {
-	/* Already open: bring it forward, as HyperCard did. */
+ZacCardWindow *ZacCardWindow::open(const QString &path, bool show, bool library) {
+	/* Already open: bring it forward, as HyperCard did.  A library load
+	 * reuses an open stack without disturbing which window is in front. */
 	const QString canonical = QFileInfo(path).canonicalFilePath();
 	for (ZacCardWindow *w : s_windows) {
 		if (QFileInfo(w->m_path).canonicalFilePath() == canonical) {
-			w->raise();
-			w->activateWindow();
+			if (!library) {
+				w->raise();
+				w->activateWindow();
+			}
 			return w;
 		}
 	}
@@ -367,8 +402,10 @@ ZacCardWindow *ZacCardWindow::open(const QString &path, bool show) {
 	std::string error;
 	std::unique_ptr<Stack> stack = openStackFile(QFile::encodeName(path).toStdString(), info, error);
 	if (!stack) {
-		Alert::ask(QString("The stack “%1” couldn't be opened. %2")
-			.arg(QFileInfo(path).fileName(), QString::fromStdString(error)), "OK", QString());
+		if (!library) {
+			Alert::ask(QString("The stack “%1” couldn't be opened. %2")
+				.arg(QFileInfo(path).fileName(), QString::fromStdString(error)), "OK", QString());
+		}
 		return nullptr;
 	}
 	/* The first stack the user sees at launch receives HyperCard's startUp
@@ -388,7 +425,7 @@ ZacCardWindow *ZacCardWindow::open(const QString &path, bool show) {
 	 * opens: Click Me's openCard calls PlayMovie, whose XCMD lives in Home.
 	 * Load a sibling Home hidden before running the opened stack's messages,
 	 * unless Home itself is being opened or already exists. */
-	if (show && !isHomeStackPath(path)) {
+	if (show && !library && !isHomeStackPath(path)) {
 		const QString home = siblingHomePath(path);
 		if (!home.isEmpty()) {
 			const QString homeCanonical = QFileInfo(home).canonicalFilePath();
@@ -403,11 +440,19 @@ ZacCardWindow *ZacCardWindow::open(const QString &path, bool show) {
 			if (!alreadyOpen) ZacCardWindow::open(home, false);
 		}
 	}
+	QPointer<ZacCardWindow> previousActive = s_active;
 	auto *w = new ZacCardWindow(path, std::move(stack), info);
 	/* A Home stack opened alongside another stack can be the shared handler/
 	 * resource library; its window stays out of the way until a script
 	 * actually navigates to one of its cards. */
 	if (show) w->show();
+	if (library) {
+		/* Register before openStack: NLU's own openStack checks the
+		 * stacksInUse before starting to use itself. */
+		w->m_autoLibrary = true;
+		s_inUse.insert(s_inUse.begin(), w);
+		if (previousActive) s_active = previousActive;
+	}
 	/* HyperCard's opening messages, in order. */
 	if (!w->m_engine.messagesLocked()) {
 		w->sendMessage(ObjectRef{ ObjectRef::Kind::Stack }, "openStack", {}, true);
@@ -469,6 +514,7 @@ ZacCardWindow::ZacCardWindow(const QString &path, std::unique_ptr<Stack> stack, 
 ZacCardWindow::~ZacCardWindow() {
 	closeAllPictureWindows();
 	s_windows.erase(std::remove(s_windows.begin(), s_windows.end(), this), s_windows.end());
+	s_inUse.erase(std::remove(s_inUse.begin(), s_inUse.end(), this), s_inUse.end());
 }
 
 QString ZacCardWindow::stackName() const {
@@ -1388,19 +1434,32 @@ void ZacCardWindow::selectionChanged(const ObjectRef &part, int lineFrom, int li
 }
 
 void ZacCardWindow::playSound(const std::string &rawName) {
-	std::string name = rawName;
-	while (!name.empty() && std::isspace(uint8_t(name.front()))) name.erase(name.begin());
-	while (!name.empty() && std::isspace(uint8_t(name.back()))) name.pop_back();
+	const std::string name = trimmedAscii(rawName);
 	if (name.empty()) return;
-	const Resource *resource = nullptr;
-	for (ZacCardWindow *w : s_windows) {
-		if (!w->m_stack) continue;
-		resource = w->m_stack->resources.findNamed(fourCC("snd "), name);
-		if (!resource) {
+	/* A stack's own resources win; after that the stacks in use and other
+	 * open stacks (HyperCard searched the current stack, stacks in use and
+	 * Home). */
+	const auto findSound = [&](ZacCardWindow *w) -> const Resource * {
+		if (!w || !w->m_stack) return nullptr;
+		const Resource *found = w->m_stack->resources.findNamed(fourCC("snd "), name);
+		if (!found) {
 			double number = 0;
-			if (toNumber(name, number)) resource = w->m_stack->resources.find(fourCC("snd "), int(number));
+			if (toNumber(name, number)) {
+				found = w->m_stack->resources.find(fourCC("snd "), int(number));
+			}
 		}
-		if (resource) break;
+		return found;
+	};
+	const Resource *resource = findSound(this);
+	if (!resource) {
+		std::vector<ZacCardWindow *> candidates;
+		for (ZacCardWindow *w : s_inUse) candidates.push_back(w);
+		for (ZacCardWindow *w : s_windows) candidates.push_back(w);
+		for (ZacCardWindow *w : candidates) {
+			if (w == this) continue;
+			resource = findSound(w);
+			if (resource) break;
+		}
 	}
 	if (!resource) return;
 	DecodedSndResource sound;
@@ -1535,6 +1594,16 @@ ObjectRef ZacCardWindow::parent(const ObjectRef &o) {
 }
 
 std::string ZacCardWindow::script(const ObjectRef &o) {
+	if (o.stackWindow != 0 && o.stackWindow != m_windowId) {
+		for (ZacCardWindow *w : s_windows) {
+			if (w->m_windowId == o.stackWindow) {
+				ObjectRef local = o;
+				local.stackWindow = 0;
+				return w->script(local);
+			}
+		}
+		return {};
+	}
 	switch (o.kind) {
 	case ObjectRef::Kind::Button:
 	case ObjectRef::Kind::Field: {
@@ -1767,6 +1836,16 @@ bool ZacCardWindow::resolveIn(const ObjectSpec &spec, const ObjectRef *owner, Ob
 }
 
 bool ZacCardWindow::property(const ObjectRef &o, const std::string &rawName, std::string &value) {
+	if (o.stackWindow != 0 && o.stackWindow != m_windowId) {
+		for (ZacCardWindow *w : s_windows) {
+			if (w->m_windowId == o.stackWindow) {
+				ObjectRef local = o;
+				local.stackWindow = 0;
+				return w->property(local, rawName, value);
+			}
+		}
+		return false;
+	}
 	const std::string name = lowerAscii(rawName);
 	switch (o.kind) {
 	case ObjectRef::Kind::Stack:
@@ -1881,6 +1960,17 @@ bool ZacCardWindow::property(const ObjectRef &o, const std::string &rawName, std
 
 bool ZacCardWindow::setProperty(const ObjectRef &o, const std::string &rawName, const std::string &value,
 		std::string &error) {
+	if (o.stackWindow != 0 && o.stackWindow != m_windowId) {
+		for (ZacCardWindow *w : s_windows) {
+			if (w->m_windowId == o.stackWindow) {
+				ObjectRef local = o;
+				local.stackWindow = 0;
+				return w->setProperty(local, rawName, value, error);
+			}
+		}
+		error = "No such stack.";
+		return false;
+	}
 	const std::string name = lowerAscii(rawName);
 	if (o.kind == ObjectRef::Kind::Stack) {
 		if (name == "script") {
@@ -2376,6 +2466,136 @@ std::string ZacCardWindow::openStacks() {
 		}
 	}
 	return out;
+}
+
+std::string ZacCardWindow::stacksInUse() {
+	std::string out;
+	for (ZacCardWindow *w : s_inUse) {
+		if (!w) continue;
+		if (!out.empty()) out += "\r";
+		if (w->m_path.isEmpty()) {
+			out += fromQString(w->shortStackName());
+		} else {
+			out += fromQString(QString(w->m_path).replace('/', ':'));
+		}
+	}
+	return out;
+}
+
+std::vector<ObjectRef> ZacCardWindow::usedStacks() {
+	std::vector<ObjectRef> out;
+	for (ZacCardWindow *w : s_inUse) {
+		if (!w || w->m_windowId == m_windowId) continue;
+		ObjectRef ref;
+		ref.kind = ObjectRef::Kind::Stack;
+		ref.stackWindow = w->m_windowId;
+		out.push_back(ref);
+	}
+	return out;
+}
+
+bool ZacCardWindow::startUsingStack(const std::string &rawName, bool thisStack,
+		std::string &error) {
+	error.clear();
+	const std::string wanted = thisStack ? std::string() : stackReferenceName(rawName);
+	if (!thisStack && wanted.empty()) {
+		error = "Can't start using that stack.";
+		return false;
+	}
+	const auto matches = [&](ZacCardWindow *w) {
+		if (!w) return false;
+		if (thisStack) return w == this;
+		const QString q = toQString(wanted);
+		if (w->shortStackName().compare(q, Qt::CaseInsensitive) == 0 ||
+				w->stackName().compare(q, Qt::CaseInsensitive) == 0) {
+			return true;
+		}
+		if (w->m_path.isEmpty()) return false;
+		const QString mac = QString::fromStdString(macPath(w->m_path));
+		if (mac.compare(q, Qt::CaseInsensitive) == 0 ||
+				w->m_path.compare(q, Qt::CaseInsensitive) == 0) {
+			return true;
+		}
+		return QFileInfo(q).isFile()
+			&& QFileInfo(w->m_path).canonicalFilePath() == QFileInfo(q).canonicalFilePath();
+	};
+	ZacCardWindow *target = nullptr;
+	if (thisStack) {
+		target = this;
+	} else {
+		for (ZacCardWindow *w : s_windows) {
+			if (matches(w)) {
+				target = w;
+				break;
+			}
+		}
+	}
+	if (!target) {
+		if (s_inUse.size() >= 16) {
+			error = "The maximum number of stacks are already in use.";
+			return false;
+		}
+		const QString path = findStackFile(QString::fromStdString(wanted));
+		if (path.isEmpty()) {
+			error = "Can't start using that stack.";
+			return false;
+		}
+		const QString canonical = QFileInfo(path).canonicalFilePath();
+		for (ZacCardWindow *w : s_windows) {
+			if (!w->m_path.isEmpty()
+					&& QFileInfo(w->m_path).canonicalFilePath() == canonical) {
+				target = w;
+				break;
+			}
+		}
+		if (!target) {
+			target = ZacCardWindow::open(path, false, true);
+			if (!target) {
+				error = "Can't start using that stack.";
+				return false;
+			}
+			/* open() registered the new library at the front already. */
+			return true;
+		}
+	}
+	s_inUse.erase(std::remove(s_inUse.begin(), s_inUse.end(), target), s_inUse.end());
+	s_inUse.insert(s_inUse.begin(), target);
+	return true;
+}
+
+bool ZacCardWindow::stopUsingStack(const std::string &rawName, bool thisStack) {
+	const std::string wanted = thisStack ? std::string() : stackReferenceName(rawName);
+	ZacCardWindow *target = nullptr;
+	if (thisStack) {
+		target = this;
+	} else if (!wanted.empty()) {
+		const QString q = toQString(wanted);
+		for (ZacCardWindow *w : s_inUse) {
+			if (!w) continue;
+			const bool nameMatch = w->shortStackName().compare(q, Qt::CaseInsensitive) == 0
+				|| w->stackName().compare(q, Qt::CaseInsensitive) == 0;
+			const QString mac = w->m_path.isEmpty() ? QString()
+				: QString::fromStdString(macPath(w->m_path));
+			const bool pathMatch = !mac.isEmpty()
+				&& (mac.compare(q, Qt::CaseInsensitive) == 0
+					|| w->m_path.compare(q, Qt::CaseInsensitive) == 0);
+			if (nameMatch || pathMatch) {
+				target = w;
+				break;
+			}
+		}
+	}
+	if (!target) return false;
+	s_inUse.erase(std::remove(s_inUse.begin(), s_inUse.end(), target), s_inUse.end());
+	if (target != this && target->m_autoLibrary && !target->isVisible()) {
+		/* A stack opened only to be a library goes away when no longer
+		 * used; one the user opened as a window stays open. */
+		QPointer<ZacCardWindow> guard(target);
+		QTimer::singleShot(0, target, [guard] {
+			if (guard && !guard->isVisible()) guard->close();
+		});
+	}
+	return true;
 }
 
 std::string ZacCardWindow::openWindows() {
@@ -2943,14 +3163,31 @@ bool ZacCardWindow::showPowerPalette(const std::string &name) {
 }
 
 /* HyperCard's external table is global to the running HyperCard, not to one
- * stack: Click Me calls PlayMovie, a resource loaded from Home.  Search every
- * open window so the same script keeps working when the launcher and its
- * helper stack are both open. */
-bool ZacCardWindow::hasExternal(const std::string &name, bool function) {
-	for (ZacCardWindow *w : s_windows) {
-		if (w->m_stack && findExternal(*w->m_stack, name, function)) return true;
+ * stack: Click Me calls PlayMovie, a resource loaded from Home.  The current
+ * stack comes first, then library stacks in message-passing order, then other
+ * open windows (including a hidden Home helper). */
+static ZacCardWindow *findExternalOwner(ZacCardWindow *self, const std::string &name,
+		bool function, const Resource *&resource) {
+	resource = nullptr;
+	const auto check = [&](ZacCardWindow *w) {
+		if (!w) return false;
+		resource = findExternal(w->stack(), name, function);
+		return resource != nullptr;
+	};
+	if (self && check(self)) return self;
+	for (ZacCardWindow *w : s_inUse) {
+		if (w != self && check(w)) return w;
 	}
-	return false;
+	for (ZacCardWindow *w : s_windows) {
+		if (w != self && check(w)) return w;
+	}
+	resource = nullptr;
+	return nullptr;
+}
+
+bool ZacCardWindow::hasExternal(const std::string &name, bool function) {
+	const Resource *resource = nullptr;
+	return findExternalOwner(this, name, function, resource) != nullptr;
 }
 
 static QStorageInfo stackStorage(const QString &path) {
@@ -3053,16 +3290,27 @@ bool ZacCardWindow::forwardXcmdWindowEvent(const std::string &title, int16_t wha
 bool ZacCardWindow::external(const std::string &name, const std::vector<std::string> &args,
 		bool function, std::string &value, std::string &error) {
 	const Resource *resource = nullptr;
-	ZacCardWindow *owner = nullptr;
-	for (ZacCardWindow *w : s_windows) {
-		if (!w->m_stack) continue;
-		resource = findExternal(*w->m_stack, name, function);
-		if (resource) {
-			owner = w;
-			break;
-		}
-	}
+	ZacCardWindow *owner = findExternalOwner(this, name, function, resource);
 	if (!resource || !owner) return false;
+	/* Farallon's HyperSound FPlay XCMD installs a `.SndDriver` DRVR and
+	 * talks to it through Device Manager Control/Status calls.  ZacCard
+	 * decodes `snd ` resources natively for the play command, so handle the
+	 * sound-name/stop/continuous arguments here instead of taking the 68k
+	 * driver path. */
+	if (!function && lowerAscii(name) == "fplay"
+			&& containsText(resource->data, "Farallon Computing")) {
+		value.clear();
+		error.clear();
+		for (const std::string &arg : args) {
+			const std::string sound = trimmedAscii(arg);
+			if (sound.empty()) continue;
+			const std::string lower = lowerAscii(sound);
+			if (lower == "stop") stopSound();
+			else if (lower == "continuous") continue; /* driver playback mode */
+			else playSound(sound);
+		}
+		return true;
+	}
 	/* CopyFile copies a mounted Mac file to a path chosen in the save
 	 * dialog. The sandboxed 68k helper can read the volume but cannot
 	 * write the user's folder, so do the copy in ZacCard. */

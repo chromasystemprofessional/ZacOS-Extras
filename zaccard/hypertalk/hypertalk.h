@@ -141,6 +141,22 @@ public:
 	virtual std::string openStacks() { return {}; }
 	virtual std::string openWindows() { return {}; }
 	virtual std::string menuNames() { return {}; }
+	/* HyperCard's library stacks ("start using stack ...").  `stacksInUse`
+	 * is the global property's return-separated list of full path names,
+	 * in message-passing order.  `usedStacks` returns the stack objects in
+	 * that same order so messages can reach their stack scripts. */
+	virtual bool startUsingStack(const std::string &name, bool thisStack,
+		std::string &error) {
+		(void)name; (void)thisStack;
+		error = "ZacCard can't start using stacks yet.";
+		return false;
+	}
+	virtual bool stopUsingStack(const std::string &name, bool thisStack) {
+		(void)name; (void)thisStack;
+		return false;
+	}
+	virtual std::string stacksInUse() { return {}; }
+	virtual std::vector<ObjectRef> usedStacks() { return {}; }
 	virtual bool hasMenu(const std::string &name) { (void)name; return false; }
 	virtual bool hasWindow(const std::string &name) { (void)name; return false; }
 	/* "the script of stack "Home"" while another stack is in front. */
