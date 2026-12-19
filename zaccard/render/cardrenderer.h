@@ -43,6 +43,9 @@ struct RenderState {
 	bool selectedOnBackground = false;
 	/* Scroll of scrolling fields, in pixels, by (background part, part ID). */
 	std::map<std::pair<bool, int>, int> fieldScroll;
+	/* Color/ink layer produced by a 68k XCMD helper (ColorizeHC and
+	 * friends).  White pixels are transparent; card ink stays on top. */
+	QImage externalOverlay;
 };
 
 class CardRenderer {

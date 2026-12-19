@@ -1,0 +1,518 @@
+{
+  "description": "Curated XCMD/XFCN compatibility cases for zacos9-zaccard-xcmd. Paths use $VARIABLE placeholders expanded by xcmd-matrix.py.",
+  "cases": [
+    {
+      "external": "ShowList",
+      "kind": "XFCN",
+      "source": "Installed library (Addresses)",
+      "fork": "${ZACCARD_HYPERCARD_STACKS}/.rsrc/Addresses",
+      "args": [
+        "one\rtwo",
+        "Pick one",
+        "false",
+        "false",
+        "OK",
+        "1"
+      ],
+      "events": [
+        [
+          1,
+          0,
+          200,
+          220,
+          0,
+          100
+        ],
+        [
+          2,
+          0,
+          200,
+          220,
+          0,
+          102
+        ],
+        [
+          1,
+          0,
+          440,
+          331,
+          0,
+          105
+        ],
+        [
+          2,
+          0,
+          440,
+          331,
+          0,
+          107
+        ]
+      ],
+      "expect": {
+        "result_contains": [
+          "OK",
+          "2"
+        ]
+      },
+      "notes": "Dialog + List Manager; scripted row and OK clicks"
+    },
+    {
+      "external": "FontExists",
+      "kind": "XFCN",
+      "source": "Installed library (Home)",
+      "fork": "${ZACCARD_HYPERCARD_STACKS}/.rsrc/Home",
+      "args": [
+        "Geneva",
+        "12"
+      ],
+      "expect": {
+        "result_equals": "true"
+      }
+    },
+    {
+      "external": "Search",
+      "kind": "XFCN",
+      "source": "Installed library (Power Tools)",
+      "fork": "${ZACCARD_HYPERCARD_STACKS}/More Stacks/.rsrc/Power Tools",
+      "args": [
+        "hello world",
+        "l",
+        "false",
+        "false"
+      ],
+      "expect": {
+        "result_contains": [
+          "1,1,3",
+          "1,1,4",
+          "1,1,10"
+        ]
+      },
+      "notes": "Pack6 + Pack7 + callbacks 4/27"
+    },
+    {
+      "external": "IntersectRect",
+      "kind": "XFCN",
+      "source": "Installed library (Power Tools)",
+      "fork": "${ZACCARD_HYPERCARD_STACKS}/More Stacks/.rsrc/Power Tools",
+      "args": [
+        "0,0,10,10",
+        "5,5,15,15"
+      ],
+      "expect": {
+        "result_equals": "true"
+      }
+    },
+    {
+      "external": "FlashRect",
+      "kind": "XCMD",
+      "source": "Installed library (Power Tools)",
+      "fork": "${ZACCARD_HYPERCARD_STACKS}/More Stacks/.rsrc/Power Tools",
+      "args": [
+        "10,10,100,100",
+        "2"
+      ],
+      "expect": {
+        "result_empty": true
+      },
+      "notes": "InverRect + Delay"
+    },
+    {
+      "external": "Ants",
+      "kind": "XFCN",
+      "source": "Installed library (Power Tools)",
+      "fork": "${ZACCARD_HYPERCARD_STACKS}/More Stacks/.rsrc/Power Tools",
+      "args": [],
+      "events": [
+        [
+          1,
+          0,
+          100,
+          100
+        ],
+        [
+          2,
+          0,
+          100,
+          100,
+          0,
+          5
+        ]
+      ],
+      "expect": {
+        "result_empty": true
+      },
+      "notes": "Event Manager scripted mouse down/up; animation loop"
+    },
+    {
+      "external": "SysEnv",
+      "kind": "XFCN",
+      "source": "Installed library (HyperCard Tour)",
+      "fork": "${ZACCARD_HYPERCARD_STACKS}/Your Tour of HyperCard/.rsrc/HyperCard Tour",
+      "args": [],
+      "expect": {
+        "result_contains": [
+          "20,7.80.2",
+          "Motorola 68020"
+        ]
+      },
+      "notes": "SysEnvirons + Pack7"
+    },
+    {
+      "external": "XDiskSpace",
+      "kind": "XFCN",
+      "source": "Installed library (Power Tools)",
+      "fork": "${ZACCARD_HYPERCARD_STACKS}/More Stacks/.rsrc/Power Tools",
+      "args": [
+        "Pyramids"
+      ],
+      "needs_volume": true,
+      "expect": {
+        "result_contains": [
+          "536870912"
+        ]
+      }
+    },
+    {
+      "external": "ColorizeHC",
+      "kind": "XCMD",
+      "source": "The Egyptian Pyramids (Home)",
+      "fork": "${ZACCARD_PYRAMIDS_HOME_FORK}",
+      "args": [
+        "Add",
+        "Pyramids:Egypt data:World Map",
+        "0,0"
+      ],
+      "needs_volume": true,
+      "budget": 8000000,
+      "expect": {
+        "result_empty": true
+      },
+      "notes": "GWorlds + patched CopyBits + PICT decode"
+    },
+    {
+      "external": "DrawPictRes",
+      "kind": "XCMD",
+      "source": "The Egyptian Pyramids (Home)",
+      "fork": "${ZACCARD_PYRAMIDS_HOME_FORK}",
+      "args": [
+        "",
+        "ANormal",
+        "475",
+        "345"
+      ],
+      "expect": {
+        "result_empty": true
+      }
+    },
+    {
+      "external": "EraseRect",
+      "kind": "XCMD",
+      "source": "The Egyptian Pyramids (Home)",
+      "fork": "${ZACCARD_PYRAMIDS_HOME_FORK}",
+      "args": [
+        "0",
+        "0",
+        "512",
+        "384"
+      ],
+      "expect": {
+        "result_empty": true
+      }
+    },
+    {
+      "external": "GetCaption",
+      "kind": "XFCN",
+      "source": "The Egyptian Pyramids (Home)",
+      "fork": "${ZACCARD_PYRAMIDS_HOME_FORK}",
+      "args": [
+        "1"
+      ],
+      "expect": {
+        "result_contains": [
+          "Button Here",
+          "Caption Here"
+        ]
+      },
+      "notes": "PtrAndHand + named PICT resource"
+    },
+    {
+      "external": "TextWindow",
+      "kind": "XFCN",
+      "source": "The Egyptian Pyramids (Home)",
+      "fork": "${ZACCARD_PYRAMIDS_HOME_FORK}",
+      "args": [
+        "Pyramids:Egypt Data:Egypt:CONST",
+        "55",
+        "51",
+        "454",
+        "343",
+        "120",
+        "0",
+        "1",
+        "0"
+      ],
+      "needs_volume": true,
+      "budget": 8000000,
+      "expect": {
+        "result_equals": "OK"
+      },
+      "notes": "File Manager + TextEdit + Window/Control Manager; Pt2Rect"
+    },
+    {
+      "external": "CloseResFile",
+      "kind": "XCMD",
+      "source": "The Egyptian Pyramids (Home)",
+      "fork": "${ZACCARD_PYRAMIDS_HOME_FORK}",
+      "args": [
+        "1"
+      ],
+      "expect": {
+        "result_empty": true
+      }
+    },
+    {
+      "external": "MovieInfo",
+      "kind": "XFCN",
+      "source": "Installed library (QuickTime Tools)",
+      "fork": "${ZACCARD_HYPERCARD_STACKS}/HyperCard Stacks/.rsrc/QuickTime Tools",
+      "args": [
+        "Pyramids:Egypt Data:Egypt:V001"
+      ],
+      "needs_volume": true,
+      "expected": "blocked",
+      "expect": {
+        "result_nonempty": true
+      },
+      "blocker": "QuickTimeDispatch ($AAAA) and QuickTime path callback 41 not implemented"
+    },
+    {
+      "external": "MoviePath",
+      "kind": "XFCN",
+      "source": "Installed library (QuickTime Tools)",
+      "fork": "${ZACCARD_HYPERCARD_STACKS}/HyperCard Stacks/.rsrc/QuickTime Tools",
+      "args": [
+        "Pyramids:Egypt Data:Egypt:V001"
+      ],
+      "needs_volume": true,
+      "expected": "blocked",
+      "expect": {
+        "result_nonempty": true
+      },
+      "blocker": "CodecDispatch ($AAA3) file-type check and QuickTimeDispatch"
+    },
+    {
+      "external": "movie",
+      "kind": "XCMD",
+      "source": "The Egyptian Pyramids (Home)",
+      "fork": "${ZACCARD_PYRAMIDS_HOME_FORK}",
+      "args": [
+        "Pyramids:Egypt data:Egypt:V001",
+        "windoid",
+        "card",
+        "invisible"
+      ],
+      "needs_volume": true,
+      "expected": "blocked",
+      "expect": {
+        "result_empty": true
+      },
+      "blocker": "QuickTime INIT Gestalt + QuickTimeDispatch movie opening/window creation",
+      "notes": "QuickTimeDispatch movie open, Cinepak/Animation sample decoding, XCMD windows and Play/closeOnFinish playback; resource-fork movie Check also parses from sidecar forks"
+    },
+    {
+      "external": "PlayMovie",
+      "kind": "XCMD",
+      "source": "The Egyptian Pyramids (Home)",
+      "fork": "${ZACCARD_PYRAMIDS_HOME_FORK}",
+      "args": [
+        "Pyramids:Egypt data:Opening"
+      ],
+      "needs_volume": true,
+      "expected": "blocked",
+      "expect": {
+        "result_empty": true
+      },
+      "blocker": "MacroMind Player / VideoWorks Director (VWMD) runtime, not QuickTime Movie Toolbox",
+      "budget": 40000000
+    },
+    {
+      "external": "GeneralPalette",
+      "kind": "XCMD",
+      "source": "Installed library (Art Bits)",
+      "fork": "${ZACCARD_HYPERCARD_STACKS}/HyperCard Stacks/.rsrc/Art Bits",
+      "args": [
+        "Categories",
+        "200",
+        "200"
+      ],
+      "expect": {
+        "result_empty": true,
+        "require_traps": [
+          "_GetPicture",
+          "_SetWRefCon"
+        ]
+      },
+      "notes": "Palette creation: Window/Control Manager + PICT resource detach"
+    },
+    {
+      "external": "FieldPalette",
+      "kind": "XCMD",
+      "source": "Installed library (Background Art)",
+      "fork": "${ZACCARD_HYPERCARD_STACKS}/More Stacks/.rsrc/Background Art",
+      "args": [
+        "Categories",
+        "200",
+        "200"
+      ],
+      "expect": {
+        "result_empty": true,
+        "require_traps": [
+          "_GetPicture",
+          "_SetWRefCon"
+        ]
+      },
+      "notes": "Palette creation with field controls"
+    },
+    {
+      "external": "ExportPalette",
+      "kind": "XCMD",
+      "source": "Installed library (Power Tools)",
+      "fork": "${ZACCARD_HYPERCARD_STACKS}/More Stacks/.rsrc/Power Tools",
+      "args": [
+        "Export fields of what background?",
+        "This Background",
+        "Cancel",
+        "200",
+        "200"
+      ],
+      "expect": {
+        "result_empty": true,
+        "require_traps": [
+          "_NewControl"
+        ]
+      },
+      "notes": "Palette dialog controls: NewControl + SetPt/SetRect"
+    },
+    {
+      "external": "StackTemplatePal",
+      "kind": "XCMD",
+      "source": "Installed library (Stack Templates)",
+      "fork": "${ZACCARD_HYPERCARD_STACKS}/More Stacks/.rsrc/Stack Templates",
+      "args": [
+        "Create Stack",
+        "Templates",
+        "200",
+        "200"
+      ],
+      "expect": {
+        "result_empty": true,
+        "require_traps": [
+          "_GetPicture",
+          "_SetWRefCon"
+        ]
+      },
+      "notes": "Two-button palette creation + PICT resource"
+    },
+    {
+      "external": "NewPalette",
+      "kind": "XCMD",
+      "source": "Installed library (Power Tools)",
+      "fork": "${ZACCARD_HYPERCARD_STACKS}/More Stacks/.rsrc/Power Tools",
+      "args": [
+        "Test",
+        "0",
+        "0",
+        "0",
+        "0",
+        "",
+        ""
+      ],
+      "expect": {
+        "result_contains": [
+          "clipboard doesn't contain a picture"
+        ],
+        "require_traps": [
+          "_GetScrap"
+        ]
+      },
+      "notes": "Scrap Manager GetScrap with an empty clipboard reports no picture"
+    },
+    {
+      "external": "OpenResFile",
+      "kind": "XFCN",
+      "source": "The Egyptian Pyramids (Home)",
+      "fork": "${ZACCARD_PYRAMIDS_HOME_FORK}",
+      "args": [
+        "Pyramids:Egypt data:Opening"
+      ],
+      "needs_volume": true,
+      "expect": {
+        "result_equals": "2"
+      },
+      "notes": "Resource Manager opens a real stack's resource fork"
+    },
+    {
+      "external": "EditResource",
+      "kind": "XCMD",
+      "source": "Installed library (Power Tools)",
+      "fork": "${ZACCARD_HYPERCARD_STACKS}/More Stacks/.rsrc/Power Tools",
+      "args": [
+        "Pyramids:Egypt data:Opening",
+        "VWCR",
+        "1024",
+        "NewName",
+        "1025"
+      ],
+      "needs_volume": true,
+      "expect": {
+        "result_empty": true,
+        "require_traps": [
+          "_SetResInfo",
+          "_ChangedResource"
+        ]
+      },
+      "notes": "SetResInfo renames/re-IDs a loaded resource; changes stay in memory"
+    },
+    {
+      "external": "ResRemove",
+      "kind": "XCMD",
+      "source": "Installed library (Power Tools)",
+      "fork": "${ZACCARD_HYPERCARD_STACKS}/More Stacks/.rsrc/Power Tools",
+      "args": [
+        "Pyramids:Egypt data:Opening",
+        "VWCR",
+        "1024"
+      ],
+      "needs_volume": true,
+      "expect": {
+        "result_empty": true,
+        "require_traps": [
+          "_RmveResource"
+        ]
+      },
+      "notes": "RmveResource + UpdateResFile on a resource-fork stack"
+    },
+    {
+      "external": "CopyRes",
+      "kind": "XCMD",
+      "source": "Installed library (Power Tools)",
+      "fork": "${ZACCARD_HYPERCARD_STACKS}/More Stacks/.rsrc/Power Tools",
+      "args": [
+        "VWCR",
+        "1024",
+        "Pyramids:Egypt data:Opening",
+        "Pyramids:Egypt data:Opening"
+      ],
+      "needs_volume": true,
+      "expect": {
+        "result_equals": "1025",
+        "require_traps": [
+          "_UniqueID",
+          "_AddResource",
+          "_CreateResFile"
+        ]
+      },
+      "notes": "Duplicate resource ID gets a UniqueID >500; helper volume is read-only"
+    }
+  ]
+}

@@ -52,6 +52,23 @@ struct MockHost : Host {
 	bool marked = false;
 	Engine *engine = nullptr;
 	std::vector<std::string> log;
+	std::string externalName, externalValue, externalError;
+	std::string externalIt;
+	std::vector<std::string> externalArgs;
+	bool externalFunction = false;
+	int externalCalls = 0;
+	std::map<std::string, std::string> windowProps;
+	std::string shownWindow, hiddenWindow, closedWindow;
+	std::string windowMessageTarget, windowMessage;
+	std::string menuItem;
+	int menuCalls = 0;
+	int windowId = 0;
+	bool hasWindowResult = false;
+	bool windowVisibleResult = true;
+	std::string windowsList;
+	std::string windowVisibleQuery;
+	unsigned long clicks = 0;
+	bool clickOnPump = false;
 
 	ObjectRef button() { return { ObjectRef::Kind::Button, false, cards[size_t(current)].id, 1 }; }
 	ObjectRef card(int i) { return { ObjectRef::Kind::Card, false, cards[size_t(i)].id, 0 }; }
@@ -80,6 +97,8 @@ struct MockHost : Host {
 		}
 	}
 	ObjectRef thisCard() override { return card(current); }
+	int hostWindowId() const override { return windowId; }
+	void doMenu(const std::string &item) override { menuItem = item; menuCalls++; }
 	bool findText(const std::string &text, const std::string &field, bool whole) override {
 		(void)whole;
 		foundText = text;
@@ -196,10 +215,66 @@ struct MockHost : Host {
 		return true;
 	}
 	void beep() override { beeps++; }
+	unsigned long mouseClickCount() const override { return clicks; }
+	void pumpEvents() override {
+		if (clickOnPump) {
+			clickOnPump = false;
+			clicks++;
+		}
+	}
 	std::string messageBox() override { return msg; }
 	void setMessageBox(const std::string &t) override { msg = t; }
 	void showMessageBox(bool) override {}
 	void wait(int) override {}
+	bool hasExternal(const std::string &name, bool function) override {
+		return !function && (name == "zacexternal" || name == "zacexternalfail");
+	}
+	std::string openWindows() override { return windowsList; }
+	bool hasWindow(const std::string &) override { return hasWindowResult; }
+	bool windowVisible(const std::string &name) override {
+		windowVisibleQuery = name;
+		return windowVisibleResult;
+	}
+	void showWindow(const std::string &name) override { shownWindow = name; windowVisibleResult = true; }
+	void hideWindow(const std::string &name) override { hiddenWindow = name; windowVisibleResult = false; }
+	void closeWindow(const std::string &name) override { closedWindow = name; hasWindowResult = false; }
+	bool sendWindowMessage(const std::string &window, const std::string &message,
+			std::string &value, std::string &error) override {
+		(void)error;
+		windowMessageTarget = window;
+		windowMessage = message;
+		value = "ok";
+		return true;
+	}
+	bool windowProperty(const std::string &, const std::string &property,
+			std::string &value) override {
+		auto it = windowProps.find(property);
+		if (it == windowProps.end()) return false;
+		value = it->second;
+		return true;
+	}
+	bool setWindowProperty(const std::string &, const std::string &property,
+			const std::string &value, std::string &) override {
+		windowProps[property] = value;
+		return true;
+	}
+	bool external(const std::string &name, const std::vector<std::string> &args,
+			bool function, std::string &value, std::string &error) override {
+		externalCalls++;
+		externalName = name;
+		externalIt = engine ? engine->externalIt() : std::string();
+		externalArgs = args;
+		externalFunction = function;
+		if (name == "zacexternal") {
+			value = function ? "42" : std::string();
+			return true;
+		}
+		if (name == "zacexternalfail") {
+			error = "The external failed.";
+			return true;
+		}
+		return false;
+	}
 };
 
 static std::string eval(Engine &e, const std::string &expr) {
@@ -415,10 +490,10 @@ static void testHandlers() {
 	CHECK(!host.buttonVisible);
 
 	/* errors carry the object and line */
-	host.buttonScript = "on mouseUp\r  beep\r  frobnicate 3\rend mouseUp";
+	host.buttonScript = "on mouseUp\r  beep\r  unknowncmd 3\rend mouseUp";
 	r = e.send(host.button(), "mouseUp");
 	CHECK(!r.ok);
-	CHECK_EQ(r.error, "Can't understand \"frobnicate\".");
+	CHECK_EQ(r.error, "Can't understand \"unknowncmd\".");
 	CHECK(r.errorLine == 3);
 	CHECK_EQ(r.errorObject, "card button \"Go\"");
 
@@ -525,6 +600,261 @@ static void testMessageBox() {
 	CHECK(r.ok && host.current == 0);
 }
 
+static void testExternalDispatch() {
+	MockHost host;
+	Engine e(host);
+
+	/* XCMD: an unknown command reaches the host before the "can't do"
+	 * fallback. */
+	Result r = e.runMessageBox("zacexternal 3");
+	CHECK(r.ok);
+	CHECK(host.externalCalls == 1);
+	CHECK_EQ(host.externalName, "zacexternal");
+	CHECK(!host.externalFunction);
+
+	/* The handler's `it` variable reaches the XCMD helper, for EvalExpr
+	 * requests such as BarButton's "item 1 of It". */
+	host.engine = &e;
+	host.stackScript = "on probeIt\r  get \"42,277,469,289\"\r  zacexternal 3\rend probeIt";
+	r = e.send(host.stack(), "probeIt");
+	CHECK(r.ok);
+	CHECK_EQ(host.externalIt, "42,277,469,289");
+	host.engine = nullptr;
+
+	/* XFCN: an unknown function in an expression returns the host's value. */
+	r = e.evaluate("zacexternal(3)");
+	CHECK(r.ok);
+	CHECK_EQ(r.value, "42");
+	CHECK(host.externalCalls == 3);
+	CHECK(host.externalFunction);
+
+	/* A host error fails the script with the host's message. */
+	r = e.runMessageBox("zacexternalfail");
+	CHECK(!r.ok);
+	CHECK_EQ(r.error, "The external failed.");
+
+	/* A command nobody handles still gets HyperCard's usual error. */
+	r = e.runMessageBox("notanexternal 3");
+	CHECK(!r.ok);
+	CHECK(r.error.find("Can't understand") != std::string::npos);
+
+	/* `send` reaches an XCMD too. */
+	r = e.runMessageBox("send \"zacexternal 3\" to this card");
+	CHECK(r.ok);
+	CHECK(host.externalName == "zacexternal");
+
+	/* HyperCard allowed omitted middle arguments between commas. Pyramids
+	 * passes an empty ink argument to ColorizeHC as "Add",pict,rect,,"copy". */
+	r = e.runMessageBox("zacexternal \"Add\",\"pict\",\"0,0\",,\"copy\"");
+	CHECK(r.ok);
+	CHECK(host.externalArgs.size() == 5);
+	if (host.externalArgs.size() == 5) {
+		CHECK_EQ(host.externalArgs[0], "Add");
+		CHECK_EQ(host.externalArgs[1], "pict");
+		CHECK_EQ(host.externalArgs[2], "0,0");
+		CHECK(host.externalArgs[3].empty());
+		CHECK_EQ(host.externalArgs[4], "copy");
+	}
+}
+
+static void testPlaySoundCommand() {
+	MockHost host;
+	Engine e(host);
+	/* Pyramids' cleanup handlers call "play stop" before returning to their
+	 * menu; sound output is not implemented yet, but the command must not
+	 * abort the handler. */
+	Result r = e.runMessageBox("play stop");
+	CHECK(r.ok);
+	r = e.runMessageBox("play \"chime\"");
+	CHECK(r.ok);
+	r = e.evaluate("the sound");
+	CHECK(r.ok);
+	CHECK_EQ(r.value, "done");
+}
+
+static void testXcmdWindows() {
+	MockHost host;
+	Engine e(host);
+	host.hasWindowResult = true;
+
+	/* XCMD windows are part of the window list and respond to show/hide/
+	 * close, property access and "send to window". */
+	Result r = e.runMessageBox("set the controllerVisible of window \"Movie\" to true");
+	CHECK(r.ok);
+	CHECK_EQ(host.windowProps["controllervisible"], "true");
+	r = e.runMessageBox("show window \"Movie\"");
+	CHECK(r.ok);
+	CHECK_EQ(host.shownWindow, "Movie");
+	CHECK(host.windowVisibleResult);
+	r = e.runMessageBox("send \"Play\" to window \"Movie\"");
+	CHECK(r.ok);
+	CHECK_EQ(host.windowMessageTarget, "Movie");
+	CHECK_EQ(host.windowMessage, "Play");
+	/* Bare word constants in XCMD command arguments evaluate: Pyramids
+	 * calls DrawPictRes empty,"PrevDepressed",475,345. */
+	host.externalArgs.clear();
+	r = e.runMessageBox("zacexternal empty, unnamed, true, 5");
+	CHECK(r.ok);
+	CHECK(host.externalArgs.size() == 4);
+	if (host.externalArgs.size() == 4) {
+		CHECK(host.externalArgs[0].empty());
+		CHECK_EQ(host.externalArgs[1], "unnamed");
+		CHECK_EQ(host.externalArgs[2], "true");
+		CHECK_EQ(host.externalArgs[3], "5");
+	}
+	r = e.runMessageBox("if there is a window \"Movie\" then close window \"Movie\"");
+	CHECK(r.ok);
+	CHECK_EQ(host.closedWindow, "Movie");
+	CHECK(!host.hasWindowResult);
+	r = e.runMessageBox("hide window \"Movie\"");
+	CHECK(r.ok);
+	CHECK_EQ(host.hiddenWindow, "Movie");
+	CHECK(!host.windowVisibleResult);
+}
+
+static void testDeleteOutOfRangeAndMenu() {
+	MockHost host;
+	Engine e(host);
+	host.engine = &e;
+
+	/* `delete char` beyond the end (and of an empty string) is a no-op, not
+	 * a std::out_of_range crash: Pyramids' show1Map shortens names this way. */
+	host.buttonScript =
+		"on mouseUp\r"
+		"  put \"abc\" into x\r"
+		"  delete char 5 of x\r"
+		"  put \"\" into y\r"
+		"  delete char 1 of y\r"
+		"  put \"abcdef\" into z\r"
+		"  delete char 2 to 99 of z\r"
+		"  put x & \"|\" & y & \"|\" & z into field 1\r"
+		"end mouseUp";
+	Result r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK_EQ(host.fieldText, "abc||a");
+
+	/* doMenu with its optional menu name reaches a stack's doMenu handler,
+	 * and `pass doMenu` falls through to HyperCard's built-in menu action. */
+	host.menuCalls = 0;
+	host.menuItem.clear();
+	host.msg.clear();
+	host.stackScript =
+		"on doMenu menuItem, menuName\r"
+		"  put menuItem & \"/\" & menuName into msg\r"
+		"  pass doMenu\r"
+		"end doMenu";
+	host.buttonScript = "on mouseUp\r  doMenu \"Quit HyperCard\",\"File\"\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "Quit HyperCard/File");
+	CHECK(host.menuCalls == 1);
+	CHECK_EQ(host.menuItem, "Quit HyperCard");
+
+	/* Without a handler the built-in still receives the first argument. */
+	host.menuCalls = 0;
+	host.menuItem.clear();
+	host.stackScript.clear();
+	host.buttonScript = "on mouseUp\r  domenu \"Quit HyperCard\",\"File\"\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK(host.menuCalls == 1);
+	CHECK_EQ(host.menuItem, "Quit HyperCard");
+
+	/* push card / pop card round-trips the current card, carrying the host
+	 * window identity so another stack window can pop back to it. */
+	host.cards[0].script.clear();
+	host.cards[1].script.clear();
+	host.cards[2].script.clear();
+	host.stackScript.clear();
+	host.current = 0;
+	host.windowId = 17;
+	host.buttonScript =
+		"on mouseUp\r"
+		"  push card\r"
+		"  go to last card\r"
+		"  pop card\r"
+		"end mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK(host.current == 0);
+	CHECK(host.log.size() >= 2);
+	/* pop back did not inherit the previous current card's local state */
+	host.windowId = 0;
+
+	/* An XCMD's WinCommand callback sends a raw message string up the
+	 * current card's path, where Home's stack handler can receive it. */
+	host.msg.clear();
+	host.stackScript = "on WinCommand fileName\r  put fileName into msg\rend WinCommand";
+	Result raw = e.sendTextMessage("WinCommand G024");
+	CHECK(raw.ok);
+	CHECK_EQ(host.msg, "G024");
+}
+
+static void testMouseClickAndPicture() {
+	MockHost host;
+	Engine e(host);
+	host.engine = &e;
+	/* A click before the handler starts doesn't count; a click while it
+	 * runs exits `repeat until the mouseClick`. */
+	host.clicks = 4;
+	CHECK_EQ(eval(e, "the mouseClick"), "false");
+	host.clicks = 0;
+	host.clickOnPump = true;
+	host.stackScript =
+		"on waitClick\r"
+		"  repeat until the mouseClick\r"
+		"  end repeat\r"
+		"  put \"clicked\" into msg\r"
+		"end waitClick";
+	Result r = e.send(host.stack(), "waitClick");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "clicked");
+
+	/* A quoted field name ends at its quote: the "&" belongs to the
+	 * expression, not the field name (People at Leisure's openCard). */
+	host.fieldText = "alpha beta";
+	CHECK_EQ(eval(e, "first line of field \"Notes\" & \".PICT\""), "alpha beta.PICT");
+
+	/* Scripted click and the Picture command are accepted; Picture sets
+	 * the result empty and is dispatched to the host. */
+	r = e.runMessageBox("click at 443,310");
+	CHECK(r.ok);
+	r = e.runMessageBox("picture \"CD:Thumbs:One.PICT\",file,rect,false,32");
+	CHECK(r.ok);
+	CHECK_EQ(eval(e, "the result"), "");
+}
+
+static void testTextWindowVisibleHelper() {
+	MockHost host;
+	Engine e(host);
+	host.engine = &e;
+	host.windowsList = "Home\rW1";
+	host.windowVisibleResult = true;
+	host.stackScript =
+		"function textWinVisible\r"
+		"  global winCounter\r"
+		"  if winCounter <= 0 then return false\r"
+		"  repeat with winNum = 1 to winCounter\r"
+		"    put \"W\"&winNum into winName\r"
+		"    if winName is in the windows then\r"
+		"      if the visible of window winName is true then return true\r"
+		"    end if\r"
+		"  end repeat\r"
+		"  return false\r"
+		"end textWinVisible\r"
+		"on setCounter\r"
+		"  global winCounter\r"
+		"  put 1 into winCounter\r"
+		"end setCounter";
+	Result r = e.send(host.stack(), "setCounter");
+	CHECK(r.ok);
+	const std::string v = eval(e, "textWinVisible()");
+	CHECK_EQ(v, "true");
+	CHECK_EQ(host.windowVisibleQuery, "W1");
+	CHECK_EQ(eval(e, "visible of window \"W1\" is true"), "true");
+	CHECK_EQ(host.windowVisibleQuery, "W1");
+}
+
 int main() {
 	testTokens();
 	testCompile();
@@ -532,6 +862,12 @@ int main() {
 	testExpressions();
 	testHandlers();
 	testMessageBox();
+	testExternalDispatch();
+	testPlaySoundCommand();
+	testXcmdWindows();
+	testDeleteOutOfRangeAndMenu();
+	testMouseClickAndPicture();
+	testTextWindowVisibleHelper();
 	if (failures) {
 		fprintf(stderr, "%d failure(s)\n", failures);
 		return 1;

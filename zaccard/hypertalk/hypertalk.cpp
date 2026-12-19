@@ -494,8 +494,22 @@ std::string chunkPut(const std::string &text, ChunkType type, int from, int to,
 }
 
 std::string ObjectRef::key() const {
-	return std::to_string(int(kind)) + (backgroundPart ? "b" : "c") + std::to_string(layerId) + ":"
+	return std::to_string(stackWindow) + ":" + std::to_string(int(kind))
+		+ (backgroundPart ? "b" : "c") + std::to_string(layerId) + ":"
 		+ std::to_string(partId);
+}
+
+/* HyperCard globals belong to the application, not to one stack window. */
+static std::map<std::string, std::string> &sharedGlobals() {
+	static std::map<std::string, std::string> globals;
+	return globals;
+}
+
+/* `push card` / `pop card` are also application-wide, so Help opened from
+ * Wonder can pop back to the card that was pushed before the stack changed. */
+static std::vector<ObjectRef> &sharedPushedCards() {
+	static std::vector<ObjectRef> cards;
+	return cards;
 }
 
 /* ---- the interpreter --------------------------------------------------- */
@@ -512,6 +526,9 @@ struct Frame {
 	std::string handler;
 	std::string returnValue;
 	int line = 0;
+	/* "the mouseClick" is true once for a click that happened while this
+	 * handler was running; a click before the handler doesn't count. */
+	unsigned long clickSeen = 0;
 };
 
 struct Cursor {
@@ -595,8 +612,8 @@ bool chunkTypeWord(const std::string &w, ChunkType &type, bool plural) {
  * not "Can't understand". */
 const std::set<std::string> kUnsupportedCommands = {
 	"print", "open", "create", "delete", "domenu", "edit", "choose",
-	"click", "drag", "type", "select", "dial", "play", "flash",
-	"palette", "picture", "convert", "export", "import", "debug", "start",
+	"drag", "type", "select", "dial", "play", "flash",
+	"palette", "convert", "export", "import", "debug", "start",
 	"stop", "enterinfield", "returninfield", "tabkey", "arrowkey", "enterkey", "returnkey",
 	"functionkey", "commandkeydown", "controlkey", "read", "write", "request", "reply",
 };
@@ -606,7 +623,8 @@ const std::set<std::string> kBuiltinCommands = {
 	"visual", "wait", "show", "hide", "set", "send", "push", "pop", "lock", "unlock", "do",
 	"global", "exit", "pass", "return", "next", "save", "mark", "unmark",
 	"help", "reset", "close", "sort", "find", "choose", "create", "delete", "domenu",
-	"enable", "disable", "addcolor", "addcolorpalette", "addcolormode", "addcolorclose",
+	"enable", "disable", "click", "picture",
+	"addcolor", "addcolorpalette", "addcolormode", "addcolorclose",
 	"opencolortools",
 };
 
@@ -620,6 +638,21 @@ const std::set<std::string> kQuietGlobals = {
 	"textarrows", "blindtyping", "usermodify", "language", "numberformat", "tracedelay",
 	"lockerrordialogs", "messagewatcher", "variablewatcher", "scripttextfont", "scripttextsize",
 };
+
+/* HyperTalk's word constants.  Bare words in handler arguments stay literal
+ * ("newLink stack"), but these must still evaluate to their values so calls
+ * like Pyramids' `DrawPictRes empty,"PrevDepressed",475,345` work. */
+const std::map<std::string, std::string> &wordConstants() {
+	static const std::map<std::string, std::string> constants = {
+		{ "empty", "" }, { "return", "\r" }, { "space", " " }, { "tab", "\t" },
+		{ "quote", "\"" }, { "comma", "," }, { "colon", ":" }, { "formfeed", "\f" },
+		{ "linefeed", "\n" }, { "true", "true" }, { "false", "false" }, { "up", "up" },
+		{ "down", "down" }, { "pi", "3.14159265358979323846" }, { "zero", "0" }, { "one", "1" },
+		{ "two", "2" }, { "three", "3" }, { "four", "4" }, { "five", "5" }, { "six", "6" },
+		{ "seven", "7" }, { "eight", "8" }, { "nine", "9" }, { "ten", "10" },
+	};
+	return constants;
+}
 
 } // namespace
 
@@ -664,7 +697,10 @@ struct Engine::Impl {
 			return true;
 		}
 		int guard = 0;
+		ObjectRef lastStack;
+		ObjectRef first = object;
 		while (object.valid() && guard++ < 16) {
+			if (object.kind == ObjectRef::Kind::Stack) lastStack = object;
 			if (auto script = scriptFor(object)) {
 				const Handler *handler = script->find(message, function);
 				if (!script->error.empty() && !handler) {
@@ -685,6 +721,37 @@ struct Engine::Impl {
 			}
 			object = host.parent(object);
 		}
+		/* HyperCard puts the Home stack at the bottom of every message
+		 * path.  Pyramids keeps showPict, showText, show1Map and the
+		 * slideshow helpers in its custom Home stack, invoked from cards
+		 * in Wonder and other stacks. */
+		const bool alreadyHome = first.kind == ObjectRef::Kind::Stack
+			&& host.script(first) == host.stackScript("Home");
+		if (!alreadyHome) {
+			const std::string text = host.stackScript("Home");
+			if (!text.empty()) {
+				auto &slot = e.m_scripts["@home"];
+				if (!slot.second || slot.first != text) {
+					slot.first = text;
+					slot.second = std::make_shared<Script>(compile(text));
+				}
+				if (slot.second) {
+					const Handler *handler = slot.second->find(message, function);
+					if (handler) {
+						Frame frame;
+						frame.me = lastStack.valid() ? lastStack : first;
+						frame.target = target;
+						frame.params = args;
+						frame.handler = message;
+						const Flow flow = run(*handler, frame);
+						if (flow != Flow::Pass) {
+							value = frame.returnValue;
+							return true;
+						}
+					}
+				}
+			}
+		}
 		return false;
 	}
 
@@ -693,6 +760,7 @@ struct Engine::Impl {
 			e.m_depth--;
 			throw ScriptError{ "Too much recursion.", handler.line, objectName(frame.me) };
 		}
+		frame.clickSeen = host.mouseClickCount();
 		for (size_t i = 0; i < handler.params.size(); i++) {
 			frame.locals[handler.params[i]] = i < frame.params.size() ? frame.params[i] : std::string();
 		}
@@ -810,10 +878,10 @@ struct Engine::Impl {
 
 	std::string *variable(Frame &frame, const std::string &name, bool create) {
 		if (frame.globals.count(name)) {
-			auto it = e.m_globals.find(name);
-			if (it == e.m_globals.end()) {
+			auto it = sharedGlobals().find(name);
+			if (it == sharedGlobals().end()) {
 				if (!create) return nullptr;
-				it = e.m_globals.emplace(name, "").first;
+				it = sharedGlobals().emplace(name, "").first;
 			}
 			return &it->second;
 		}
@@ -885,7 +953,7 @@ struct Engine::Impl {
 	}
 
 	std::string applyChunk(const ChunkSpec &spec, const std::string &text) {
-		int from, to;
+		int from = 1, to = 1;
 		resolveChunk(spec, text, from, to);
 		return chunkGet(text, spec.type, from, to, delimiter());
 	}
@@ -960,7 +1028,7 @@ struct Engine::Impl {
 		if (index >= chunks.size()) {
 			return mode == 1 ? text + value : mode == 2 ? value + text : value;
 		}
-		int from, to;
+		int from = 1, to = 1;
 		resolveChunk(chunks[index], text, from, to);
 		if (index + 1 == chunks.size()) {
 			return chunkPut(text, chunks[index].type, from, to, value, mode, delimiter());
@@ -1037,11 +1105,20 @@ struct Engine::Impl {
 		if (!hasOrdinal) {
 			if (c.accept("id")) {
 				spec.by = ObjectSpec::By::Id;
-				spec.value = factor(c, frame);
+				spec.value = concatenation(c, frame);
 			} else if (spec.type == ObjectSpec::Type::Stack && (c.atEnd() || !startsFactor(c))) {
 				spec.by = ObjectSpec::By::This;
 			} else if (startsFactor(c)) {
-				spec.value = factor(c, frame);
+				/* Object names can be concatenations: Pyramids writes
+				 * "go cd whichCard of stack VolumName&\"Wonder\"". A
+				 * quoted name ends at its closing quote, though, so
+				 * "first line of field "FileName" & ".PICT"" doesn't
+				 * look for a field called "FileName.PICT". */
+				if (c.peek()->kind == Token::String) {
+					spec.value = factor(c, frame);
+				} else {
+					spec.value = concatenation(c, frame);
+				}
 				double n;
 				spec.by = toNumber(spec.value, n) ? ObjectSpec::By::Number : ObjectSpec::By::Name;
 			} else if (spec.type == ObjectSpec::Type::Card || spec.type == ObjectSpec::Type::Background) {
@@ -1342,6 +1419,13 @@ struct Engine::Impl {
 		return factor(c, f);
 	}
 
+	bool callExternal(Frame &f, const std::string &name, const std::vector<std::string> &args,
+			bool function, std::string &value, std::string &error) {
+		const std::string *it = variable(f, "it", false);
+		e.m_externalIt = it ? *it : std::string();
+		return host.external(name, args, function, value, error);
+	}
+
 	std::string factor(Cursor &c, Frame &f) {
 		const Token *t = c.peek();
 		if (!t) fail("Expected an expression here.");
@@ -1359,14 +1443,6 @@ struct Engine::Impl {
 			fail("Can't understand " + quoted(t->text) + ".");
 		}
 		const std::string &w = t->lower;
-		static const std::map<std::string, std::string> constants = {
-			{ "empty", "" }, { "return", "\r" }, { "space", " " }, { "tab", "\t" },
-			{ "quote", "\"" }, { "comma", "," }, { "colon", ":" }, { "formfeed", "\f" },
-			{ "linefeed", "\n" }, { "true", "true" }, { "false", "false" }, { "up", "up" },
-			{ "down", "down" }, { "pi", "3.14159265358979323846" }, { "zero", "0" }, { "one", "1" },
-			{ "two", "2" }, { "three", "3" }, { "four", "4" }, { "five", "5" }, { "six", "6" },
-			{ "seven", "7" }, { "eight", "8" }, { "nine", "9" }, { "ten", "10" },
-		};
 		ChunkSpec spec;
 		if (chunkSpec(c, f, spec)) {
 			return applyChunk(spec, factor(c, f));
@@ -1410,7 +1486,7 @@ struct Engine::Impl {
 		}
 		if (w == "visible" && c.is("of", 1) && c.is("window", 2)) {
 			c.pos += 3;
-			const std::string name = expression(c, f);
+			const std::string name = concatenation(c, f);
 			return boolean(host.windowVisible(name));
 		}
 		/* "visible of msg box": Home's New Link saves and restores it. */
@@ -1476,6 +1552,7 @@ struct Engine::Impl {
 			return callFunction(w, args, f);
 		}
 		c.pos++;
+		const auto &constants = wordConstants();
 		auto constant = constants.find(w);
 		if (constant != constants.end()) {
 			return constant->second;
@@ -1515,10 +1592,21 @@ struct Engine::Impl {
 				c.pos++;
 				return "0.0";
 			}
-			if (prop == "visible" && c.is("window")) {
+			if (c.is("window")) {
 				c.pos++;
-				const std::string window = expression(c, f);
-				return boolean(host.windowVisible(window));
+				/* A window name is an operand, not a full expression:
+				 * "the visible of window winName is true" must leave
+				 * `is true` for the enclosing comparison. */
+				const std::string window = concatenation(c, f);
+				if (prop == "visible") return boolean(host.windowVisible(window));
+				if (prop == "rect" || prop == "rectangle") {
+					/* XCMD movie windows report their rect through the XCMD;
+					 * fall back to the generic property hook below. */
+				}
+				std::string value;
+				if (host.windowProperty(window, prop, value)) return value;
+				if (prop == "visible") return boolean(host.windowVisible(window));
+				fail("ZacCard can't get the " + prop + " of that window yet.");
 			}
 			/* Color Tools inspects Home's script from its own window. */
 			if (prop == "script" && c.is("stack")) {
@@ -1626,6 +1714,20 @@ struct Engine::Impl {
 		return buf;
 	}
 
+	bool mouseClick(Frame &f) {
+		if (host.mouseDown()) {
+			while (host.mouseDown()) host.pumpEvents();
+			f.clickSeen = host.mouseClickCount();
+			return true;
+		}
+		const unsigned long count = host.mouseClickCount();
+		if (count > f.clickSeen) {
+			f.clickSeen = count;
+			return true;
+		}
+		return false;
+	}
+
 	std::string globalProperty(const std::string &prop, const std::string &modifier, Frame &f) {
 		if (prop == "date") return dateString(modifier);
 		if (prop == "time") return timeString(modifier);
@@ -1651,7 +1753,12 @@ struct Engine::Impl {
 		if (prop == "lockmessages") return boolean(e.m_lockMessages);
 		if (prop == "lockscreen") return "false";
 		if (prop == "mouse") return host.mouseDown() ? "down" : "up";
+		if (prop == "mouseclick") return boolean(mouseClick(f));
 		if (prop == "diskspace") return std::to_string(host.freeDiskSpace());
+		/* HyperCard reports "done" once its sound playback finishes. ZacCard's
+		 * HyperCard `play` command accepts sound cues silently, so sounds are
+		 * immediately done; Pyramids' SlideShowCard idle checks this. */
+		if (prop == "sound") return "done";
 		/* Plenty of room for the old memory checks (handbook p. 749). */
 		if (prop == "heapspace" || prop == "stackspace") return std::to_string(16 * 1024 * 1024);
 		if (prop == "longwindowtitles") return "false";
@@ -1702,6 +1809,7 @@ struct Engine::Impl {
 			if (values.empty()) fail("Expected numbers here.");
 			return values;
 		};
+		if (name == "mouseclick") return boolean(mouseClick(f));
 		if (name == "fontexists") return boolean(host.fontExists(arg(0), arg(1)));
 		if (name == "resources") return {}; /* names come from the XCMD list */
 		if (name == "length") return std::to_string(arg(0).size());
@@ -1754,6 +1862,11 @@ struct Engine::Impl {
 		if (dispatch(f.me, name, args, true, f.me, value)) {
 			return value;
 		}
+		std::string externalError;
+		if (callExternal(f, name, args, true, value, externalError)) {
+			if (!externalError.empty()) fail(externalError);
+			return value;
+		}
 		fail("Can't understand " + quoted(name) + ".");
 	}
 
@@ -1778,7 +1891,13 @@ struct Engine::Impl {
 		std::vector<std::string> args;
 		if (c.atEnd()) return args;
 		do {
-			args.push_back(expression(c, f));
+			// HyperCard allowed omitted middle arguments ("cmd a,,c"), which
+			// arrive as empty strings.
+			if (c.atEnd() || (c.peek()->kind == Token::Op && c.peek()->text == ",")) {
+				args.push_back("");
+			} else {
+				args.push_back(expression(c, f));
+			}
 		} while (c.accept(","));
 		return args;
 	}
@@ -1790,10 +1909,15 @@ struct Engine::Impl {
 		std::vector<std::string> args;
 		if (c.atEnd()) return args;
 		do {
+			if (c.atEnd() || (c.peek()->kind == Token::Op && c.peek()->text == ",")) {
+				args.push_back("");
+				continue;
+			}
 			const Token *t = c.peek();
 			const bool alone = !c.peek(1) || c.peek(1)->kind == Token::Newline
 				|| (c.peek(1)->kind == Token::Op && c.peek(1)->text == ",");
-			if (t && t->kind == Token::Word && alone && !variable(f, t->lower, false)) {
+			if (t && t->kind == Token::Word && alone && !variable(f, t->lower, false)
+					&& !wordConstants().count(t->lower)) {
 				args.push_back(c.take().text);
 			} else {
 				args.push_back(expression(c, f));
@@ -1924,6 +2048,39 @@ struct Engine::Impl {
 			const int times = c.atEnd() ? 1 : int(number(expression(c, f)));
 			endOfCommand(c, name);
 			for (int i = 0; i < std::min(times, 10); i++) host.beep();
+			return Flow::Normal;
+		}
+		if (name == "play") {
+			/* HyperCard's sound command. ZacCard has no sound playback yet;
+			 * accepting it silently lets cleanup handlers such as Pyramids'
+			 * "play stop" finish their work. */
+			c.pos = c.t.size();
+			return Flow::Normal;
+		}
+		if (name == "click") {
+			/* Scripted clicks press controls in stacks such as People at
+			 * Leisure's OK/loading panel. There is no synthetic pointer,
+			 * so accept the command and let the handler continue. */
+			c.pos = c.t.size();
+			return Flow::Normal;
+		}
+		if (name == "picture") {
+			/* HyperCard's external picture window (People at Leisure's
+			 * thumbnails and full-size images). The host records the
+			 * window name and properties; PICT decoding/drawing is not
+			 * available, so the window stays empty. */
+			const std::vector<std::string> args = argumentList(c, f);
+			endOfCommand(c, name);
+			const std::string file = args.size() > 0 ? args[0] : std::string();
+			const std::string source = args.size() > 1 && !args[1].empty()
+				? args[1] : std::string("file");
+			const std::string style = args.size() > 2 && !args[2].empty()
+				? args[2] : std::string("zoom");
+			const bool visible = args.size() > 3 ? truth(args[3]) : true;
+			const int depth = args.size() > 4 ? int(number(args[4])) : 0;
+			const bool floating = args.size() > 5 ? truth(args[5]) : false;
+			host.showPicture(file, source, style, visible, depth, floating);
+			e.m_result = "";
 			return Flow::Normal;
 		}
 		if (name == "find") {
@@ -2059,15 +2216,28 @@ struct Engine::Impl {
 					const std::string text = containerValue(k, f);
 					int from = 1, to = 1;
 					resolveChunk(spec, text, from, to);
-					store(k, f, text.substr(0, size_t(from - 1)) + text.substr(size_t(to)), 0);
+					const int count = chunkCount(text, spec.type, delimiter());
+					if (count <= 0 || from < 1 || from > count) return Flow::Normal;
+					if (to > count) to = count;
+					if (to < from) to = from;
+					store(k, f, chunkPut(text, spec.type, from, to, "", 0, delimiter()), 0);
 					return Flow::Normal;
 				}
 			}
 		}
 		if (name == "domenu") {
-			const std::string item = c.atEnd() ? std::string() : expression(c, f);
+			/* `doMenu menuItem[, menuName]` is both a command and a message:
+			 * a stack handler such as Home's `on doMenu menuItem, menuName`
+			 * runs first, and `pass doMenu` reaches HyperCard's own menu. */
+			const std::vector<std::string> args = handlerArguments(c, f);
 			endOfCommand(c, name);
-			host.doMenu(item);
+			std::string value;
+			if (dispatch(f.me, name, args, false, f.target, value)) {
+				e.m_result = value;
+				return Flow::Normal;
+			}
+			host.doMenu(args.empty() ? std::string() : args[0]);
+			e.m_result = "";
 			return Flow::Normal;
 		}
 		if (name == "enable" || name == "disable") {
@@ -2204,7 +2374,17 @@ struct Engine::Impl {
 			const std::string message = expression(c, f);
 			ObjectRef target = f.me;
 			if (c.accept("to")) {
-				if (c.isAny({ "hypercard", "zaccard" })) {
+				if (c.accept("window")) {
+					const std::string window = expression(c, f);
+					endOfCommand(c, name);
+					std::string value, externalError;
+					if (!host.sendWindowMessage(window, message, value, externalError)) {
+						fail("No such window.");
+					}
+					if (!externalError.empty()) fail(externalError);
+					e.m_result = value;
+					return Flow::Normal;
+				} else if (c.isAny({ "hypercard", "zaccard" })) {
 					c.pos++;
 					target = ObjectRef();
 				} else {
@@ -2226,7 +2406,9 @@ struct Engine::Impl {
 				objectReference(c, f, card, true);
 			}
 			endOfCommand(c, name);
-			if (e.m_pushedCards.size() < 20) e.m_pushedCards.push_back(card);
+			if (card.stackWindow == 0) card.stackWindow = host.hostWindowId();
+			std::vector<ObjectRef> &pushed = sharedPushedCards();
+			if (pushed.size() < 20) pushed.push_back(card);
 			return Flow::Normal;
 		}
 		if (name == "pop") {
@@ -2237,9 +2419,10 @@ struct Engine::Impl {
 			const bool into = c.accept("into") || c.accept("after") || c.accept("before");
 			if (into) destination = container(c, f);
 			endOfCommand(c, name);
-			if (!e.m_pushedCards.empty()) {
-				const ObjectRef card = e.m_pushedCards.back();
-				e.m_pushedCards.pop_back();
+			std::vector<ObjectRef> &pushed = sharedPushedCards();
+			if (!pushed.empty()) {
+				const ObjectRef card = pushed.back();
+				pushed.pop_back();
 				if (into) {
 					std::string name;
 					if (!host.property(card, "long name", name)) name = objectName(card);
@@ -2270,8 +2453,8 @@ struct Engine::Impl {
 			if (args.size() > 2) x = int(number(args[2]));
 			if (args.size() > 3) y = int(number(args[3]));
 			host.showTemplatePalette(top, bottom, x, y);
-			e.m_globals["havestacktemplatepal"] = "true";
-			e.m_globals["stacktemplatepalloc"] = std::to_string(x) + "," + std::to_string(y);
+			sharedGlobals()["havestacktemplatepal"] = "true";
+			sharedGlobals()["stacktemplatepalloc"] = std::to_string(x) + "," + std::to_string(y);
 			return Flow::Normal;
 		}
 		/* Native Super Grouper and Window Manager replace Power Tools'
@@ -2304,8 +2487,8 @@ struct Engine::Impl {
 			if (args.size() > 1) x = int(number(args[1]));
 			if (args.size() > 2) y = int(number(args[2]));
 			host.showGeneralPalette(center, x, y);
-			e.m_globals["havegeneralpalette"] = "true";
-			e.m_globals["generalpaletteloc"] = std::to_string(x) + "," + std::to_string(y);
+			sharedGlobals()["havegeneralpalette"] = "true";
+			sharedGlobals()["generalpaletteloc"] = std::to_string(x) + "," + std::to_string(y);
 			return Flow::Normal;
 		}
 		if (name == "opencolortools") {
@@ -2335,6 +2518,15 @@ struct Engine::Impl {
 		 * through handlers the first one calls; ReadyMade Buttons uses
 		 * "top of target" inside currentLine, called from goCard. */
 		if (dispatch(f.me, name, args, false, f.target, value)) {
+			e.m_result = value;
+			return Flow::Normal;
+		}
+		/* An XCMD is a global command, not a handler on the message path.
+		 * The host owns its execution; a refusal here preserves HyperCard's
+		 * usual error for a command nobody knows. */
+		std::string externalError;
+		if (callExternal(f, name, args, false, value, externalError)) {
+			if (!externalError.empty()) fail(externalError);
 			e.m_result = value;
 			return Flow::Normal;
 		}
@@ -2376,6 +2568,12 @@ struct Engine::Impl {
 		}
 		std::string value;
 		if (parsed && target.valid() && dispatch(target, name, args, false, target, value)) {
+			e.m_result = value;
+			return;
+		}
+		std::string externalError;
+		if (parsed && callExternal(f, name, args, false, value, externalError)) {
+			if (!externalError.empty()) fail(externalError);
 			e.m_result = value;
 			return;
 		}
@@ -2591,6 +2789,25 @@ struct Engine::Impl {
 			host.showMessageBox(truth(value));
 			return;
 		}
+		if (c.is("of") && c.is("window", 1)) {
+			c.pos += 2;
+			const std::string window = expression(c, f);
+			c.expect("to", "Can't understand arguments of command set.");
+			const std::string value = expression(c, f);
+			std::string full = value;
+			while (c.accept(",")) full += "," + expression(c, f);
+			endOfCommand(c, "set");
+			if (prop == "visible") {
+				if (truth(full)) host.showWindow(window);
+				else host.hideWindow(window);
+				return;
+			}
+			std::string error;
+			if (!host.setWindowProperty(window, prop, full, error)) {
+				fail(error.empty() ? "No such window." : error);
+			}
+			return;
+		}
 		ObjectRef ref;
 		const bool ofObject = c.accept("of");
 		if (ofObject) objectReference(c, f, ref, true);
@@ -2656,6 +2873,26 @@ Result Engine::send(const ObjectRef &target, const std::string &message,
 	return result;
 }
 
+Result Engine::sendTextMessage(const std::string &message) {
+	Result result;
+	Impl impl(*this);
+	if (m_depth == 0) m_steps = 0;
+	Frame frame;
+	frame.clickSeen = m_host.mouseClickCount();
+	frame.me = frame.target = m_host.thisCard();
+	frame.handler = "msg";
+	try {
+		impl.sendText(message, frame.me, frame);
+		result.handled = true;
+		result.value = m_result;
+	} catch (const ScriptError &err) {
+		result = failure(err);
+	} catch (const ExitAll &) {
+		result.handled = true;
+	}
+	return result;
+}
+
 Result Engine::runMessageBox(const std::string &line) {
 	Result result;
 	Impl impl(*this);
@@ -2669,12 +2906,14 @@ Result Engine::runMessageBox(const std::string &line) {
 		return result;
 	}
 	Frame frame;
+	frame.clickSeen = m_host.mouseClickCount();
 	frame.me = frame.target = m_host.thisCard();
 	frame.handler = "msg";
 	try {
 		const Token &first = statement[0];
 		bool isCommand = first.kind == Token::Word
-			&& (kBuiltinCommands.count(first.lower) || kUnsupportedCommands.count(first.lower));
+			&& (kBuiltinCommands.count(first.lower) || kUnsupportedCommands.count(first.lower)
+				|| m_host.hasExternal(first.lower, false));
 		if (!isCommand && first.kind == Token::Word) {
 			/* a handler somewhere on the path makes it a command */
 			for (ObjectRef o = frame.me; o.valid(); o = m_host.parent(o)) {
@@ -2714,6 +2953,7 @@ Result Engine::evaluate(const std::string &expression) {
 	Impl impl(*this);
 	m_steps = 0;
 	Frame frame;
+	frame.clickSeen = m_host.mouseClickCount();
 	frame.me = frame.target = m_host.thisCard();
 	try {
 		result.value = impl.evaluateText(expression, frame);

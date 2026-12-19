@@ -22,6 +22,92 @@ its own small Platinum-facing pieces (`alert.*`, the double-click setting in
 `main.cpp`) instead of linking ZacOS's panelkit, which is not a public
 library.
 
+## XCMD/XFCN host
+
+`docs/xcmd-host.md` describes running original 68k external commands in a
+sandboxed Toolbox host. HyperTalk dispatches unknown commands/functions to
+`Host::external`; `core/xcmd.*` inventories and finds XCMD/XFCN resources,
+`core/xcmdclient.*` starts `zacos9-zaccard-xcmd` (built from the After Dark
+68k Toolbox in ZacOS 9), and `--info` lists a stack's externals.
+`tools/xcmd-census.py` scans a library or HFS image to show which externals
+real stacks use, and `tools/xcmd-matrix.py` runs the curated real-external
+compatibility cases into `docs/xcmd-compat.md`.
+
+Each ZacCard window keeps one helper process alive, so XCMDs that install
+trap patches or retain GWorlds (such as `ColorizeHC`) keep state between
+commands. The helper confines untrusted externals with Landlock read-only
+access to the Mac volume, seccomp network/exec syscall denial, `no_new_privs`
+and resource limits; its 640x480
+colour screen is composited onto ZacCard's 1-bit card renderer, and patched
+`CopyBits` flushes receive the live card bitmap. `DrawPictRes` and
+`ColorizeHC` (`Add`/`Erase`) are working end to end, along with `Search`,
+`FlashRect`, `FontExists`, `Resources`, `XDiskSpace`, `GetCaption`, `Ants`
+and `ShowList` (with live or scripted input), and the helper has Window/Control,
+Event, Dialog, List Manager and QuickTime Movie Toolbox support for
+`TextWindow`, interactive dialogs, classic list dialogs, QuickTime Tools'
+`MovieInfo`/`MoviePath` and the Pyramids `movie` command. That includes
+QuickTime XCMD windows (`show`/`hide`/`close window`, `send` to window and
+window properties) and Cinepak/QuickTime Animation video decoding, frame
+drawing, playback timing and `closeOnFinish` callbacks, with the card colour
+overlay refreshed from a 30 Hz timer. Live Qt mouse and key events are
+forwarded to the helper while an external is running. Sidecar resource forks
+are available to `OpenResFile`/`Resources`, each external call restores the
+stack's own resource fork as current (so `DrawPictRes empty,...` still finds
+the stack's named PICTs after a script opens another file), and stacks or
+resources opened directly from a Linux-mounted HFS CD are read from the
+loop-backed CD image when the kernel mount exposes only data forks.
+`GetVolInfo`/`HGetVInfo` answer `XDiskSpace`, and `GetFNum`/`RealFont` cover
+`FontExists`. QuickTime `moov`
+metadata is read from data forks or resource-fork sidecars. QuickTime audio
+tracks (`raw ` 8-bit and 16-bit `twos`/`sowt` PCM) are decoded, resampled to
+44.1 kHz stereo and played through SDL while the movie runs, with seeks,
+pauses and window closes flushing queued audio. HyperTalk shares globals
+across stack windows, keeps the Home stack at the bottom of the message path,
+resolves colon-path stacks/photos across windows and accepts omitted comma
+arguments, concatenated object names and native `play` statements; external
+command arguments evaluate HyperTalk word constants such as `empty` and `true`
+while leaving other bare words literal; the PICT
+decoder also draws direct-colour (`DirectBitsRect`) pictures such as
+Pyramids' main menu. The bundled MacroMind Player runtime for VideoWorks/
+Director (`VWMD`) movies also runs in the helper: Pyramids' `Opening` animation
+loads from its resource fork, plays and returns cleanly, and opening `Click Me`
+alone auto-loads the sibling `Home` stack hidden so `PlayMovie`, `ColorizeHC`
+and the rest of Home's externals are available before the launcher's `openCard`
+runs. Other QuickTime audio codecs and the MovieController UI remain missing. Set
+`ZACCARD_XCMD_HELPER` to the built `zacos9-zaccard-xcmd` when running from a
+build tree; otherwise it is found on `PATH`. `ZACCARD_XCMD_VOLUME_ROOT` and
+`ZACCARD_XCMD_VOLUME_NAME` override volume detection, and
+`ZACCARD_XCMD_FONTS` supplies classic `FONT`/`NFNT` resource forks for text;
+without them the helper falls back to a built-in 7x13 bitmap font so
+QuickDraw text (TextWindow, dialogs and externals) remains readable.
+
+External windows are interactive: hit testing (`FindWindow`, `FindControl`,
+title-bar `TrackGoAway` and `FrontWindow`), classic 20-pixel title bars and
+close boxes, scrollbar drawing, synchronous `TrackControl` action callbacks and
+paused-handler scrollbar thumb dragging let `TextWindow` and movie windows
+scroll, play and close. Mouse-wheel scrolling and focused-window
+arrow/PageUp/PageDown scrolling work through synthetic scrollbar clicks, while
+other keys are forwarded to the focused XCMD window. Clicks on its media icons
+and red link words route
+back to HyperTalk (`WinCommand`), including Home's map/photo/glossary links,
+slideshow navigation and video Quit; `ScrollRect` snapshots and clears to the
+background colour so transparent text does not smear. `send print to window`
+prints an XCMD window's pixmap through Qt's print dialog. `ShowHide` keeps
+`VisibleOn`/`VisibleOff` window state in sync, messages to closed windows are
+silent no-ops, and the first visible stack opened at launch receives `startUp`.
+HyperTalk also accepts two-argument `doMenu` through stack handlers, dispatches
+`escape` on the Escape key, treats out-of-range `delete chunk` as a no-op,
+parses `the visible of window <name> is true` without swallowing `is true`,
+ends a quoted object name before a following `&` (so
+`first line of field "FileName" & ".PICT"` names the field `FileName`),
+implements `the mouseClick` (latching a click made while the current handler
+runs), accepts scripted `click` and `picture` commands (recording picture
+windows' names, rects and visibility without drawing their PICT files),
+shares `push card`/`pop card` across stack windows so Help's Back button
+returns to the previous card, and keeps a background window's old card from
+receiving `closeCard` when navigation moves it to another card (preserving
+Pyramids' Home state across Slideshow/Video).
+
 ## Format research
 
 HyperTalk behaviour is checked against *The Complete HyperCard Handbook*,
@@ -48,7 +134,8 @@ at a local copy (test `zaccard-render`).
 - Every read is bounds-checked (`Reader`), and sizes and counts are capped.
   Corruption is fuzzed in `zaccard-core`.
 - Private Access stacks are refused rather than decrypted.
-- XCMDs/XFCNs are never loaded. HyperTalk has no shell, file or network
+- XCMDs/XFCNs are never loaded in-process; they run only in the separate
+  `zacos9-zaccard-xcmd` helper. HyperTalk has no shell, file or network
   access.
 - **File > Run Stack Scripts** and `--no-scripts` turn scripts off.
 
@@ -150,6 +237,9 @@ at a local copy (test `zaccard-render`).
     word even when an HFS path contains spaces, and `the stacks` lists
     open stacks as colon paths, which Apple's `wrongStack()` tests compare.
     `the windows` lists the open windows for Power Tools' palette tests.
+  - `doMenu` dispatches to stack handlers (including the optional menu-name
+    argument) before HyperCard's built-in action; `push card` and `pop card`
+    cross stack windows.
   - `go home` and `go help` open Apple's Home and Help stacks when they are
     next to the current stack (or in `ZACCARD_STACK_PATH`); otherwise
     ZacCard's own Home and Help windows. `go stack "name"` opens a stack by
@@ -186,11 +276,13 @@ at a local copy (test `zaccard-render`).
   New Features stack's AddColor XCMD is not loaded.
 - No script debugger, tracing or variable watcher (scripts are edited and
   checked in the Info boxes). The remaining HyperTalk commands are
-  `open`, `edit`, `click`, `drag`, `type`, `dial`, `play`, `flash`,
-  `palette`, `picture`, `convert`, `export`, `import`, `debug`, `read` and
-  `write`; `select` is accepted as a no-op, as are `start`/`stop using`.
-  `choose` switches ZacCard's tool. `doMenu` drives a stack's own menu and
-  the common built-in card commands.
+  `open`, `edit`, `drag`, `type`, `dial`, `play`, `flash`,
+  `palette`, `convert`, `export`, `import`, `debug`, `read` and
+  `write`; `select` is accepted as a no-op, as are `start`/`stop using` and
+  scripted `click`. `picture` records its window's name, rect and visibility
+  for scripts but does not draw the PICT file. `choose` switches ZacCard's
+  tool. `doMenu` drives a stack's own menu and the common built-in card
+  commands.
 - Sounds (`snd `) and PICT resources are not drawn; AddColor rectangles,
   buttons and fields are drawn, but color PICT objects and PICT scaling are
   still missing.
@@ -208,7 +300,7 @@ at a local copy (test `zaccard-render`).
   - An object reference can reach another card or background in the current
     stack, not an object in a different stack. `go home`, `go help` and
     `go stack "name"` do open other stacks.
-  - Built-in commands can't be intercepted by handlers.
+  - Most built-in commands can't be intercepted by handlers (`doMenu` can).
   - Unsupported commands say so in an error.
 - Not supported: sounds (`snd `), `PICT` resources, Private Access stacks,
   and the script editor or debugger.

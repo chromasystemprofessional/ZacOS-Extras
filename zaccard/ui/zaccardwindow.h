@@ -10,10 +10,12 @@
 #include "hypertalk.h"
 #include "macfile.h"
 #include "stack.h"
+#include "xcmdclient.h"
 
 #include <QMainWindow>
 #include <QPointer>
 #include <QTimer>
+#include <map>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -23,11 +25,12 @@ class QLabel;
 class QListWidget;
 class QMenu;
 class CardView;
+class AudioOutput;
 
 class ZacCardWindow : public QMainWindow, public zaccard::hypertalk::Host {
 public:
 	/* Open a stack in a new window; on failure tells the user and returns null. */
-	static ZacCardWindow *open(const QString &path);
+	static ZacCardWindow *open(const QString &path, bool show = true);
 	/* A blank stack in a new window; asks for its size. */
 	static ZacCardWindow *createBlank(int width = 512, int height = 342);
 	static void newStackDialog(QWidget *parent);
@@ -62,7 +65,7 @@ public:
 	QString shortStackName() const;
 
 	/* Go to a card by index, sending closeCard/openCard and the rest. */
-	void goToCard(int index, bool remember = true);
+	void goToCard(int index, bool remember = true, bool closePrevious = true);
 	/* Send a message through the scripts, reporting any script error. */
 	zaccard::hypertalk::Result sendMessage(const zaccard::hypertalk::ObjectRef &target,
 		const std::string &message, const std::vector<std::string> &args = {}, bool system = false);
@@ -108,6 +111,7 @@ public:
 
 	/* hypertalk::Host */
 	zaccard::hypertalk::ObjectRef parent(const zaccard::hypertalk::ObjectRef &object) override;
+	int hostWindowId() const override { return m_windowId; }
 	std::string script(const zaccard::hypertalk::ObjectRef &object) override;
 	zaccard::hypertalk::ObjectRef thisCard() override;
 	bool resolve(const zaccard::hypertalk::ObjectSpec &spec, zaccard::hypertalk::ObjectRef &out) override;
@@ -148,6 +152,28 @@ public:
 	bool showPowerPalette(const std::string &name) override;
 	std::string addColor(const std::string &selector,
 		const std::vector<std::string> &args) override;
+	bool hasExternal(const std::string &name, bool function) override;
+	bool sendWindowMessage(const std::string &window, const std::string &message,
+		std::string &value, std::string &error) override;
+	/* Native Qt printing for an XCMD window's content pixmap. */
+	bool printXcmdWindow(const std::string &window, std::string &error);
+	bool windowProperty(const std::string &window, const std::string &property,
+		std::string &value) override;
+	bool setWindowProperty(const std::string &window, const std::string &property,
+		const std::string &value, std::string &error) override;
+	bool external(const std::string &name, const std::vector<std::string> &args,
+		bool function, std::string &value, std::string &error) override;
+	/* Queue a classic Mac EventRecord event for the persistent XCMD helper. */
+	void postXcmdEvent(int16_t what, uint32_t message, int16_t h, int16_t v, uint16_t modifiers);
+	/* Route a mouse/key event to an XCMD-owned window (or hit-test one when
+	 * `title` is empty).  Returns true when a window captured the event, and
+	 * dispatches any WinCommand-style messages the XCMD sent back. */
+	bool forwardXcmdWindowEvent(const std::string &title, int16_t what, uint32_t message,
+		uint32_t when, int16_t h, int16_t v, uint16_t modifiers, std::string &hitTitle);
+	/* True while an external call is running and pumping Qt input into it. */
+	bool xcmdBusy() const { return m_xcmdBusy; }
+	/* CardView counts each left-button press for `the mouseClick`. */
+	void noteMouseClick() { m_mouseClickCount++; }
 	std::string windowLocation() override;
 	bool windowVisible(const std::string &name) override;
 	void showWindow(const std::string &name) override;
@@ -163,6 +189,9 @@ public:
 		std::string &path) override;
 	void mousePosition(int &h, int &v) override;
 	bool mouseDown() override;
+	unsigned long mouseClickCount() const override { return m_mouseClickCount; }
+	void showPicture(const std::string &file, const std::string &source,
+		const std::string &style, bool visible, int depth, bool floating) override;
 	long long freeDiskSpace() override;
 	void chooseTool(const std::string &name) override;
 	void pumpEvents() override;
@@ -181,6 +210,8 @@ protected:
 	void changeEvent(QEvent *event) override;
 
 private:
+	bool ensureXcmd(std::string &error);
+	bool refreshXcmdSurface();
 	void buildMenus();
 	void updateMenus();
 	void updateTitle();
@@ -197,9 +228,18 @@ private:
 	QString findStackFile(const QString &name) const;
 
 	QString m_path;
+	int m_windowId = 0;
 	bool m_modified = false;
+	std::unique_ptr<zaccard::XcmdClient> m_xcmd;
+	std::unique_ptr<AudioOutput> m_audio;
+	bool m_xcmdBusy = false;
+	unsigned long m_mouseClickCount = 0;
+	/* Picture-command windows, keyed by lowercase title: rect string and
+	 * visible flag. PICT drawing isn't implemented, so they hold state. */
+	std::map<std::string, std::pair<std::string, bool>> m_pictureWindows;
 	bool m_colorDirty = false;
 	QTimer m_autoSave;
+	QTimer m_xcmdTimer;
 	std::unique_ptr<zaccard::Stack> m_stack;
 	zaccard::MacFile m_info;
 	zaccard::CardRenderer m_renderer;

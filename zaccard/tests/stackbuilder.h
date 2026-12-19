@@ -147,6 +147,11 @@ struct StackOptions {
 	bool includeList = true;
 	bool duplicateCard = false;
 	bool orphanCard = false;
+	std::string stackScript = "on openStack\r  beep\rend openStack";
+	/* Optional overrides for cross-window navigation tests. */
+	std::string firstCardScript{};
+	std::string secondCardScript{};
+	std::string secondCardName{};
 };
 
 inline Bytes buildStack(const StackOptions &o = {}) {
@@ -155,7 +160,7 @@ inline Bytes buildStack(const StackOptions &o = {}) {
 	W stak;
 	header(stak, "STAK", -1);
 	stak.pad(0x600 - 16);
-	stak.str("on openStack\r  beep\rend openStack");
+	stak.str(o.stackScript);
 	stak.put32(0x10, 10);
 	stak.put32(0x24, 1);
 	stak.put32(0x28, 500);
@@ -213,7 +218,9 @@ inline Bytes buildStack(const StackOptions &o = {}) {
 	c1.bitmap = 3000;
 	c1.background = 500;
 	c1.name = "One";
-	c1.script = "on mouseUp\r  answer \"Hello from ZacCard!\"\rend mouseUp";
+	c1.script = o.firstCardScript.empty()
+		? std::string("on mouseUp\r  answer \"Hello from ZacCard!\"\rend mouseUp")
+		: o.firstCardScript;
 	c1.parts.push_back({ true, 1, 3, { 200, 20, 220, 120 }, 0, 0x80, 0, "Hello", "" });
 	c1.contents.push_back({ 1, "First card", {} });
 	W c1Block;
@@ -224,6 +231,8 @@ inline Bytes buildStack(const StackOptions &o = {}) {
 	c2.id = 1001;
 	c2.background = 500;
 	c2.flags = 0x2000;
+	if (!o.secondCardName.empty()) c2.name = o.secondCardName;
+	if (!o.secondCardScript.empty()) c2.script = o.secondCardScript;
 	c2.parts.push_back({ false, 1, 7, { 120, 20, 200, 300 }, 0, 0, 0, "", "" });
 	c2.contents.push_back({ 1, "Second", {} });
 	c2.contents.push_back({ -1, "plain bold", { { 0, 2 }, { 6, 1 } } });

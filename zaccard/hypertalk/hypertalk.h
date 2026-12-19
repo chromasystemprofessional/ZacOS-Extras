@@ -62,10 +62,11 @@ struct ObjectRef {
 	int layerId = 0;             /* the card or background (holding the part) */
 	int partId = 0;
 	int cardId = 0;              /* background parts: whose card's contents */
+	int stackWindow = 0;         /* another stack window, or 0 for this one */
 	bool valid() const { return kind != Kind::None; }
 	bool operator==(const ObjectRef &o) const {
 		return kind == o.kind && backgroundPart == o.backgroundPart && layerId == o.layerId
-			&& partId == o.partId;
+			&& partId == o.partId && stackWindow == o.stackWindow;
 	}
 	std::string key() const;
 };
@@ -91,6 +92,9 @@ public:
 	virtual ~Host() = default;
 	/* The next object on the message path (part → card → background → stack). */
 	virtual ObjectRef parent(const ObjectRef &object) = 0;
+	/* Identity of the stack window hosting this interpreter; push/pop card
+	 * uses it to find the pushed card's window again across stack windows. */
+	virtual int hostWindowId() const { return 0; }
 	virtual std::string script(const ObjectRef &object) = 0;
 	virtual ObjectRef thisCard() = 0;
 	virtual bool resolve(const ObjectSpec &spec, ObjectRef &out) = 0;
@@ -162,12 +166,46 @@ public:
 		(void)selector; (void)args;
 		return {};
 	}
+	/* An XCMD or XFCN the interpreter did not handle itself.  `function`
+	 * distinguishes a value-returning XFCN from an XCMD.  Return true when
+	 * the host handled the call; set `error` to fail the script, or leave it
+	 * empty and put an XFCN's value in `value`.  The default refuses, so an
+	 * unknown command keeps HyperCard's "Can't understand" error. */
+	virtual bool external(const std::string &name, const std::vector<std::string> &args,
+		bool function, std::string &value, std::string &error) {
+		(void)name; (void)args; (void)function; (void)value; (void)error;
+		return false;
+	}
+	/* Whether an external with this name exists, so the Message Box can
+	 * tell an XCMD command from an expression.  The host answers from the
+	 * current stack's resources and its built-in table. */
+	virtual bool hasExternal(const std::string &name, bool function) {
+		(void)name; (void)function;
+		return false;
+	}
 	/* "loc of cd window": the card window's screen position. */
 	virtual std::string windowLocation() { return "0,0"; }
 	virtual bool windowVisible(const std::string &name) { (void)name; return false; }
 	virtual void showWindow(const std::string &name) { (void)name; }
 	virtual void hideWindow(const std::string &name) { (void)name; }
 	virtual void closeWindow(const std::string &name) { (void)name; }
+	/* XCMD windows: send a message to one, or read/write one of its
+	 * HyperCard window properties (controllerVisible, closeOnFinish, ...). */
+	virtual bool sendWindowMessage(const std::string &window, const std::string &message,
+		std::string &value, std::string &error) {
+		(void)window; (void)message; (void)value; (void)error;
+		return false;
+	}
+	virtual bool windowProperty(const std::string &window, const std::string &property,
+		std::string &value) {
+		(void)window; (void)property; (void)value;
+		return false;
+	}
+	virtual bool setWindowProperty(const std::string &window, const std::string &property,
+		const std::string &value, std::string &error) {
+		(void)window; (void)property; (void)value; (void)error;
+		return false;
+	}
 	/* `ask file`: a save path, in the colon form stacks use. */
 	virtual bool askFile(const std::string &prompt, const std::string &initial,
 		std::string &path) {
@@ -198,6 +236,14 @@ public:
 	/* The pointer, in card coordinates, for the mouse functions. */
 	virtual void mousePosition(int &h, int &v) { h = 0; v = 0; }
 	virtual bool mouseDown() { return false; }
+	/* A running count of mouse clicks, for "the mouseClick". */
+	virtual unsigned long mouseClickCount() const { return 0; }
+	/* The Picture command: display `file` in a window named after the
+	 * file's short name. The default host accepts it without drawing. */
+	virtual void showPicture(const std::string &file, const std::string &source,
+		const std::string &style, bool visible, int depth, bool floating) {
+		(void)file; (void)source; (void)style; (void)visible; (void)depth; (void)floating;
+	}
 	/* "the diskSpace", used by Apple's Help stack. */
 	virtual long long freeDiskSpace() { return 1024LL * 1024 * 1024; }
 	/* `choose browse tool` and its relatives. */
@@ -243,6 +289,9 @@ public:
 	/* A line typed into the Message Box: a command, or an expression whose
 	 * value goes back into the box. Runs in the context of the current card. */
 	Result runMessageBox(const std::string &line);
+	/* Send a raw HyperCard message string (e.g. an XCMD callback's
+	 * "WinCommand G024") to the current card and up its message path. */
+	Result sendTextMessage(const std::string &message);
 	/* Compile a script without running it; empty when it parses. */
 	std::string check(const std::string &script) const;
 	/* Evaluate an expression with no handler around it (for tests). */
@@ -250,6 +299,9 @@ public:
 
 	/* lockMessages: system messages (openCard and the rest) aren't sent. */
 	bool messagesLocked() const { return m_lockMessages; }
+	/* The current handler's `it` variable while an external runs; XCMDs
+	 * ask HyperCard to evaluate expressions such as "item 1 of It". */
+	const std::string &externalIt() const { return m_externalIt; }
 	/* Statements run per top-level message before it is stopped. */
 	void setStepLimit(long steps) { m_stepLimit = steps; }
 	/* Forget compiled scripts (after a script changed). */
@@ -259,11 +311,10 @@ public:
 
 private:
 	Host &m_host;
-	std::map<std::string, std::string> m_globals;
 	std::map<std::string, std::pair<std::string, std::shared_ptr<Script>>> m_scripts;
-	std::vector<ObjectRef> m_pushedCards;
 	std::string m_result;
 	std::string m_itemDelimiter = ",";
+	std::string m_externalIt;
 	bool m_lockMessages = false;
 	/* HyperCard's user settings, read by the Home stack's Preferences card
 	 * (handbook pages 484-492).  They are per-stack in ZacCard. */

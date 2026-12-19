@@ -3,11 +3,13 @@
  * WOBA pictures, Macintosh containers, and damaged files. */
 
 #include "macfile.h"
+#include "hfsvolume.h"
 #include "resources.h"
 #include "stack.h"
 #include "stackbuilder.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <sys/stat.h>
@@ -416,9 +418,24 @@ static void testMasterBlockRound() {
 	CHECK(ref.offset == actual && ref.size == 0x20);
 }
 
+/* Env-gated check against a real stack on a Linux-mounted HFS volume. */
+static void testMountedHfs() {
+	const char *path = std::getenv("ZACCARD_TEST_HFS_STACK");
+	if (!path || !*path) return;
+	Bytes fork;
+	uint32_t type = 0, creator = 0;
+	std::string source;
+	CHECK(mountedHfsResourceFork(path, fork, type, creator, source));
+	CHECK(!fork.empty());
+	CHECK(type == fourCC("STAK"));
+	CHECK(creator == fourCC("WILD"));
+	CHECK(!source.empty());
+}
+
 int main() {
 	testReader();
 	testMasterBlockRound();
+	testMountedHfs();
 	testStack();
 	testEditing();
 	testWoba();

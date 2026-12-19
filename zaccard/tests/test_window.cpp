@@ -10,10 +10,12 @@
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMenuBar>
+#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QTextEdit>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <cstdio>
 
 using namespace zaccard;
@@ -55,8 +57,234 @@ static void drag(QWidget *w, QPoint from, QPoint to) {
 int main(int argc, char **argv) {
 	QApplication app(argc, argv);
 	QTemporaryDir dir;
-	const QString path = dir.path() + "/Navigation";
+
+	/* HyperCard sends startUp once to the first visible stack at launch
+	 * (not to stacks opened later); Click Me relies on this to initialise
+	 * globals such as `showing`. */
+	{
+		StackOptions options;
+		options.stackScript = "on startUp\r  put \"started\" into field 1\rend startUp";
+		const Bytes startupBytes = buildStack(options);
+		const QString startupPath = dir.path() + "/Startup.stack";
+		QFile startupFile(startupPath);
+		CHECK(startupFile.open(QIODevice::WriteOnly));
+		startupFile.write(reinterpret_cast<const char *>(startupBytes.data()),
+			qint64(startupBytes.size()));
+		startupFile.close();
+		ZacCardWindow *startup = ZacCardWindow::open(startupPath);
+		CHECK(startup != nullptr);
+		if (startup) {
+			const Part &field = startup->background().parts[0];
+			CHECK(startup->text(startup->partRef(field, true)) == "started");
+			startup->close();
+			QApplication::processEvents();
+		}
+	}
+
 	const Bytes bytes = buildStack();
+	/* A stack on a read-only volume can be changed in memory by its scripts,
+	 * but closing it must not try to save and trap the user on an alert. */
+	{
+		const QString readOnlyPath = dir.path() + "/ReadOnly.stack";
+		QFile file(readOnlyPath);
+		CHECK(file.open(QIODevice::WriteOnly));
+		file.write(reinterpret_cast<const char *>(bytes.data()), qint64(bytes.size()));
+		file.close();
+		CHECK(QFile::setPermissions(readOnlyPath, QFileDevice::ReadOwner
+			| QFileDevice::ReadGroup | QFileDevice::ReadOther));
+		ZacCardWindow *readOnly = ZacCardWindow::open(readOnlyPath);
+		CHECK(readOnly != nullptr);
+		if (readOnly) {
+			readOnly->touch();
+			CHECK(readOnly->modified());
+			bool sawAlert = false;
+			QTimer alertCloser;
+			alertCloser.setSingleShot(true);
+			QObject::connect(&alertCloser, &QTimer::timeout, [&sawAlert] {
+				for (QWidget *top : QApplication::topLevelWidgets()) {
+					if (auto *box = qobject_cast<QMessageBox *>(top)) {
+						sawAlert = true;
+						box->reject();
+					}
+				}
+			});
+			alertCloser.start(50);
+			CHECK(readOnly->close());
+			QApplication::processEvents();
+			alertCloser.stop();
+			CHECK(!sawAlert);
+		}
+		QFile untouched(readOnlyPath);
+		CHECK(untouched.open(QIODevice::ReadOnly));
+		CHECK(untouched.readAll() == QByteArray(reinterpret_cast<const char *>(bytes.data()),
+			qsizetype(bytes.size())));
+	}
+
+	/* push card / pop card crosses stack windows: Help's Back button uses
+	 * it to return from Help to Wonder's Main Menu card. */
+	{
+		const QString pathA = dir.path() + "/PushA.stack";
+		const QString pathB = dir.path() + "/PushB.stack";
+		for (const QString &path : { pathA, pathB }) {
+			QFile file(path);
+			CHECK(file.open(QIODevice::WriteOnly));
+			file.write(reinterpret_cast<const char *>(bytes.data()), qint64(bytes.size()));
+			file.close();
+		}
+		ZacCardWindow *a = ZacCardWindow::open(pathA);
+		CHECK(a != nullptr);
+		if (a) {
+			a->goToCard(1);
+			CHECK(a->currentCard() == 1);
+			CHECK(a->runMessageBox("push card").ok);
+			ZacCardWindow *b = ZacCardWindow::open(pathB);
+			CHECK(b != nullptr);
+			if (b) {
+				CHECK(ZacCardWindow::active() == b);
+				CHECK(b->runMessageBox("pop card").ok);
+				CHECK(ZacCardWindow::active() == a);
+				CHECK(a->currentCard() == 1);
+				b->close();
+				QApplication::processEvents();
+			}
+			a->close();
+			QApplication::processEvents();
+		}
+	}
+
+	/* Escape in browse mode sends HyperCard's `escape` message; Pyramids'
+	 * Home stack uses it for the quit confirmation. */
+	{
+		StackOptions options;
+		options.stackScript = "on openStack\r  beep\rend openStack\r"
+			"on escape\r  put \"escaped\" into field 1\rend escape";
+		const Bytes escapeBytes = buildStack(options);
+		const QString escapePath = dir.path() + "/Escape.stack";
+		QFile file(escapePath);
+		CHECK(file.open(QIODevice::WriteOnly));
+		file.write(reinterpret_cast<const char *>(escapeBytes.data()), qint64(escapeBytes.size()));
+		file.close();
+		ZacCardWindow *esc = ZacCardWindow::open(escapePath);
+		CHECK(esc != nullptr);
+		if (esc) {
+			key(esc->cardView(), Qt::Key_Escape);
+			CHECK(esc->text(esc->partRef(esc->background().parts[0], true)) == "escaped");
+			esc->close();
+			QApplication::processEvents();
+		}
+	}
+
+	/* `repeat until the mouseClick` waits for a real click, as People at
+	 * Leisure's loading panel does, then carries on. */
+	{
+		StackOptions options;
+		options.firstCardScript = "on closeCard\rend closeCard";
+		options.stackScript =
+			"on openStack\r"
+			"  repeat until the mouseClick\r"
+			"  end repeat\r"
+			"  put \"clicked\" into field 1\r"
+			"end openStack";
+		const Bytes clickBytes = buildStack(options);
+		const QString clickPath = dir.path() + "/ClickWait.stack";
+		QFile file(clickPath);
+		CHECK(file.open(QIODevice::WriteOnly));
+		file.write(reinterpret_cast<const char *>(clickBytes.data()), qint64(clickBytes.size()));
+		file.close();
+		QTimer::singleShot(100, [] {
+			for (QWidget *top : QApplication::topLevelWidgets()) {
+				auto *w = dynamic_cast<ZacCardWindow *>(top);
+				if (w && w->windowTitle().startsWith("ClickWait")) {
+					click(w->cardView(), QPoint(250, 150));
+					return;
+				}
+			}
+		});
+		ZacCardWindow *waiter = ZacCardWindow::open(clickPath);
+		CHECK(waiter != nullptr);
+		if (waiter) {
+			const Part &field = waiter->background().parts[0];
+			CHECK(waiter->text(waiter->partRef(field, true)) == "clicked");
+			waiter->close();
+			QApplication::processEvents();
+		}
+	}
+
+	/* The Picture command records its window so setting its rect and
+	 * visibility (People at Leisure's openCard) succeeds without an error. */
+	{
+		StackOptions options;
+		options.stackScript =
+			"on openStack\r"
+			"  picture \"CD:Thumbs:One.PICT\",file,rect,false,32\r"
+			"  set the rect of window \"One.PICT\" to \"10,20,30,40\"\r"
+			"  set the visible of window \"One.PICT\" to true\r"
+			"  put the rect of window \"One.PICT\" into temp\r"
+			"  put temp & \"/\" & the visible of window \"One.PICT\" into field 1\r"
+			"end openStack";
+		const Bytes pictureBytes = buildStack(options);
+		const QString picturePath = dir.path() + "/PictureWindow.stack";
+		QFile file(picturePath);
+		CHECK(file.open(QIODevice::WriteOnly));
+		file.write(reinterpret_cast<const char *>(pictureBytes.data()), qint64(pictureBytes.size()));
+		file.close();
+		ZacCardWindow *pict = ZacCardWindow::open(picturePath);
+		CHECK(pict != nullptr);
+		if (pict) {
+			const Part &field = pict->background().parts[0];
+			CHECK(pict->text(pict->partRef(field, true)) == "10,20,30,40/true");
+			pict->close();
+			QApplication::processEvents();
+		}
+	}
+
+	/* Going to another stack window's next card must not send closeCard to
+	 * that window's old card: it was already closed when the window stopped
+	 * being active.  Pyramids' Home caches `whichOne` this way. */
+	{
+		StackOptions options;
+		options.secondCardName = "Two";
+		options.stackScript =
+			"on openStack\r  beep\rend openStack\r"
+			"function crossValue\r  global crossFlag\r  return crossFlag\rend crossValue";
+		options.firstCardScript =
+			"on closeCard\r  global crossFlag\r  put \"CLOSED\" into crossFlag\rend closeCard";
+		options.secondCardScript =
+			"on openCard\r  global crossFlag\r  if crossFlag is empty then\r"
+			"    put \"OPENED\" into crossFlag\r  else\r"
+			"    put \"CLOSED\" into crossFlag\r  end if\rend openCard";
+		const Bytes crossBytes = buildStack(options);
+		const QString crossA = dir.path() + "/CrossA.stack";
+		QFile fileA(crossA);
+		CHECK(fileA.open(QIODevice::WriteOnly));
+		fileA.write(reinterpret_cast<const char *>(crossBytes.data()), qint64(crossBytes.size()));
+		fileA.close();
+		const QString crossB = dir.path() + "/CrossB.stack";
+		QFile fileB(crossB);
+		CHECK(fileB.open(QIODevice::WriteOnly));
+		const Bytes plain = buildStack();
+		fileB.write(reinterpret_cast<const char *>(plain.data()), qint64(plain.size()));
+		fileB.close();
+		ZacCardWindow *a = ZacCardWindow::open(crossA);
+		CHECK(a != nullptr);
+		if (a) {
+			CHECK(a->currentCard() == 0);
+			ZacCardWindow *b = ZacCardWindow::open(crossB);
+			CHECK(b != nullptr);
+			if (b) {
+				CHECK(b->runMessageBox("go to card \"Two\" of stack \"CrossA\"").ok);
+				CHECK(a->currentCard() == 1);
+				CHECK(a->runMessageBox("put crossValue() into msg").ok);
+				CHECK(MessageBox::instance()->text() == "OPENED");
+				b->close();
+				QApplication::processEvents();
+			}
+			a->close();
+			QApplication::processEvents();
+		}
+	}
+
+	const QString path = dir.path() + "/Navigation";
 	QFile f(path);
 	CHECK(f.open(QIODevice::WriteOnly));
 	f.write(reinterpret_cast<const char *>(bytes.data()), qint64(bytes.size()));
@@ -189,6 +417,13 @@ int main(int argc, char **argv) {
 	CHECK(MessageBox::instance()->text().contains("File"));
 	w->runMessageBox("put the windows into msg");
 	CHECK(MessageBox::instance()->text().contains("Navigation"));
+	/* Sending to a window that has gone away is a silent no-op, as in
+	 * HyperCard; Pyramids' showTextWin/hideTextWin rely on it. */
+	{
+		std::string value, error;
+		CHECK(w->sendWindowMessage("NoSuchTextWindow", "VisibleOn", value, error));
+		CHECK(error.empty());
+	}
 
 	/* Card renaming is a card property (handbook page 501). */
 	CHECK(w->runMessageBox("set name of this cd to \"Renamed\"").ok);

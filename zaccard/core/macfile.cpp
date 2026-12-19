@@ -1,4 +1,5 @@
 #include "macfile.h"
+#include "hfsvolume.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -279,6 +280,23 @@ bool loadMacFile(const std::string &path, MacFile &out, std::string &error) {
 		if (!out.resourceFork.empty()) {
 			out.resourceForkSource = c.path;
 			break;
+		}
+	}
+	if (out.resourceFork.empty()) {
+		/* Linux's HFS driver exposes only data forks; read the resource
+		 * fork straight out of the loop-backed image instead. */
+		Bytes fork;
+		uint32_t type = 0, creator = 0;
+		std::string source;
+		if (mountedHfsResourceFork(path, fork, type, creator, source)) {
+			if (!fork.empty()) {
+				out.resourceFork = std::move(fork);
+				out.resourceForkSource = source;
+			}
+			if (!out.type) {
+				out.type = type;
+				out.creator = creator;
+			}
 		}
 	}
 	return true;
