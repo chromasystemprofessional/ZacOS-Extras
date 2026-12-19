@@ -4,10 +4,12 @@
 #include "audiooutput.h"
 #include "cardview.h"
 #include "palettes.h"
+#include "pictimage.h"
 #include "xcmd.h"
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QCloseEvent>
 #include <QCursor>
 #include <QDebug>
@@ -32,6 +34,8 @@
 #include <QMenuBar>
 #include <QPainter>
 #include <QPrintDialog>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QPrinter>
 #include <QPushButton>
 #include <QSaveFile>
@@ -40,12 +44,16 @@
 #include <QStandardPaths>
 #include <QStorageInfo>
 #include <QVBoxLayout>
+#include <QWindow>
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #ifdef Q_OS_LINUX
 #include <sys/xattr.h>
 #endif
+#include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <random>
 
 #include "stackwriter.h"
@@ -121,6 +129,15 @@ bool parseInts(const std::string &v, std::vector<int> &out) {
 	return true;
 }
 
+/* HyperTalk window rectangles are left,top,right,bottom. */
+bool parsePictureRect(const std::string &text, QRect &out) {
+	std::vector<int> v;
+	if (!parseInts(text, v) || v.size() < 4) return false;
+	const QRect r(v[0], v[1], v[2] - v[0], v[3] - v[1]);
+	out = r.normalized();
+	return out.width() > 0 && out.height() > 0;
+}
+
 const char *const kAlign[] = { "left", "center", "right" };
 
 std::string styleString(uint8_t bits) {
@@ -147,6 +164,143 @@ void erasePart(Stack &stack, Layer &layer, int id, bool background) {
 				card.contents.end());
 		}
 	}
+}
+
+/* A separate window for `picture ...,zoom` (and the other framed styles).
+ * The scroll area shows the picture at 1:1 when smaller, with scroll bars
+ * when the window is smaller than the picture. */
+class PictureViewer : public QWidget {
+public:
+	PictureViewer(const QString &title, const QImage &image, std::function<void()> onClose)
+		: QWidget(nullptr, Qt::Window), m_onClose(std::move(onClose)) {
+		setWindowTitle(title);
+		setAttribute(Qt::WA_DeleteOnClose, true);
+		auto *layout = new QVBoxLayout(this);
+		layout->setContentsMargins(0, 0, 0, 0);
+		layout->setSpacing(0);
+		m_scroll = new QScrollArea(this);
+		m_scroll->setFrameShape(QFrame::NoFrame);
+		m_scroll->setWidgetResizable(false);
+		m_scroll->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+		m_label = new QLabel;
+		m_label->setScaledContents(false);
+		m_label->setPixmap(QPixmap::fromImage(image));
+		m_label->resize(image.size());
+		m_scroll->setWidget(m_label);
+		layout->addWidget(m_scroll);
+	}
+	void updateImage(const QImage &image) {
+		if (!m_label) return;
+		m_label->setPixmap(QPixmap::fromImage(image));
+		m_label->resize(image.size());
+	}
+	void updateView(const QImage &image, int scale, int scrollX, int scrollY) {
+		if (!m_label) return;
+		const double factor = std::pow(2.0, scale);
+		const QSize size(std::max(1, int(std::lround(image.width() * factor))),
+			std::max(1, int(std::lround(image.height() * factor))));
+		QImage shown = image;
+		if (scale != 0) shown = image.scaled(size, Qt::IgnoreAspectRatio, Qt::FastTransformation);
+		m_label->setPixmap(QPixmap::fromImage(shown));
+		m_label->resize(shown.size());
+		m_scroll->horizontalScrollBar()->setValue(scrollX);
+		m_scroll->verticalScrollBar()->setValue(scrollY);
+	}
+protected:
+	void closeEvent(QCloseEvent *event) override {
+		if (!m_closing) {
+			m_closing = true;
+			if (m_onClose) m_onClose();
+		}
+		QWidget::closeEvent(event);
+	}
+private:
+	QScrollArea *m_scroll = nullptr;
+	QLabel *m_label = nullptr;
+	std::function<void()> m_onClose;
+	bool m_closing = false;
+};
+
+struct DecodedSndResource {
+	std::vector<uint8_t> samples; /* 8-bit unsigned mono */
+	uint32_t rateHz = 0;
+};
+
+bool decodeSndResource(const Bytes &data, DecodedSndResource &out) {
+	out = {};
+	auto be16 = [&](size_t at) -> int {
+		if (at + 2 > data.size()) return -1;
+		return int(data[at]) << 8 | int(data[at + 1]);
+	};
+	auto be32 = [&](size_t at) -> uint32_t {
+		if (at + 4 > data.size()) return 0;
+		return (uint32_t(data[at]) << 24) | (uint32_t(data[at + 1]) << 16)
+			| (uint32_t(data[at + 2]) << 8) | uint32_t(data[at + 3]);
+	};
+	const int format = be16(0);
+	if (format < 0) return false;
+	size_t at = 2;
+	if (format == 1) {
+		const int synths = be16(at);
+		if (synths < 0) return false;
+		at += 2 + size_t(synths) * 6;
+	} else if (format == 2) {
+		at += 2; /* reference count */
+	} else {
+		return false;
+	}
+	const int commands = be16(at);
+	if (commands < 0) return false;
+	at += 2;
+	for (int i = 0; i < commands; i++) {
+		if (at + 8 > data.size()) return false;
+		const int command = be16(at);
+		const uint32_t param2 = be32(at + 4);
+		at += 8;
+		if ((command & 0x7FFF) != 80 && (command & 0x7FFF) != 81) continue;
+		const size_t header = param2;
+		if (header + 22 > data.size()) return false;
+		const uint32_t length = be32(header + 4);
+		const uint32_t rateFixed = be32(header + 8);
+		const uint8_t encode = data[header + 20];
+		out.rateHz = rateFixed >> 16;
+		if (encode == 0x00) {
+			const size_t start = header + 22;
+			const size_t end = std::min(data.size(), start + size_t(length));
+			if (start > data.size()) return false;
+			out.samples.assign(data.begin() + ptrdiff_t(start), data.begin() + ptrdiff_t(end));
+			return !out.samples.empty();
+		}
+		if (encode == 0xFF) {
+			const uint32_t channels = std::max<uint32_t>(length, 1);
+			const uint32_t frames = be32(header + 22);
+			const int bits = be16(header + 48) > 0 ? be16(header + 48) : 8;
+			const size_t bytesPerSample = size_t(std::max(bits / 8, 1));
+			const size_t start = header + 64;
+			if (start > data.size()) return false;
+			out.samples.reserve(frames);
+			for (uint32_t f = 0; f < frames; f++) {
+				const size_t index = start + size_t(f) * channels * bytesPerSample;
+				if (index >= data.size()) break;
+				const uint8_t byte = data[index];
+				out.samples.push_back(bytesPerSample >= 2 ? uint8_t(byte ^ 0x80) : byte);
+			}
+			return !out.samples.empty();
+		}
+		return false;
+	}
+	return false;
+}
+
+QString hostDestinationPath(const QString &name) {
+	if (name.startsWith('/')) return name;
+	if (name.startsWith(':')) {
+		QString path = name;
+		path.replace(':', '/');
+		return path;
+	}
+	if (name.contains('/')) return name;
+	return {};
 }
 
 } // namespace
@@ -313,6 +467,7 @@ ZacCardWindow::ZacCardWindow(const QString &path, std::unique_ptr<Stack> stack, 
 }
 
 ZacCardWindow::~ZacCardWindow() {
+	closeAllPictureWindows();
 	s_windows.erase(std::remove(s_windows.begin(), s_windows.end(), this), s_windows.end());
 }
 
@@ -1091,6 +1246,10 @@ void ZacCardWindow::goToCard(int index, bool remember, bool closePrevious) {
 	m_current = index;
 	m_state.pressedPart = 0;
 	m_state.selectedPart = 0;
+	m_state.selectedFieldPart = 0;
+	m_state.selectedFieldBackground = false;
+	m_state.selectionLineFrom = 0;
+	m_state.selectionLineTo = 0;
 	m_state.fieldScroll.clear();
 	m_state.externalOverlay = QImage();
 	if (!m_group.empty() || m_groupSelecting) {
@@ -1166,6 +1325,111 @@ ObjectRef ZacCardWindow::partRef(const Part &part, bool background) const {
 void ZacCardWindow::setClickLocation(const ObjectRef &part, QPoint at) {
 	m_clickPart = part;
 	m_clickAt = at;
+}
+
+void ZacCardWindow::setClickPoint(QPoint at) {
+	m_clickPart = ObjectRef();
+	m_clickAt = at;
+}
+
+void ZacCardWindow::clickPosition(int &h, int &v) {
+	h = m_clickAt.x();
+	v = m_clickAt.y();
+}
+
+std::string ZacCardWindow::selectWordAt(int h, int v, ObjectRef &part) {
+	if (!m_view) return {};
+	const QPoint pos(h, v);
+	bool background = false;
+	const Part *field = m_view->partAt(pos, background);
+	if (!field || field->isButton) return {};
+	const auto scrollIt = m_state.fieldScroll.find({ background, field->id });
+	const int scroll = scrollIt == m_state.fieldScroll.end() ? 0 : scrollIt->second;
+	std::string word;
+	int lineNumber = 0, charStart = 0, charEnd = 0;
+	if (!m_renderer.wordAtPoint(card(), *field, background, h, v, scroll, word, lineNumber,
+			charStart, charEnd)) {
+		return {};
+	}
+	part = partRef(*field, background);
+	(void)lineNumber;
+	(void)charStart;
+	(void)charEnd;
+	return word;
+}
+
+void ZacCardWindow::selectionChanged(const ObjectRef &part, int lineFrom, int lineTo) {
+	if (!part.valid() || (part.kind != ObjectRef::Kind::Field && part.kind != ObjectRef::Kind::Button)) {
+		m_state.selectedFieldPart = 0;
+		m_state.selectedFieldBackground = false;
+		m_state.selectionLineFrom = 0;
+		m_state.selectionLineTo = 0;
+		refresh();
+		return;
+	}
+	Part *field = findPart(part);
+	m_state.selectedFieldPart = part.partId;
+	m_state.selectedFieldBackground = part.backgroundPart;
+	m_state.selectionLineFrom = lineFrom;
+	m_state.selectionLineTo = std::max(lineFrom, lineTo);
+	if (field && !field->isButton && lineFrom > 0) {
+		const int lineHeight = m_renderer.fieldLineHeight(card(), *field, part.backgroundPart);
+		const QRect textRect = CardRenderer::fieldTextRect(*field);
+		const int visibleLines = std::max(1, textRect.height() / std::max(lineHeight, 1));
+		if (textRect.height() > 0 && visibleLines < 10000) {
+			int &scroll = m_state.fieldScroll[{ part.backgroundPart, field->id }];
+			const int currentLine = scroll / std::max(lineHeight, 1) + 1;
+			if (lineFrom < currentLine || lineFrom >= currentLine + visibleLines) {
+				scroll = std::max(0, lineFrom - visibleLines / 2) * std::max(lineHeight, 1);
+			}
+		}
+	}
+	refresh();
+}
+
+void ZacCardWindow::playSound(const std::string &rawName) {
+	std::string name = rawName;
+	while (!name.empty() && std::isspace(uint8_t(name.front()))) name.erase(name.begin());
+	while (!name.empty() && std::isspace(uint8_t(name.back()))) name.pop_back();
+	if (name.empty()) return;
+	const Resource *resource = nullptr;
+	for (ZacCardWindow *w : s_windows) {
+		if (!w->m_stack) continue;
+		resource = w->m_stack->resources.findNamed(fourCC("snd "), name);
+		if (!resource) {
+			double number = 0;
+			if (toNumber(name, number)) resource = w->m_stack->resources.find(fourCC("snd "), int(number));
+		}
+		if (resource) break;
+	}
+	if (!resource) return;
+	DecodedSndResource sound;
+	if (!decodeSndResource(resource->data, sound) || sound.samples.empty()) return;
+	const double rate = sound.rateHz ? double(sound.rateHz) : 22254.0;
+	const size_t frames = std::max<size_t>(1, size_t(std::llround(double(sound.samples.size()) * 44100.0 / rate)));
+	Bytes pcm;
+	pcm.reserve(frames * 4);
+	for (size_t i = 0; i < frames; i++) {
+		const double source = double(i) * rate / 44100.0;
+		size_t a = size_t(source);
+		if (a >= sound.samples.size()) a = sound.samples.size() - 1;
+		const size_t b = std::min(a + 1, sound.samples.size() - 1);
+		const double fraction = source - std::floor(source);
+		const double va = (double(sound.samples[a]) - 128.0) / 128.0;
+		const double vb = (double(sound.samples[b]) - 128.0) / 128.0;
+		const int sample = std::clamp(int(std::lround((va + (vb - va) * fraction) * 28000.0)), -32768, 32767);
+		const uint16_t word = uint16_t(int16_t(sample));
+		pcm.push_back(uint8_t(word & 0xFF));
+		pcm.push_back(uint8_t(word >> 8));
+		pcm.push_back(uint8_t(word & 0xFF));
+		pcm.push_back(uint8_t(word >> 8));
+	}
+	if (!m_audio) m_audio = std::make_unique<AudioOutput>();
+	m_audio->push(pcm);
+}
+
+void ZacCardWindow::stopSound() {
+	if (m_audio) m_audio->flush();
 }
 
 std::string ZacCardWindow::clickField() {
@@ -1345,6 +1609,10 @@ bool ZacCardWindow::resolveIn(const ObjectSpec &spec, const ObjectRef *owner, Ob
 		return index >= 0 && index < count;
 	};
 	const auto sameName = [](const std::string &a, const std::string &b) { return lowerAscii(a) == lowerAscii(b); };
+	const auto sameId = [](const std::string &value, int id) {
+		double number = 0;
+		return (toNumber(value, number) && number == double(id)) || std::to_string(id) == value;
+	};
 	using Type = ObjectSpec::Type;
 	switch (spec.type) {
 	case Type::Stack:
@@ -1352,7 +1620,8 @@ bool ZacCardWindow::resolveIn(const ObjectSpec &spec, const ObjectRef *owner, Ob
 		if (spec.by == ObjectSpec::By::This
 				|| (spec.by == ObjectSpec::By::Name &&
 					(sameName(spec.value, fromQString(shortStackName())) ||
-					 sameName(spec.value, fromQString(stackName()))))) {
+					 sameName(spec.value, fromQString(stackName())) ||
+					 sameName(spec.value, macPath(m_path))))) {
 			out = ObjectRef{ ObjectRef::Kind::Stack };
 			return true;
 		}
@@ -1398,7 +1667,7 @@ bool ZacCardWindow::resolveIn(const ObjectSpec &spec, const ObjectRef *owner, Ob
 		if (spec.by == ObjectSpec::By::Id || spec.by == ObjectSpec::By::Name) {
 			for (int i = 0; i < count; i++) {
 				const Card &c = m_stack->cards[size_t(candidates.empty() ? i : candidates[size_t(i)])];
-				if (spec.by == ObjectSpec::By::Id ? std::to_string(c.id) == spec.value : sameName(c.name, spec.value)) {
+				if (spec.by == ObjectSpec::By::Id ? sameId(spec.value, c.id) : sameName(c.name, spec.value)) {
 					index = i;
 					break;
 				}
@@ -1419,7 +1688,7 @@ bool ZacCardWindow::resolveIn(const ObjectSpec &spec, const ObjectRef *owner, Ob
 			if (!bg) return false;
 			if (spec.by == ObjectSpec::By::This
 					|| (spec.by == ObjectSpec::By::Name && sameName(bg->name, spec.value))
-					|| (spec.by == ObjectSpec::By::Id && std::to_string(bg->id) == spec.value)) {
+					|| (spec.by == ObjectSpec::By::Id && sameId(spec.value, bg->id))) {
 				out = ObjectRef{ ObjectRef::Kind::Background, false, bg->id, 0 };
 				return true;
 			}
@@ -1434,7 +1703,7 @@ bool ZacCardWindow::resolveIn(const ObjectSpec &spec, const ObjectRef *owner, Ob
 		if (spec.by == ObjectSpec::By::Id || spec.by == ObjectSpec::By::Name) {
 			for (int i = 0; i < count; i++) {
 				const Background &b = m_stack->backgrounds[size_t(i)];
-				if (spec.by == ObjectSpec::By::Id ? std::to_string(b.id) == spec.value : sameName(b.name, spec.value)) {
+				if (spec.by == ObjectSpec::By::Id ? sameId(spec.value, b.id) : sameName(b.name, spec.value)) {
 					index = i;
 					break;
 				}
@@ -1478,7 +1747,7 @@ bool ZacCardWindow::resolveIn(const ObjectSpec &spec, const ObjectRef *owner, Ob
 		const Part *found = nullptr;
 		if (spec.by == ObjectSpec::By::Id || spec.by == ObjectSpec::By::Name) {
 			for (const Part *p : parts) {
-				if (spec.by == ObjectSpec::By::Id ? std::to_string(p->id) == spec.value : sameName(p->name, spec.value)) {
+				if (spec.by == ObjectSpec::By::Id ? sameId(spec.value, p->id) : sameName(p->name, spec.value)) {
 					found = p;
 					break;
 				}
@@ -1709,8 +1978,10 @@ bool ZacCardWindow::setProperty(const ObjectRef &o, const std::string &rawName, 
 			error = "Expected true or false here.";
 			return false;
 		}
-		if (name == "visible") p->visible = b;
-		else if (name == "enabled") p->enabled = b;
+		if (name == "visible") {
+			p->visible = b;
+			if (!b && m_view) m_view->closeFieldEditor(o.backgroundPart, p->id);
+		} else if (name == "enabled") p->enabled = b;
 		else if (name == "showname") p->showName = b;
 		else if (name == "autohilite") p->autoHilite = b;
 		else if (name == "locktext") p->lockText = b;
@@ -1854,10 +2125,11 @@ bool ZacCardWindow::findText(const std::string &text, const std::string &fieldNa
 	if (needle.empty()) return false;
 	for (int i = 0; i < int(m_stack->cards.size()); i++) {
 		Card &candidate = m_stack->cards[size_t(i)];
+		if (candidate.dontSearch) continue;
 		const Background *bg = m_stack->background(candidate.backgroundId);
 		if (bg) {
 			for (const Part &part : bg->parts) {
-				if (part.isButton) continue;
+				if (part.isButton || part.dontSearch) continue;
 				if (!wanted.empty() && lowerAscii(part.name) != wanted) continue;
 				const PartContent *content = partText(*m_stack, candidate, part, true);
 				if (content && lowerAscii(content->text).find(needle) != std::string::npos) {
@@ -1867,7 +2139,7 @@ bool ZacCardWindow::findText(const std::string &text, const std::string &fieldNa
 			}
 		}
 		for (const Part &part : candidate.parts) {
-			if (part.isButton) continue;
+			if (part.isButton || part.dontSearch) continue;
 			if (!wanted.empty() && lowerAscii(part.name) != wanted) continue;
 			const PartContent *content = partText(*m_stack, candidate, part, false);
 			if (content && lowerAscii(content->text).find(needle) != std::string::npos) {
@@ -1946,9 +2218,20 @@ void ZacCardWindow::markCard(bool marked) {
 	refresh();
 }
 
+void ZacCardWindow::armMenuItem(QAction *action, const std::string &message) {
+	if (!action) return;
+	action->setProperty("hcMessage", toQString(message));
+	QObject::disconnect(action, &QAction::triggered, nullptr, nullptr);
+	if (message.empty() || lowerAscii(message) == "empty") return;
+	connect(action, &QAction::triggered, this, [this, action] {
+		const QString text = action->property("hcMessage").toString();
+		if (!text.isEmpty()) runMessageBox(fromQString(text));
+	});
+}
+
 void ZacCardWindow::createMenu(const std::string &name) {
 	if (name.empty()) return;
-	const QString title = QString::fromStdString(name);
+	const QString title = toQString(name);
 	if (m_stackMenu && m_stackMenu->title().compare(title, Qt::CaseInsensitive) == 0) {
 		m_stackMenu->clear(); /* recreated by the stack's menu script */
 		return;
@@ -1962,7 +2245,7 @@ void ZacCardWindow::createMenu(const std::string &name) {
 
 void ZacCardWindow::deleteMenu(const std::string &name) {
 	if (!m_stackMenu) return;
-	if (!name.empty() && m_stackMenu->title().compare(QString::fromStdString(name), Qt::CaseInsensitive) != 0) {
+	if (!name.empty() && m_stackMenu->title().compare(toQString(name), Qt::CaseInsensitive) != 0) {
 		return;
 	}
 	menuBar()->removeAction(m_stackMenu->menuAction());
@@ -1972,13 +2255,13 @@ void ZacCardWindow::deleteMenu(const std::string &name) {
 
 void ZacCardWindow::setMenu(const std::string &name, const std::string &items,
 		const std::string &messages) {
-	if (!m_stackMenu || m_stackMenu->title().compare(QString::fromStdString(name), Qt::CaseInsensitive) != 0) {
+	if (!m_stackMenu || m_stackMenu->title().compare(toQString(name), Qt::CaseInsensitive) != 0) {
 		createMenu(name);
 	}
 	if (!m_stackMenu) return;
 	m_stackMenu->clear();
-	const QStringList itemList = QString::fromStdString(items).split(',', Qt::KeepEmptyParts);
-	const QStringList messageList = QString::fromStdString(messages).split(',', Qt::KeepEmptyParts);
+	const QStringList itemList = toQString(items).split(',', Qt::KeepEmptyParts);
+	const QStringList messageList = toQString(messages).split(',', Qt::KeepEmptyParts);
 	for (int i = 0; i < itemList.size(); i++) {
 		const QString item = itemList[i].trimmed();
 		if (item.isEmpty()) continue;
@@ -1986,18 +2269,48 @@ void ZacCardWindow::setMenu(const std::string &name, const std::string &items,
 			m_stackMenu->addSeparator();
 			continue;
 		}
-		const QString message = i < messageList.size() ? messageList[i].trimmed() : QString();
+		const std::string message = i < messageList.size() ? fromQString(messageList[i].trimmed()) : std::string();
 		QAction *action = m_stackMenu->addAction(item);
-		if (!message.isEmpty() && message.compare("empty", Qt::CaseInsensitive) != 0) {
-			connect(action, &QAction::triggered, this, [this, message] {
-				runMessageBox(message.toStdString());
-			});
+		armMenuItem(action, message);
+	}
+}
+
+void ZacCardWindow::putMenu(const std::string &name, const std::string &items, int mode,
+		const std::string &messages) {
+	if (!m_stackMenu || m_stackMenu->title().compare(toQString(name), Qt::CaseInsensitive) != 0) {
+		createMenu(name);
+	}
+	if (!m_stackMenu) return;
+	const QStringList itemList = toQString(items).split(',', Qt::KeepEmptyParts);
+	const QStringList messageList = toQString(messages).split(',', Qt::KeepEmptyParts);
+	for (int i = 0; i < itemList.size(); i++) {
+		const QString item = itemList[i].trimmed();
+		if (item.isEmpty()) continue;
+		if (item == "-") {
+			QAction *separator = new QAction(m_stackMenu);
+			separator->setSeparator(true);
+			if (mode == 2) {
+				const QList<QAction *> actions = m_stackMenu->actions();
+				m_stackMenu->insertAction(actions.isEmpty() ? nullptr : actions.first(), separator);
+			} else {
+				m_stackMenu->addAction(separator);
+			}
+			continue;
+		}
+		const std::string message = i < messageList.size() ? fromQString(messageList[i].trimmed()) : std::string();
+		QAction *action = new QAction(item, m_stackMenu);
+		armMenuItem(action, message);
+		if (mode == 2) {
+			const QList<QAction *> actions = m_stackMenu->actions();
+			m_stackMenu->insertAction(actions.isEmpty() ? nullptr : actions.first(), action);
+		} else {
+			m_stackMenu->addAction(action);
 		}
 	}
 }
 
 void ZacCardWindow::doMenu(const std::string &item) {
-	const QString wanted = QString::fromStdString(item);
+	const QString wanted = toQString(item);
 	if (wanted.compare("Quit HyperCard", Qt::CaseInsensitive) == 0
 			|| wanted.compare("Quit ZacCard", Qt::CaseInsensitive) == 0) {
 		/* Home's doMenu handler has already shown its closing screen; let the
@@ -2009,7 +2322,7 @@ void ZacCardWindow::doMenu(const std::string &item) {
 		return;
 	}
 	if (m_stackMenu) {
-		const QString wanted = QString::fromStdString(item);
+		const QString wanted = toQString(item);
 		for (QAction *action : m_stackMenu->actions()) {
 			if (!action->isSeparator() && action->text().compare(wanted, Qt::CaseInsensitive) == 0) {
 				action->trigger();
@@ -2076,6 +2389,11 @@ std::string ZacCardWindow::openWindows() {
 			if (!title.isEmpty() && !names.contains(title)) names << title;
 		}
 	}
+	for (const auto &picture : m_pictureWindows) {
+		if (!picture) continue;
+		const QString title = toQString(picture->name);
+		if (!title.isEmpty() && !names.contains(title)) names << title;
+	}
 	for (const char *standard : { "Message", "Message Watcher", "Variable Watcher", "Tools",
 			"Patterns", "Scroll", "FatBits" }) {
 		if (!names.contains(standard)) names << standard;
@@ -2098,7 +2416,7 @@ std::string ZacCardWindow::menuNames() {
 }
 
 bool ZacCardWindow::hasMenu(const std::string &name) {
-	const QString wanted = QString::fromStdString(name);
+	const QString wanted = toQString(name);
 	for (QAction *action : menuBar()->actions()) {
 		if (!action->isSeparator() && action->text().compare(wanted, Qt::CaseInsensitive) == 0) return true;
 	}
@@ -2106,8 +2424,8 @@ bool ZacCardWindow::hasMenu(const std::string &name) {
 }
 
 bool ZacCardWindow::hasWindow(const std::string &name) {
-	const QString wanted = QString::fromStdString(name);
-	if (m_pictureWindows.count(lowerAscii(name))) return true;
+	const QString wanted = toQString(name);
+	if (findPictureWindow(name)) return true;
 	for (ZacCardWindow *w : s_windows) {
 		if (w->windowTitle().compare(wanted, Qt::CaseInsensitive) == 0
 				|| w->shortStackName().compare(wanted, Qt::CaseInsensitive) == 0) {
@@ -2130,7 +2448,7 @@ bool ZacCardWindow::hasWindow(const std::string &name) {
 }
 
 std::string ZacCardWindow::stackScript(const std::string &name) {
-	const QString wanted = QString::fromStdString(name);
+	const QString wanted = toQString(name);
 	for (ZacCardWindow *w : s_windows) {
 		if (w->shortStackName().compare(wanted, Qt::CaseInsensitive) == 0
 				|| w->stackName().compare(wanted, Qt::CaseInsensitive) == 0) {
@@ -2150,7 +2468,7 @@ bool ZacCardWindow::fontExists(const std::string &name, const std::string &size)
 void ZacCardWindow::setMenuItem(const std::string &menuName, const std::string &item,
 		const std::string &property, const std::string &value) {
 	for (QAction *top : menuBar()->actions()) {
-		if (!top->menu() || top->text().compare(QString::fromStdString(menuName), Qt::CaseInsensitive) != 0) continue;
+		if (!top->menu() || top->text().compare(toQString(menuName), Qt::CaseInsensitive) != 0) continue;
 		QAction *action = nullptr;
 		if (item == "__last__" || item == "__first__" || item == "__middle__") {
 			std::vector<QAction *> items;
@@ -2164,7 +2482,7 @@ void ZacCardWindow::setMenuItem(const std::string &menuName, const std::string &
 		} else {
 			for (QAction *candidate : top->menu()->actions()) {
 				if (!candidate->isSeparator()
-						&& candidate->text().compare(QString::fromStdString(item), Qt::CaseInsensitive) == 0) {
+						&& candidate->text().compare(toQString(item), Qt::CaseInsensitive) == 0) {
 					action = candidate;
 					break;
 				}
@@ -2179,6 +2497,8 @@ void ZacCardWindow::setMenuItem(const std::string &menuName, const std::string &
 			action->setEnabled(on);
 		} else if (property == "name") {
 			action->setText(toQString(value));
+		} else if (property == "menumessage" || property == "message") {
+			armMenuItem(action, value);
 		} else if (property == "cmdchar" || property == "commandchar") {
 			if (value.empty()) {
 				action->setShortcut(QKeySequence());
@@ -2212,6 +2532,56 @@ bool ZacCardWindow::answerFile(const std::string &prompt, const std::string &fil
 	return true;
 }
 
+bool ZacCardWindow::openTextFile(const std::string &name) {
+	const QString path = resolveMacFile(toQString(name));
+	return !path.isEmpty() && QFileInfo(path).isFile();
+}
+
+std::string ZacCardWindow::readTextFile(const std::string &name, int count) {
+	QString path = resolveMacFile(toQString(name));
+	if (path.isEmpty()) path = toQString(name);
+	QFile file(path);
+	if (!file.open(QIODevice::ReadOnly)) return {};
+	const QByteArray data = count > 0 ? file.read(count) : file.readAll();
+	return std::string(data.constData(), size_t(data.size()));
+}
+
+void ZacCardWindow::closeTextFile(const std::string &) {}
+
+std::string ZacCardWindow::openDocument(const std::string &name, const std::string &withApp,
+		bool stackOnly) {
+	QString path = resolveMacFile(toQString(name));
+	if (path.isEmpty()) path = findStackFile(toQString(name));
+	if (path.isEmpty() || !QFileInfo(path).isFile()) return "File not found.";
+	QFile probe(path);
+	if (probe.open(QIODevice::ReadOnly)) {
+		const QByteArray head = probe.read(128);
+		const bool isStack = (head.size() >= 8 && head.mid(4, 4) == "STAK")
+			|| (head.size() >= 72 && head.mid(65, 4) == "STAK");
+		if (isStack) {
+			if (ZacCardWindow::open(path)) return {};
+			return "The stack couldn't be opened.";
+		}
+	}
+	if (!stackOnly && isPictFile(path)) {
+		return showPicture(fromQString(path), "file", "zoom", true, 0, false);
+	}
+	QString type;
+#ifdef Q_OS_LINUX
+	char buffer[32] = {};
+	const ssize_t length = getxattr(QFile::encodeName(path).constData(), "hfs.type", buffer,
+		sizeof(buffer) - 1);
+	if (length > 0 && length < ssize_t(sizeof(buffer))) type = QString::fromLatin1(buffer, int(length));
+#endif
+	if (!withApp.empty() || type == "APPL") {
+		const QString title = QFileInfo(path).completeBaseName();
+		Alert::ask(QString("“%1” is a standalone classic Macintosh application (a Farallon "
+			"MediaTracks tutorial) and can't run in ZacCard.").arg(title), "OK", QString());
+		return "The file is a classic Macintosh application.";
+	}
+	return "ZacCard doesn't know how to open this file.";
+}
+
 void ZacCardWindow::mousePosition(int &h, int &v) {
 	const QPoint at = m_view ? m_view->mapFromGlobal(QCursor::pos()) : QPoint(0, 0);
 	h = at.x();
@@ -2220,6 +2590,14 @@ void ZacCardWindow::mousePosition(int &h, int &v) {
 
 bool ZacCardWindow::mouseDown() {
 	return QApplication::mouseButtons() & Qt::LeftButton;
+}
+
+bool ZacCardWindow::modifierDown(const std::string &key) {
+	const Qt::KeyboardModifiers modifiers = QGuiApplication::keyboardModifiers();
+	if (key == "optionkey") return modifiers & Qt::AltModifier;
+	if (key == "shiftkey") return modifiers & Qt::ShiftModifier;
+	if (key == "commandkey") return modifiers & (Qt::ControlModifier | Qt::MetaModifier);
+	return false;
 }
 
 long long ZacCardWindow::freeDiskSpace() {
@@ -2293,9 +2671,8 @@ std::string ZacCardWindow::windowLocation() {
 }
 
 bool ZacCardWindow::windowVisible(const std::string &name) {
-	const QString wanted = QString::fromStdString(name);
-	auto picture = m_pictureWindows.find(lowerAscii(name));
-	if (picture != m_pictureWindows.end()) return picture->second.second;
+	const QString wanted = toQString(name);
+	if (const ZacPictureWindow *picture = findPictureWindow(name)) return picture->visible;
 	if (m_templatePalette && m_templatePalette->windowTitle().compare(wanted, Qt::CaseInsensitive) == 0) {
 		return m_templatePalette->isVisible();
 	}
@@ -2686,6 +3063,26 @@ bool ZacCardWindow::external(const std::string &name, const std::vector<std::str
 		}
 	}
 	if (!resource || !owner) return false;
+	/* CopyFile copies a mounted Mac file to a path chosen in the save
+	 * dialog. The sandboxed 68k helper can read the volume but cannot
+	 * write the user's folder, so do the copy in ZacCard. */
+	if (!function && lowerAscii(name) == "copyfile" && args.size() >= 2) {
+		const QString source = owner->resolveMacFile(toQString(args[0]));
+		const QString destination = hostDestinationPath(toQString(args[1]));
+		if (!source.isEmpty() && !destination.isEmpty() && QFileInfo(source).isFile()) {
+			if (QFileInfo::exists(destination) && !QFile::remove(destination)) {
+				error = "The existing file couldn't be replaced.";
+				return true;
+			}
+			if (!QFile::copy(source, destination)) {
+				error = "The file couldn't be copied to " + fromQString(destination) + ".";
+				return true;
+			}
+			value.clear();
+			error.clear();
+			return true;
+		}
+	}
 	std::string helperError;
 	if (!ensureXcmd(helperError)) {
 		error = "ZacCard couldn't start the XCMD helper: " + helperError;
@@ -2819,12 +3216,44 @@ bool ZacCardWindow::printXcmdWindow(const std::string &window, std::string &erro
 
 bool ZacCardWindow::windowProperty(const std::string &window, const std::string &property,
 		std::string &value) {
-	auto picture = m_pictureWindows.find(lowerAscii(window));
-	if (picture != m_pictureWindows.end()) {
+	if (ZacPictureWindow *picture = findPictureWindow(window)) {
 		const std::string prop = lowerAscii(property);
-		if (prop == "rect" || prop == "rectangle" || prop == "globalrect") value = picture->second.first;
-		else if (prop == "visible") value = picture->second.second ? "true" : "false";
-		else if (prop == "zoomed") value = "false";
+		if (prop == "rect" || prop == "rectangle") value = picture->rect;
+		else if (prop == "globalrect") {
+			QRect local;
+			if (parsePictureRect(picture->rect, local) && m_view) {
+				const QPoint origin = m_view->mapToGlobal(QPoint(0, 0));
+				value = std::to_string(origin.x() + local.left()) + ","
+					+ std::to_string(origin.y() + local.top()) + ","
+					+ std::to_string(origin.x() + local.right() + 1) + ","
+					+ std::to_string(origin.y() + local.bottom() + 1);
+			} else {
+				value = picture->rect;
+			}
+		} else if (prop == "visible") value = picture->visible ? "true" : "false";
+		else if (prop == "loc" || prop == "location") {
+			QRect local;
+			if (parsePictureRect(picture->rect, local)) {
+				value = std::to_string(local.left()) + "," + std::to_string(local.top());
+			}
+		} else if (prop == "globalloc") {
+			QRect local;
+			if (parsePictureRect(picture->rect, local) && m_view) {
+				const QPoint origin = m_view->mapToGlobal(QPoint(0, 0));
+				value = std::to_string(origin.x() + local.left()) + ","
+					+ std::to_string(origin.y() + local.top());
+			}
+		} else if (prop == "scroll") {
+			value = std::to_string(picture->scrollX) + "," + std::to_string(picture->scrollY);
+		} else if (prop == "scale") value = std::to_string(picture->scale);
+		else if (prop == "zoomed") value = picture->zoomed ? "true" : "false";
+		else if (prop == "zoom") value = picture->zoomed ? "out" : "in";
+		else if (prop == "dithering") value = picture->dithering ? "true" : "false";
+		else if (prop == "bitdepth") value = std::to_string(picture->depth);
+		else if (prop == "picturewidth") value = std::to_string(picture->image.width());
+		else if (prop == "pictureheight") value = std::to_string(picture->image.height());
+		else if (prop == "properties")
+			value = "rect,globalRect,loc,globalLoc,scroll,scale,zoom,dithering,bitDepth,pictureWidth,pictureHeight,visible";
 		else value = {};
 		return true;
 	}
@@ -2839,14 +3268,59 @@ bool ZacCardWindow::windowProperty(const std::string &window, const std::string 
 
 bool ZacCardWindow::setWindowProperty(const std::string &window, const std::string &property,
 		const std::string &value, std::string &error) {
-	auto picture = m_pictureWindows.find(lowerAscii(window));
-	if (picture != m_pictureWindows.end()) {
+	if (ZacPictureWindow *picture = findPictureWindow(window)) {
 		const std::string prop = lowerAscii(property);
-		if (prop == "rect" || prop == "rectangle" || prop == "globalrect") {
-			picture->second.first = value;
+		if (prop == "rect" || prop == "rectangle") {
+			QRect check;
+			if (!parsePictureRect(value, check)) {
+				error = "Expected a rectangle here.";
+				return true;
+			}
+			picture->rect = value;
+			picture->rectSet = true;
+		} else if (prop == "globalrect") {
+			QRect global;
+			if (parsePictureRect(value, global) && m_view) {
+				const QPoint origin = m_view->mapToGlobal(QPoint(0, 0));
+				global.translate(-origin);
+				picture->rect = std::to_string(global.left()) + "," + std::to_string(global.top())
+					+ "," + std::to_string(global.right() + 1) + "," + std::to_string(global.bottom() + 1);
+				picture->rectSet = true;
+			}
+		} else if (prop == "loc" || prop == "location" || prop == "globalloc") {
+			std::vector<int> n;
+			QRect current;
+			if (parseInts(value, n) && n.size() >= 2 && parsePictureRect(picture->rect, current)) {
+				int x = n[0], y = n[1];
+				if (prop == "globalloc" && m_view) {
+					const QPoint origin = m_view->mapToGlobal(QPoint(0, 0));
+					x -= origin.x();
+					y -= origin.y();
+				}
+				picture->rect = std::to_string(x) + "," + std::to_string(y) + ","
+					+ std::to_string(x + current.width()) + "," + std::to_string(y + current.height());
+				picture->rectSet = true;
+			}
 		} else if (prop == "visible") {
-			picture->second.second = value == "true" || value == "1";
+			picture->visible = value == "true" || value == "1";
+		} else if (prop == "scroll") {
+			std::vector<int> n;
+			if (parseInts(value, n) && n.size() >= 2) {
+				picture->scrollX = n[0];
+				picture->scrollY = n[1];
+			}
+		} else if (prop == "scale") {
+			double n = 0;
+			if (toNumber(value, n)) picture->scale = std::clamp(int(n), -5, 5);
+		} else if (prop == "zoom") {
+			const std::string v = lowerAscii(value);
+			picture->zoomed = v == "out" || v == "true";
+		} else if (prop == "dithering") {
+			picture->dithering = value == "true" || value == "1";
+		} else if (prop == "menubarvisible" || prop == "controllerVisible") {
+			/* ignored by picture windows */
 		}
+		syncPictureWindow(*picture);
 		return true;
 	}
 	if (!m_xcmd || !m_xcmd->running()) return false;
@@ -3559,23 +4033,215 @@ ZacCardWindow *ZacCardWindow::selectedWindow() {
 	return this;
 }
 
-void ZacCardWindow::showPicture(const std::string &file, const std::string &source,
+ZacPictureWindow *ZacCardWindow::findPictureWindow(const std::string &name) {
+	const std::string wanted = lowerAscii(name);
+	for (auto &entry : m_pictureWindows) {
+		if (entry && lowerAscii(entry->name) == wanted) return entry.get();
+	}
+	return nullptr;
+}
+
+const ZacPictureWindow *ZacCardWindow::findPictureWindow(const std::string &name) const {
+	const std::string wanted = lowerAscii(name);
+	for (const auto &entry : m_pictureWindows) {
+		if (entry && lowerAscii(entry->name) == wanted) return entry.get();
+	}
+	return nullptr;
+}
+
+ZacPictureWindow *ZacCardWindow::newPictureWindow(const std::string &name) {
+	auto entry = std::make_unique<ZacPictureWindow>();
+	entry->id = m_nextPictureId++;
+	entry->name = name;
+	entry->title = toQString(name);
+	m_pictureWindows.push_back(std::move(entry));
+	return m_pictureWindows.back().get();
+}
+
+void ZacCardWindow::removePictureWindow(int id) {
+	auto it = std::find_if(m_pictureWindows.begin(), m_pictureWindows.end(),
+		[id](const std::unique_ptr<ZacPictureWindow> &entry) { return entry && entry->id == id; });
+	if (it == m_pictureWindows.end()) return;
+	if ((*it)->widget) {
+		QWidget *widget = (*it)->widget;
+		(*it)->widget = nullptr;
+		widget->hide();
+		widget->deleteLater();
+	}
+	m_pictureWindows.erase(it);
+}
+
+void ZacCardWindow::closePictureViewer(ZacPictureWindow &pw, bool notify) {
+	if (pw.widget) {
+		QWidget *widget = pw.widget;
+		pw.widget = nullptr;
+		widget->hide();
+		widget->deleteLater();
+	}
+	pw.visible = false;
+	if (notify && !m_closing) {
+		sendMessage(thisCard(), "closePicture", {}, true);
+	}
+}
+
+void ZacCardWindow::closeAllPictureWindows() {
+	for (auto &entry : m_pictureWindows) {
+		if (entry && entry->widget) {
+			QWidget *widget = entry->widget;
+			entry->widget = nullptr;
+			widget->hide();
+			widget->deleteLater();
+		}
+	}
+}
+
+void ZacCardWindow::syncPictureWindow(ZacPictureWindow &pw) {
+	if (pw.style == "rect") {
+		if (pw.widget) closePictureViewer(pw, false);
+		refresh();
+		return;
+	}
+	if (!pw.widget) {
+		const int id = pw.id;
+		auto *viewer = new PictureViewer(pw.title, pw.image, [this, id] {
+			ZacPictureWindow *target = nullptr;
+			for (auto &entry : m_pictureWindows) {
+				if (entry && entry->id == id) target = entry.get();
+			}
+			if (!target) return;
+			target->visible = false;
+			target->widget = nullptr;
+			if (!m_closing) sendMessage(thisCard(), "closePicture", {}, true);
+			QTimer::singleShot(0, this, [this, id] { removePictureWindow(id); });
+		});
+		pw.widget = viewer;
+		const QImage &image = pw.image;
+		if (pw.rectSet) {
+			QRect local;
+			if (parsePictureRect(pw.rect, local) && m_view) {
+				const QPoint origin = m_view->mapToGlobal(QPoint(0, 0));
+				viewer->setGeometry(origin.x() + local.left(), origin.y() + local.top(),
+					local.width(), local.height());
+			}
+		} else if (!image.isNull()) {
+			QScreen *screen = nullptr;
+			if (QWindow *handle = windowHandle()) screen = handle->screen();
+			if (!screen) screen = QGuiApplication::primaryScreen();
+			QSize size = image.size();
+			if (screen) {
+				const QRect available = screen->availableGeometry();
+				const QSize limit(std::max(200, available.width() - 80),
+					std::max(150, available.height() - 100));
+				if (size.width() > limit.width() || size.height() > limit.height()) {
+					size = size.scaled(limit, Qt::KeepAspectRatio);
+				}
+				const QRect target = geometry();
+				QPoint at(target.center().x() - size.width() / 2,
+					target.center().y() - size.height() / 2);
+				at.setX(std::clamp(at.x(), available.left() + 10, available.right() - size.width() - 10));
+				at.setY(std::clamp(at.y(), available.top() + 10, available.bottom() - size.height() - 10));
+				viewer->resize(size);
+				viewer->move(at);
+			} else {
+				viewer->resize(size);
+			}
+		} else {
+			viewer->resize(320, 240);
+		}
+	}
+	if (auto *viewer = dynamic_cast<PictureViewer *>(pw.widget.data())) {
+		viewer->updateView(pw.image, pw.scale, pw.scrollX, pw.scrollY);
+		if (pw.rectSet) {
+			QRect local;
+			if (parsePictureRect(pw.rect, local) && m_view) {
+				const QPoint origin = m_view->mapToGlobal(QPoint(0, 0));
+				viewer->setGeometry(origin.x() + local.left(), origin.y() + local.top(),
+					local.width(), local.height());
+			}
+		}
+	}
+	if (pw.widget) {
+		if (pw.visible) {
+			pw.widget->show();
+			pw.widget->raise();
+		} else {
+			pw.widget->hide();
+		}
+	}
+}
+
+std::string ZacCardWindow::showPicture(const std::string &file, const std::string &source,
 		const std::string &style, bool visible, int depth, bool floating) {
-	(void)source; (void)style; (void)depth; (void)floating;
+	const std::string src = lowerAscii(source.empty() ? "file" : source);
+	const std::string styleName = lowerAscii(style.empty() ? "zoom" : style);
 	std::string name = file;
 	const size_t sep = name.find_last_of(":/");
 	if (sep != std::string::npos) name = name.substr(sep + 1);
 	if (name.empty()) name = "Picture";
-	auto &entry = m_pictureWindows[lowerAscii(name)];
-	if (entry.first.empty()) entry.first = "0,0,100,100";
-	entry.second = visible;
+
+	QImage image;
+	QString error;
+	QString path;
+	if (src == "resource") {
+		const Resource *resource = nullptr;
+		double number = 0;
+		if (toNumber(file, number)) {
+			for (ZacCardWindow *w : s_windows) {
+				if (!w->m_stack) continue;
+				resource = w->m_stack->resources.find(fourCC("PICT"), int(number));
+				if (resource) break;
+			}
+		} else {
+			for (ZacCardWindow *w : s_windows) {
+				if (!w->m_stack) continue;
+				resource = w->m_stack->resources.findNamed(fourCC("PICT"), file);
+				if (resource) break;
+			}
+		}
+		if (!resource) {
+			error = "Couldn't display picture: there is no PICT resource \"" + toQString(file) + "\".";
+		} else {
+			image = decodePict(QByteArray(reinterpret_cast<const char *>(resource->data.data()),
+				qsizetype(resource->data.size())), &error);
+			if (image.isNull() && error.isEmpty()) error = "Couldn't display picture.";
+			else if (image.isNull()) error = "Couldn't display picture: " + error;
+		}
+	} else if (src == "clipboard") {
+		image = QGuiApplication::clipboard()->image();
+		if (image.isNull()) error = "Couldn't display picture: the clipboard has no picture.";
+	} else {
+		path = resolveMacFile(toQString(file));
+		if (path.isEmpty()) {
+			error = "Couldn't display picture: \"" + toQString(file) + "\" wasn't found.";
+		} else {
+			image = loadPictureFile(path, &error);
+			if (image.isNull()) {
+				if (error.isEmpty()) error = "Couldn't display picture.";
+				else error = "Couldn't display picture: " + error;
+			}
+		}
+	}
+	ZacPictureWindow *picture = newPictureWindow(name);
+	picture->path = path;
+	picture->image = image;
+	picture->style = styleName;
+	picture->visible = visible;
+	picture->floating = floating;
+	picture->depth = depth;
+	picture->error = fromQString(error);
+	QRect defaultRect(0, 0, image.isNull() ? 100 : image.width(), image.isNull() ? 100 : image.height());
+	picture->rect = std::to_string(defaultRect.left()) + "," + std::to_string(defaultRect.top()) + ","
+		+ std::to_string(defaultRect.right() + 1) + "," + std::to_string(defaultRect.bottom() + 1);
+	syncPictureWindow(*picture);
+	refresh();
+	return fromQString(error);
 }
 
 void ZacCardWindow::showWindow(const std::string &name) {
-	const QString wanted = QString::fromStdString(name);
-	auto picture = m_pictureWindows.find(lowerAscii(name));
-	if (picture != m_pictureWindows.end()) {
-		picture->second.second = true;
+	const QString wanted = toQString(name);
+	if (ZacPictureWindow *picture = findPictureWindow(name)) {
+		picture->visible = true;
+		syncPictureWindow(*picture);
 		return;
 	}
 	if (m_templatePalette && wanted.compare("StackTemplatePal", Qt::CaseInsensitive) == 0) {
@@ -3605,10 +4271,10 @@ void ZacCardWindow::showWindow(const std::string &name) {
 }
 
 void ZacCardWindow::hideWindow(const std::string &name) {
-	const QString wanted = QString::fromStdString(name);
-	auto picture = m_pictureWindows.find(lowerAscii(name));
-	if (picture != m_pictureWindows.end()) {
-		picture->second.second = false;
+	const QString wanted = toQString(name);
+	if (ZacPictureWindow *picture = findPictureWindow(name)) {
+		picture->visible = false;
+		syncPictureWindow(*picture);
 		return;
 	}
 	if (m_templatePalette && wanted.compare("StackTemplatePal", Qt::CaseInsensitive) == 0) {
@@ -3632,10 +4298,11 @@ void ZacCardWindow::hideWindow(const std::string &name) {
 }
 
 void ZacCardWindow::closeWindow(const std::string &name) {
-	const QString wanted = QString::fromStdString(name);
-	auto picture = m_pictureWindows.find(lowerAscii(name));
-	if (picture != m_pictureWindows.end()) {
-		m_pictureWindows.erase(picture);
+	const QString wanted = toQString(name);
+	if (ZacPictureWindow *picture = findPictureWindow(name)) {
+		const int id = picture->id;
+		removePictureWindow(id);
+		refresh();
 		return;
 	}
 	if (m_templatePalette && wanted.compare("StackTemplatePal", Qt::CaseInsensitive) == 0) {
@@ -3807,6 +4474,65 @@ void ZacCardWindow::closeStack() {
 	close();
 }
 
+QString ZacCardWindow::resolveMacFile(const QString &name) const {
+	const QString wanted = name.trimmed();
+	if (wanted.isEmpty()) return {};
+	if (QFileInfo(wanted).isFile()) return wanted;
+	const QString rootPath = toQString(xcmdVolumeRoot(m_path));
+	if (wanted.contains(':') && !rootPath.isEmpty()) {
+		const QStringList parts = wanted.split(':', Qt::SkipEmptyParts);
+		for (int start = 0; start < std::min(2, int(parts.size())); start++) {
+			QString current = rootPath;
+			bool ok = true;
+			for (int i = start; i < parts.size() && ok; i++) {
+				QDir dir(current);
+				if (!dir.exists()) { ok = false; break; }
+				const bool last = i + 1 == parts.size();
+				QString found;
+				for (const QFileInfo &entry : dir.entryInfoList(
+						QDir::AllEntries | QDir::NoDotAndDotDot, QDir::Name)) {
+					const QString fileName = entry.fileName();
+					if (fileName.startsWith('.')) continue;
+					const bool match = last
+						? (fileName.compare(parts[i], Qt::CaseInsensitive) == 0
+							|| entry.completeBaseName().compare(parts[i], Qt::CaseInsensitive) == 0)
+						: fileName.compare(parts[i], Qt::CaseInsensitive) == 0;
+					if (match) { found = entry.absoluteFilePath(); break; }
+				}
+				if (found.isEmpty()) ok = false;
+				else current = found;
+			}
+			if (ok && QFileInfo(current).isFile()) return current;
+		}
+	}
+	QString best;
+	int bestDepth = 1 << 30;
+	for (const QString &dirPath : stackSearchDirs(m_path)) {
+		const QDir root(dirPath);
+		if (!root.exists()) continue;
+		const QFileInfo direct(root.absoluteFilePath(wanted));
+		if (direct.isFile()) return direct.absoluteFilePath();
+		QDirIterator it(dirPath, QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
+		while (it.hasNext()) {
+			const QString path = it.next();
+			const QString relative = root.relativeFilePath(path);
+			const QStringList parts = relative.split('/');
+			if (parts.size() > 5) continue;
+			bool skip = false;
+			for (const QString &part : parts) {
+				if (part == ".rsrc" || part == ".finf" || part == "__MACOSX") skip = true;
+			}
+			if (skip) continue;
+			const QFileInfo info(path);
+			if (info.fileName().compare(wanted, Qt::CaseInsensitive) != 0
+					&& info.completeBaseName().compare(wanted, Qt::CaseInsensitive) != 0) continue;
+			const int depth = int(parts.size());
+			if (depth < bestDepth) { best = path; bestDepth = depth; }
+		}
+	}
+	return best;
+}
+
 QString ZacCardWindow::findStackFile(const QString &name) const {
 	const QString wanted = name.trimmed();
 	if (wanted.isEmpty()) return {};
@@ -3879,7 +4605,7 @@ QString ZacCardWindow::findStackFile(const QString &name) const {
 }
 
 bool ZacCardWindow::openStack(const std::string &name) {
-	const QString wanted = QString::fromStdString(name).trimmed();
+	const QString wanted = toQString(name).trimmed();
 	if (wanted.isEmpty()) return false;
 	/* A stack name that is already open comes forward instead of opening a
 	 * second copy: Home's scripts go to stacks by name. */
@@ -4119,11 +4845,13 @@ void ZacCardWindow::closeEvent(QCloseEvent *event) {
 			}
 		}
 	}
+	m_closing = true;
 	if (!m_engine.messagesLocked()) {
 		sendMessage(thisCard(), "closeCard", {}, true);
 		sendMessage(thisCard(), "closeBackground", {}, true);
 		sendMessage(ObjectRef{ ObjectRef::Kind::Stack }, "closeStack", {}, true);
 	}
+	closeAllPictureWindows();
 	event->accept();
 	if (s_windows.size() == 1) {
 		MessageBox::instance()->hide();

@@ -233,16 +233,53 @@ public:
 		(void)prompt; (void)filter; (void)path;
 		return false;
 	}
+	/* `open file` / `read from file` / `close file`: a file opened for reading. */
+	virtual bool openTextFile(const std::string &name) { (void)name; return false; }
+	virtual std::string readTextFile(const std::string &name, int count) {
+		(void)name; (void)count;
+		return {};
+	}
+	virtual void closeTextFile(const std::string &name) { (void)name; }
+	/* `open <document>`: open a stack, picture, or other file. Returns the
+	 * HyperTalk result (empty on success). */
+	virtual std::string openDocument(const std::string &name, const std::string &withApp,
+		bool stackOnly) {
+		(void)name; (void)withApp; (void)stackOnly;
+		return "ZacCard can't open that.";
+	}
 	/* The pointer, in card coordinates, for the mouse functions. */
 	virtual void mousePosition(int &h, int &v) { h = 0; v = 0; }
 	virtual bool mouseDown() { return false; }
+	/* Whether shiftKey, optionKey or commandKey is held down. */
+	virtual bool modifierDown(const std::string &key) { (void)key; return false; }
 	/* A running count of mouse clicks, for "the mouseClick". */
 	virtual unsigned long mouseClickCount() const { return 0; }
+	/* The location of the last click, for "the clickLoc". */
+	virtual void clickPosition(int &h, int &v) { mousePosition(h, v); }
+	/* A scripted "click at" on a field selects the word under the point. */
+	virtual std::string selectWordAt(int h, int v, ObjectRef &part) {
+		(void)h; (void)v; (void)part;
+		return {};
+	}
+	/* `put ... after menu` / `before menu`: add one item to an existing
+	 * menu without replacing its other items. */
+	virtual void putMenu(const std::string &name, const std::string &item, int mode,
+		const std::string &message) {
+		(void)name; (void)item; (void)mode; (void)message;
+	}
+	/* HyperCard's sound playback commands. The default stays silent. */
+	virtual void playSound(const std::string &name) { (void)name; }
+	virtual void stopSound() {}
+	/* The Select command changed the text selection in a field. */
+	virtual void selectionChanged(const ObjectRef &part, int lineFrom, int lineTo) {
+		(void)part; (void)lineFrom; (void)lineTo;
+	}
 	/* The Picture command: display `file` in a window named after the
-	 * file's short name. The default host accepts it without drawing. */
-	virtual void showPicture(const std::string &file, const std::string &source,
+	 * file's short name. Returns an error message, or empty on success. */
+	virtual std::string showPicture(const std::string &file, const std::string &source,
 		const std::string &style, bool visible, int depth, bool floating) {
 		(void)file; (void)source; (void)style; (void)visible; (void)depth; (void)floating;
+		return {};
 	}
 	/* "the diskSpace", used by Apple's Help stack. */
 	virtual long long freeDiskSpace() { return 1024LL * 1024 * 1024; }

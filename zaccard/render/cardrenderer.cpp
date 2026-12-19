@@ -194,6 +194,7 @@ QString CardRenderer::fontFamily(const std::string &macName) {
 		{ "times new roman", "Nimbus Roman" }, { "monaco", "Nimbus Mono PS" },
 		{ "courier", "Nimbus Mono PS" }, { "courier new", "Nimbus Mono PS" },
 		{ "helvetica", "Nimbus Sans" }, { "arial", "Nimbus Sans" }, { "palatino", "P052" },
+		{ "korinna", "P052" }, { "b korinna bold", "P052" }, { "i korinna kursivregular", "P052" },
 		{ "new century schlbk", "C059" }, { "bookman", "URW Bookman" },
 		{ "avant garde", "URW Gothic" }, { "zapf chancery", "Z003" },
 		{ "symbol", "Standard Symbols PS" },
@@ -227,7 +228,9 @@ QFont CardRenderer::font(int fontId, int size, int style) const {
 		name = s->second;
 	}
 	QString family = fontFamily(name);
-	bool bold = style & StyleBold;
+	std::string lowerName = name;
+	for (char &c : lowerName) c = char(std::tolower(uint8_t(c)));
+	bool bold = (style & StyleBold) || lowerName.find("bold") != std::string::npos;
 	/* ZacOS's Platinum faces are pixel fonts: crisp at their own sizes and
 	 * broken at others, where an outline sans stands in. */
 	if (family == "ZacOS 9 Views" && size != 9 && size != 10 && size != 18) {
@@ -358,7 +361,10 @@ void CardRenderer::drawLayer(QPainter &p, const Card &card, const Layer &layer, 
 			drawButton(p, card, part, background, pressed);
 		} else {
 			auto it = state.fieldScroll.find({ background, part.id });
-			drawField(p, card, part, background, it == state.fieldScroll.end() ? 0 : it->second);
+			const bool selected = state.selectedFieldPart == part.id
+				&& state.selectedFieldBackground == background;
+			drawField(p, card, part, background, it == state.fieldScroll.end() ? 0 : it->second,
+				selected ? state.selectionLineFrom : 0, selected ? state.selectionLineTo : 0);
 		}
 	}
 }
@@ -792,7 +798,63 @@ int CardRenderer::fieldLineHeight(const Card &card, const Part &part, bool backg
 	return l.lines.empty() ? 16 : std::max(l.lines[0].height, 1);
 }
 
-void CardRenderer::drawField(QPainter &p, const Card &card, const Part &part, bool background, int scroll) {
+bool CardRenderer::wordAtPoint(const Card &card, const Part &part, bool background,
+		int x, int y, int scroll, std::string &word, int &lineNumber,
+		int &charStart, int &charEnd) {
+	word.clear();
+	lineNumber = 0;
+	charStart = charEnd = 0;
+	const QRect textRect = fieldTextRect(part);
+	const Layout l = layout(card, part, background, textRect.width());
+	if (l.lines.empty() || l.text.isEmpty()) return false;
+	std::vector<QFontMetrics> metrics;
+	metrics.reserve(l.fonts.size());
+	for (const QFont &f : l.fonts) metrics.emplace_back(f);
+	const int relY = y + scroll - textRect.top();
+	int lineIndex = -1;
+	for (size_t i = 0; i < l.lines.size(); i++) {
+		const Layout::Line &line = l.lines[i];
+		if (relY >= line.top && relY < line.top + std::max(line.height, 1)) {
+			lineIndex = int(i);
+			break;
+		}
+	}
+	if (lineIndex < 0) return false;
+	const Layout::Line &line = l.lines[size_t(lineIndex)];
+	if (line.start >= line.end) return false;
+	int x0 = textRect.left();
+	if (part.textAlign == Align::Center) x0 += (textRect.width() - line.width) / 2;
+	else if (part.textAlign == Align::Right) x0 += textRect.width() - line.width;
+	const int relX = x - x0;
+	int pos = line.end - 1;
+	int pen = 0;
+	for (int i = line.start; i < line.end; i++) {
+		const int fi = l.fontOf[size_t(i)];
+		const int adv = metrics[size_t(fi)].horizontalAdvance(l.text[i]);
+		if (relX < pen + adv || i + 1 == line.end) {
+			pos = i;
+			break;
+		}
+		pen += adv;
+	}
+	auto isWord = [](QChar c) {
+		return c.isLetterOrNumber() || c == '\'' || c == '_';
+	};
+	if (!isWord(l.text[pos])) return false;
+	int a = pos, b = pos + 1;
+	while (a > line.start && isWord(l.text[a - 1])) a--;
+	while (b < line.end && isWord(l.text[b])) b++;
+	const QString selected = l.text.mid(a, b - a);
+	if (selected.isEmpty()) return false;
+	word = fromQString(selected);
+	lineNumber = lineIndex + 1;
+	charStart = a + 1;
+	charEnd = b;
+	return true;
+}
+
+void CardRenderer::drawField(QPainter &p, const Card &card, const Part &part, bool background,
+		int scroll, int selectionFrom, int selectionTo) {
 	const QRect r = toQRect(part.rect);
 	if (r.isEmpty()) return;
 	switch (part.style) {
@@ -855,9 +917,13 @@ void CardRenderer::drawField(QPainter &p, const Card &card, const Part &part, bo
 			x += QFontMetrics(f).horizontalAdvance(segment);
 			i = j;
 		}
-		/* autoSelect lists show their selected lines inverted */
-		if (part.autoSelect && part.selectedLine > 0 && int(li) + 1 >= part.selectedLine
-				&& int(li) + 1 <= std::max<int>(part.titleWidth, part.selectedLine)) {
+		/* autoSelect lists and HyperTalk's Select show their selected lines inverted */
+		const bool autoSelected = part.autoSelect && part.selectedLine > 0
+			&& int(li) + 1 >= part.selectedLine
+			&& int(li) + 1 <= std::max<int>(part.titleWidth, part.selectedLine);
+		const bool textSelected = selectionFrom > 0 && int(li) + 1 >= selectionFrom
+			&& int(li) + 1 <= selectionTo;
+		if (autoSelected || textSelected) {
 			invertRect(p, QRect(content.left(), top, content.width(), line.height));
 		}
 	}

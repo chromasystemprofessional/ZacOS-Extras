@@ -69,6 +69,16 @@ struct MockHost : Host {
 	std::string windowVisibleQuery;
 	unsigned long clicks = 0;
 	bool clickOnPump = false;
+	std::string soundName;
+	int soundStops = 0;
+	std::string selectedWord = "flag";
+	int clickH = 0, clickV = 0;
+	std::string openedDocument, openedWith, openDocumentResult;
+	bool openedStackOnly = false;
+	std::string putMenuItem, putMenuMessage;
+	int putMenuMode = 0;
+	std::string fileContent;
+	bool openedTextFile = false, closedTextFile = false;
 
 	ObjectRef button() { return { ObjectRef::Kind::Button, false, cards[size_t(current)].id, 1 }; }
 	ObjectRef card(int i) { return { ObjectRef::Kind::Card, false, cards[size_t(i)].id, 0 }; }
@@ -215,6 +225,36 @@ struct MockHost : Host {
 		return true;
 	}
 	void beep() override { beeps++; }
+	void playSound(const std::string &name) override { soundName = name; }
+	void stopSound() override { soundStops++; }
+	void clickPosition(int &h, int &v) override { h = clickH; v = clickV; }
+	std::string selectWordAt(int h, int v, ObjectRef &part) override {
+		clickH = h;
+		clickV = v;
+		part = field();
+		return selectedWord;
+	}
+	std::string openDocument(const std::string &name, const std::string &withApp,
+			bool stackOnly) override {
+		openedDocument = name;
+		openedWith = withApp;
+		openedStackOnly = stackOnly;
+		return openDocumentResult;
+	}
+	bool openTextFile(const std::string &) override {
+		openedTextFile = true;
+		return true;
+	}
+	std::string readTextFile(const std::string &, int count) override {
+		return count > 0 ? fileContent.substr(0, size_t(count)) : fileContent;
+	}
+	void closeTextFile(const std::string &) override { closedTextFile = true; }
+	void putMenu(const std::string &, const std::string &item, int mode,
+			const std::string &message) override {
+		putMenuItem = item;
+		putMenuMode = mode;
+		putMenuMessage = message;
+	}
 	unsigned long mouseClickCount() const override { return clicks; }
 	void pumpEvents() override {
 		if (clickOnPump) {
@@ -660,16 +700,73 @@ static void testExternalDispatch() {
 static void testPlaySoundCommand() {
 	MockHost host;
 	Engine e(host);
-	/* Pyramids' cleanup handlers call "play stop" before returning to their
-	 * menu; sound output is not implemented yet, but the command must not
-	 * abort the handler. */
+	/* Pyramids' cleanup handlers call "play stop"; People at Leisure plays
+	 * its snd resources by name. */
 	Result r = e.runMessageBox("play stop");
 	CHECK(r.ok);
+	CHECK(host.soundStops == 1);
 	r = e.runMessageBox("play \"chime\"");
 	CHECK(r.ok);
+	CHECK_EQ(host.soundName, "chime");
 	r = e.evaluate("the sound");
 	CHECK(r.ok);
 	CHECK_EQ(r.value, "done");
+}
+
+static void testSelectionAndOpen() {
+	MockHost host;
+	Engine e(host);
+	host.selectedWord = "flag";
+	host.clickH = 89;
+	host.clickV = 155;
+	host.stackScript =
+		"on findWord\r"
+		"  click at the clickLoc\r"
+		"  put the selection into chosen\r"
+		"  put chosen into msg\r"
+		"  select empty\r"
+		"end findWord";
+	Result r = e.send(host.stack(), "findWord");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "flag");
+	CHECK(host.clickH == 89 && host.clickV == 155);
+	CHECK_EQ(eval(e, "the selection"), "");
+
+	/* `put item after menu` appends without replacing the first item. */
+	host.buttonScript = "on mouseUp\r  put \"Third\" after menu \"Home\"\r"
+		"  set the menumessage of menuitem \"Third\" of menu \"Home\" to RunThird\rend mouseUp";
+	host.menuItem.clear();
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK_EQ(host.putMenuItem, "Third");
+	CHECK(host.putMenuMode == 1);
+
+	/* `open` reaches the host; `open file`/`read from file`/`close file`
+	 * work with a file stream. */
+	host.openDocumentResult.clear();
+	r = e.runMessageBox("open \"CD:Help:Tour\"");
+	CHECK(r.ok);
+	CHECK_EQ(host.openedDocument, "CD:Help:Tour");
+	CHECK_EQ(eval(e, "the result"), "");
+	host.openDocumentResult = "classic app";
+	r = e.runMessageBox("open \"CD:Help:Tour\" with \"Finder\"");
+	CHECK(r.ok);
+	CHECK_EQ(host.openedWith, "Finder");
+	CHECK_EQ(eval(e, "the result"), "classic app");
+	host.fileContent = "hello world";
+	host.msg.clear();
+	r = e.runMessageBox("open file \"CD:Notes\"");
+	CHECK(r.ok && host.openedTextFile);
+	host.stackScript =
+		"on readIt\r"
+		"  read from file \"CD:Notes\" for 5\r"
+		"  put it into msg\r"
+		"  close file \"CD:Notes\"\r"
+		"end readIt";
+	r = e.send(host.stack(), "readIt");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "hello");
+	CHECK(host.closedTextFile);
 }
 
 static void testXcmdWindows() {
@@ -864,6 +961,7 @@ int main() {
 	testMessageBox();
 	testExternalDispatch();
 	testPlaySoundCommand();
+	testSelectionAndOpen();
 	testXcmdWindows();
 	testDeleteOutOfRangeAndMenu();
 	testMouseClickAndPicture();

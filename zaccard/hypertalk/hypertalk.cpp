@@ -611,11 +611,11 @@ bool chunkTypeWord(const std::string &w, ChunkType &type, bool plural) {
 /* Commands HyperCard had that ZacCard doesn't do yet: an honest error,
  * not "Can't understand". */
 const std::set<std::string> kUnsupportedCommands = {
-	"print", "open", "create", "delete", "domenu", "edit", "choose",
+	"print", "create", "delete", "edit",
 	"drag", "type", "select", "dial", "play", "flash",
 	"palette", "convert", "export", "import", "debug", "start",
 	"stop", "enterinfield", "returninfield", "tabkey", "arrowkey", "enterkey", "returnkey",
-	"functionkey", "commandkeydown", "controlkey", "read", "write", "request", "reply",
+	"functionkey", "commandkeydown", "controlkey", "write", "request", "reply",
 };
 
 const std::set<std::string> kBuiltinCommands = {
@@ -623,7 +623,7 @@ const std::set<std::string> kBuiltinCommands = {
 	"visual", "wait", "show", "hide", "set", "send", "push", "pop", "lock", "unlock", "do",
 	"global", "exit", "pass", "return", "next", "save", "mark", "unmark",
 	"help", "reset", "close", "sort", "find", "choose", "create", "delete", "domenu",
-	"enable", "disable", "click", "picture",
+	"enable", "disable", "click", "picture", "open", "read",
 	"addcolor", "addcolorpalette", "addcolormode", "addcolorclose",
 	"opencolortools",
 };
@@ -1046,7 +1046,10 @@ struct Engine::Impl {
 			host.showMessageBox(true);
 			break;
 		case Container::Part: host.setText(k.part, text); break;
-		case Container::Menu: host.setMenu(k.menu, text, k.menuMessages); break;
+		case Container::Menu:
+			if (mode == 0) host.setMenu(k.menu, text, k.menuMessages);
+			else host.putMenu(k.menu, text, mode, k.menuMessages);
+			break;
 		case Container::Variable: setVariable(frame, k.var, text); break;
 		}
 	}
@@ -1767,11 +1770,13 @@ struct Engine::Impl {
 		if (prop == "mousev" || prop == "mouseh" || prop == "mouseloc"
 				|| prop == "clickv" || prop == "clickh" || prop == "clickloc") {
 			int h = 0, v = 0;
-			host.mousePosition(h, v);
+			if (prop == "clickv" || prop == "clickh" || prop == "clickloc") host.clickPosition(h, v);
+			else host.mousePosition(h, v);
 			if (prop == "mousev" || prop == "clickv") return std::to_string(v);
 			if (prop == "mouseh" || prop == "clickh") return std::to_string(h);
 			return std::to_string(h) + "," + std::to_string(v);
 		}
+		if (prop == "selection") return e.m_selectionPart.valid() ? e.m_selectionText : std::string();
 		if (prop == "selectedline" || prop == "selectedtext" || prop == "selectedchunk"
 				|| prop == "selectedfield") {
 			if (!e.m_selectionPart.valid()) return "";
@@ -1786,7 +1791,9 @@ struct Engine::Impl {
 		if (prop == "clicktext") return host.clickText();
 		if (prop == "clickchunk") return host.clickChunk();
 		if (prop == "clickfield") return host.clickField();
-		if (prop == "commandkey" || prop == "optionkey" || prop == "shiftkey") return "up";
+		if (prop == "commandkey" || prop == "optionkey" || prop == "shiftkey") {
+			return host.modifierDown(prop) ? "down" : "up";
+		}
 		if (kQuietGlobals.count(prop)) return "false"; /* not changed here */
 		fail("Can't understand " + quoted("the " + prop) + ".");
 	}
@@ -2050,25 +2057,83 @@ struct Engine::Impl {
 			for (int i = 0; i < std::min(times, 10); i++) host.beep();
 			return Flow::Normal;
 		}
+		if (name == "open") {
+			bool fileOnly = false, stackOnly = false;
+			if (c.accept("file")) fileOnly = true;
+			else if (c.accept("stack")) stackOnly = true;
+			const std::string target = c.atEnd() ? std::string() : expression(c, f);
+			std::string withApp;
+			if (c.accept("with")) withApp = expression(c, f);
+			endOfCommand(c, name);
+			if (fileOnly) {
+				e.m_result = host.openTextFile(target) ? "" : "File not found.";
+			} else {
+				e.m_result = host.openDocument(target, withApp, stackOnly);
+			}
+			return Flow::Normal;
+		}
+		if (name == "read") {
+			c.accept("from");
+			c.accept("file");
+			const std::string path = expression(c, f);
+			int count = 0;
+			if (c.accept("for")) count = int(number(expression(c, f)));
+			endOfCommand(c, name);
+			setVariable(f, "it", host.readTextFile(path, count));
+			return Flow::Normal;
+		}
 		if (name == "play") {
-			/* HyperCard's sound command. ZacCard has no sound playback yet;
-			 * accepting it silently lets cleanup handlers such as Pyramids'
-			 * "play stop" finish their work. */
+			if (c.accept("stop")) {
+				c.pos = c.t.size();
+				host.stopSound();
+				return Flow::Normal;
+			}
+			std::string sound;
+			if (!c.atEnd()) {
+				sound = expression(c, f);
+				while (c.accept(",") || c.accept("and")) {
+					if (c.atEnd()) break;
+					(void)expression(c, f);
+				}
+			}
 			c.pos = c.t.size();
+			host.playSound(sound);
 			return Flow::Normal;
 		}
 		if (name == "click") {
-			/* Scripted clicks press controls in stacks such as People at
-			 * Leisure's OK/loading panel. There is no synthetic pointer,
-			 * so accept the command and let the handler continue. */
-			c.pos = c.t.size();
+			/* Scripted clicks: "click at 443,310" presses the control at
+			 * a card point (People at Leisure's loading panel and
+			 * keyword fields), and "click at the clickLoc" selects the
+			 * word under the pointer for Find. */
+			c.accept("at");
+			std::string where;
+			if (!c.atEnd()) {
+				where = expression(c, f);
+				while (c.accept(",")) where += "," + expression(c, f);
+			}
+			endOfCommand(c, name);
+			std::vector<double> values;
+			size_t start = 0;
+			for (size_t i = 0; i <= where.size(); i++) {
+				if (i == where.size() || where[i] == ',') {
+					double n = 0;
+					if (toNumber(where.substr(start, i - start), n)) values.push_back(n);
+					start = i + 1;
+				}
+			}
+			if (values.size() >= 2) {
+				ObjectRef part;
+				const std::string selected = host.selectWordAt(int(values[0]), int(values[1]), part);
+				if (!selected.empty()) {
+					e.m_selectionPart = part;
+					e.m_selectionText = selected;
+					e.m_selectionLine = 1;
+					e.m_selectionChunk = selected;
+				}
+			}
 			return Flow::Normal;
 		}
 		if (name == "picture") {
-			/* HyperCard's external picture window (People at Leisure's
-			 * thumbnails and full-size images). The host records the
-			 * window name and properties; PICT decoding/drawing is not
-			 * available, so the window stays empty. */
 			const std::vector<std::string> args = argumentList(c, f);
 			endOfCommand(c, name);
 			const std::string file = args.size() > 0 ? args[0] : std::string();
@@ -2079,8 +2144,7 @@ struct Engine::Impl {
 			const bool visible = args.size() > 3 ? truth(args[3]) : true;
 			const int depth = args.size() > 4 ? int(number(args[4])) : 0;
 			const bool floating = args.size() > 5 ? truth(args[5]) : false;
-			host.showPicture(file, source, style, visible, depth, floating);
-			e.m_result = "";
+			e.m_result = host.showPicture(file, source, style, visible, depth, floating);
 			return Flow::Normal;
 		}
 		if (name == "find") {
@@ -2168,6 +2232,12 @@ struct Engine::Impl {
 				const std::string window = expression(c, f);
 				endOfCommand(c, name);
 				host.closeWindow(window);
+				return Flow::Normal;
+			}
+			if (c.accept("file")) {
+				const std::string path = expression(c, f);
+				endOfCommand(c, name);
+				host.closeTextFile(path);
 				return Flow::Normal;
 			}
 			c.pos = c.t.size();
@@ -2299,6 +2369,7 @@ struct Engine::Impl {
 				e.m_selectionPart = ObjectRef();
 				e.m_selectionText.clear();
 				e.m_selectionChunk.clear();
+				host.selectionChanged(ObjectRef(), 0, 0);
 				return Flow::Normal;
 			}
 			/* "select char 1 to 25 of line 3 of card field id 6": the
@@ -2323,6 +2394,7 @@ struct Engine::Impl {
 				+ " id " + std::to_string(k.part.partId);
 			e.m_selectionChunk = std::string("line ") + std::to_string(line)
 				+ (lineTo > line ? " to " + std::to_string(lineTo) : "") + " of " + fieldExpr;
+			host.selectionChanged(e.m_selectionPart, line, lineTo);
 			return Flow::Normal;
 		}
 		if ((name == "start" || name == "stop") && c.accept("using")) {

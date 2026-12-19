@@ -14,6 +14,7 @@ removes the application, its desktop entry and its file type.
 | Containers, resource forks | `core/macfile.*`, `core/resources.*` | MacBinary I–III, AppleSingle/Double, `..namedfork/rsrc`, `rsrc`, `._name`, `.AppleDouble/`, `.rsrc/name` (Old Dog's shared folders), `name.rsrc`; `ICON` |
 | HyperTalk | `hypertalk/hypertalk.*` | Lexer, handlers and block structure, evaluator, message path |
 | Renderer | `render/cardrenderer.*` | Qt, 1-bit output |
+| Native PICT | `render/pictimage.*` | Version 1/2 bitmap, indexed and direct-colour PICT decoding for `picture` windows |
 | Window, card view, palettes | `ui/` | Window is the HyperTalk `Host` |
 | Alerts | `alert.*` | `QMessageBox` with the desktop's Platinum Qt style |
 
@@ -101,8 +102,9 @@ parses `the visible of window <name> is true` without swallowing `is true`,
 ends a quoted object name before a following `&` (so
 `first line of field "FileName" & ".PICT"` names the field `FileName`),
 implements `the mouseClick` (latching a click made while the current handler
-runs), accepts scripted `click` and `picture` commands (recording picture
-windows' names, rects and visibility without drawing their PICT files),
+runs), decodes and draws `picture` windows from PICT files or resources
+(borderless card overlays and scrollable viewer windows), handles scripted
+`click at` word selection, `keyDown`, `open`, and `snd ` playback,
 shares `push card`/`pop card` across stack windows so Help's Back button
 returns to the previous card, and keeps a background window's old card from
 receiving `closeCard` when navigation moves it to another card (preserving
@@ -163,8 +165,15 @@ at a local copy (test `zaccard-render`).
     scripted locked fields, an I-beam over editable text, and an arrow
     elsewhere.
 - Messages: `mouseDown`/`mouseUp` (with autoHilite, check-box and radio
-  families, pop-ups), `arrowKey`, `mouseEnter`/`mouseWithin`, `idle`, and
-  open/close for stack, background and card.
+  families, pop-ups), `keyDown`, `arrowKey`, `mouseEnter`/`mouseWithin`,
+  `idle`, and open/close for stack, background and card.
+- `picture` windows: PICT files and `PICT` resources decode with the native
+  decoder. The borderless `rect` style is drawn over the card in card
+  coordinates; framed styles such as `zoom` open a separate viewer with
+  scroll bars and a close box, sending `closePicture` when closed. Picture
+  window properties (`rect`, `globalRect`, `loc`, `visible`, `scroll`,
+  `scale`, `zoom`, `bitDepth`, `pictureWidth`, `pictureHeight`) are
+  readable and settable.
 - Go menu, Back, arrow keys and the Message Box.
 - Apple's **Home** stack: all nine cards, the Welcome screen and the Stack
   Kit open with HyperCard's built-in icons; their stack buttons find stacks
@@ -227,12 +236,15 @@ at a local copy (test `zaccard-render`).
     `the number of this bg` give positions; `the stacks` lists open stacks
     frontmost first; `the menus` and `there is a menu` see the real menu bar.
   - The Home stack's menu calls (`create menu`, `menuItem` check marks,
-    enabled state and ⌘ keys) reach the window's menu bar.
-  - Text selection: `select` records the field and line, and
+    enabled state, ⌘ keys, `put item after menu` and `the menumessage of
+    menuItem`) reach the window's menu bar.
+  - Text selection: `select` records the field and line, highlights it
+    and scrolls it into view; `select empty` clears it, and
     `the selectedText`, `the selectedLine`, `the selectedChunk` and
-    `the selectedField` read it; `the clickLine` and its relatives name
-    the line under the press; `is within` compares a point with a
-    rectangle. ReadyMade Buttons and Stack Templates use these.
+    `the selectedField` read it. `the clickLine` and its relatives name
+    the line under the press; `the clickLoc` is the last click; `click at`
+    selects the word under a card point and `the selection` returns it.
+    ReadyMade Buttons, Stack Templates and People at Leisure use these.
   - Menu items by name or place (`last menuItem`), quoted words stay one
     word even when an HFS path contains spaces, and `the stacks` lists
     open stacks as colon paths, which Apple's `wrongStack()` tests compare.
@@ -246,8 +258,15 @@ at a local copy (test `zaccard-render`).
     name or file in its own window, including HyperCard's `in a new window`
     form.
   - `push recent card` keeps the current card, and the commands original
-    stacks use while opening — `choose`, `select`, and `start`/`stop using` —
-    are accepted and do nothing rather than stopping the stack with an error.
+    stacks use while opening — `choose`, and `start`/`stop using` — are
+    accepted; unsupported visual effects and screen locking are no-ops.
+  - `play` decodes `snd ` resources (format 1 and 2, standard and extended
+    sound headers) and plays them through SDL's audio output; `play stop`
+    flushes the queue.
+  - `open` opens stacks, displays PICT files as picture windows, reads text
+    files with `open file`/`read from file`/`close file`, and explains that
+    standalone classic Mac applications (such as Farallon MediaTracks
+    tutorials) cannot run in ZacCard.
 
 - AddColor color databases (`HCcd`/`HCbg`): colored buttons, fields and
   rectangles are drawn under the black-and-white card and saved back to the
@@ -260,15 +279,16 @@ at a local copy (test `zaccard-render`).
 ## Known gaps
 
 - Painting has one-pixel lines and no patterns or custom brushes.
-- New Link can choose a file and create its button, but the `open` command
-  is not implemented: buttons linked to applications or documents report
-  that, while buttons linked to stacks use `go` and work.
+- `open` can open stacks and PICT files and read text files. It cannot
+  launch classic Macintosh applications or documents with a particular Mac
+  application; self-running Farallon MediaTracks tutorial applications show
+  an explanation instead.
 - Color Tools' Install button adds a Color Tools button to Home and the
   Home script marker, and every stack window has a Color menu with Open
   Color Tools, Close Color Tools and overlay control. The native palette
   can color a selected button or field directly. The rest of Apple's
   Color Tools editor (picture editing, temporary previews, transitions)
-  and PICT color pictures are still missing.
+  and color PICT objects in the AddColor database are still missing.
 - Object references can name another card or background in the same open
   stack, but not an object in a different stack (Home's `of stack "Home"`
   works while Home is the current stack). HyperCard's `destination()` and
@@ -276,16 +296,15 @@ at a local copy (test `zaccard-render`).
   New Features stack's AddColor XCMD is not loaded.
 - No script debugger, tracing or variable watcher (scripts are edited and
   checked in the Info boxes). The remaining HyperTalk commands are
-  `open`, `edit`, `drag`, `type`, `dial`, `play`, `flash`,
-  `palette`, `convert`, `export`, `import`, `debug`, `read` and
-  `write`; `select` is accepted as a no-op, as are `start`/`stop using` and
-  scripted `click`. `picture` records its window's name, rect and visibility
-  for scripts but does not draw the PICT file. `choose` switches ZacCard's
+  `edit`, `drag`, `type`, `dial`, `flash`, `palette`, `convert`, `export`,
+  `import`, `debug` and `write`; `start`/`stop using` are accepted, as are
+  unsupported visual effects and screen locking. `choose` switches ZacCard's
   tool. `doMenu` drives a stack's own menu and the common built-in card
   commands.
-- Sounds (`snd `) and PICT resources are not drawn; AddColor rectangles,
-  buttons and fields are drawn, but color PICT objects and PICT scaling are
-  still missing.
+- `picture` decodes PICT v1/v2 bitmaps, indexed and direct-colour PixMaps;
+  AddColor rectangles, buttons and fields are drawn, but color PICT objects
+  in the AddColor database and animated/vector-only PICT nuances remain
+  missing. `open` cannot launch classic Mac applications.
 - Saved pictures are written uncompressed, so an edited stack can be larger
   than HyperCard's own. Round-trip through ZacCard is tested; opening a
   saved stack in HyperCard 2.4.1 itself has not been checked here.
@@ -294,6 +313,7 @@ at a local copy (test `zaccard-render`).
 - Font stand-ins:
   - Chicago: ZacOS 9 System (12 px and under).
   - Geneva: ZacOS 9 Views (9/10 px).
+  - Korinna and its bold/italic faces: P052 (Palatino).
   - Otherwise Nimbus fonts; metrics differ slightly from the originals.
 - HyperTalk gaps:
   - `visual` effects are accepted but not shown.
@@ -302,7 +322,7 @@ at a local copy (test `zaccard-render`).
     `go stack "name"` do open other stacks.
   - Most built-in commands can't be intercepted by handlers (`doMenu` can).
   - Unsupported commands say so in an error.
-- Not supported: sounds (`snd `), `PICT` resources, Private Access stacks,
+- Not supported: Private Access stacks, launching classic Mac applications,
   and the script editor or debugger.
 
 ## Build and test
