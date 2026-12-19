@@ -2107,6 +2107,7 @@ bool ZacCardWindow::hasMenu(const std::string &name) {
 
 bool ZacCardWindow::hasWindow(const std::string &name) {
 	const QString wanted = QString::fromStdString(name);
+	if (m_pictureWindows.count(lowerAscii(name))) return true;
 	for (ZacCardWindow *w : s_windows) {
 		if (w->windowTitle().compare(wanted, Qt::CaseInsensitive) == 0
 				|| w->shortStackName().compare(wanted, Qt::CaseInsensitive) == 0) {
@@ -2293,6 +2294,8 @@ std::string ZacCardWindow::windowLocation() {
 
 bool ZacCardWindow::windowVisible(const std::string &name) {
 	const QString wanted = QString::fromStdString(name);
+	auto picture = m_pictureWindows.find(lowerAscii(name));
+	if (picture != m_pictureWindows.end()) return picture->second.second;
 	if (m_templatePalette && m_templatePalette->windowTitle().compare(wanted, Qt::CaseInsensitive) == 0) {
 		return m_templatePalette->isVisible();
 	}
@@ -2706,7 +2709,8 @@ bool ZacCardWindow::external(const std::string &name, const std::vector<std::str
 	m_xcmd->setIdlePump([this] {
 		QApplication::processEvents(QEventLoop::AllEvents, 5);
 	});
-	const bool invoked = m_xcmd->invoke(resourceName, function, args, result, helperError);
+	const bool invoked = m_xcmd->invoke(resourceName, function, args, result, helperError,
+		m_engine.externalIt());
 	m_xcmd->setIdlePump({});
 	m_xcmdBusy = false;
 	if (!invoked) {
@@ -2815,6 +2819,15 @@ bool ZacCardWindow::printXcmdWindow(const std::string &window, std::string &erro
 
 bool ZacCardWindow::windowProperty(const std::string &window, const std::string &property,
 		std::string &value) {
+	auto picture = m_pictureWindows.find(lowerAscii(window));
+	if (picture != m_pictureWindows.end()) {
+		const std::string prop = lowerAscii(property);
+		if (prop == "rect" || prop == "rectangle" || prop == "globalrect") value = picture->second.first;
+		else if (prop == "visible") value = picture->second.second ? "true" : "false";
+		else if (prop == "zoomed") value = "false";
+		else value = {};
+		return true;
+	}
 	if (!m_xcmd || !m_xcmd->running()) return false;
 	bool found = false;
 	std::string helperError;
@@ -2826,6 +2839,16 @@ bool ZacCardWindow::windowProperty(const std::string &window, const std::string 
 
 bool ZacCardWindow::setWindowProperty(const std::string &window, const std::string &property,
 		const std::string &value, std::string &error) {
+	auto picture = m_pictureWindows.find(lowerAscii(window));
+	if (picture != m_pictureWindows.end()) {
+		const std::string prop = lowerAscii(property);
+		if (prop == "rect" || prop == "rectangle" || prop == "globalrect") {
+			picture->second.first = value;
+		} else if (prop == "visible") {
+			picture->second.second = value == "true" || value == "1";
+		}
+		return true;
+	}
 	if (!m_xcmd || !m_xcmd->running()) return false;
 	if (!hasWindow(window)) {
 		error = "No such window.";
@@ -3536,8 +3559,25 @@ ZacCardWindow *ZacCardWindow::selectedWindow() {
 	return this;
 }
 
+void ZacCardWindow::showPicture(const std::string &file, const std::string &source,
+		const std::string &style, bool visible, int depth, bool floating) {
+	(void)source; (void)style; (void)depth; (void)floating;
+	std::string name = file;
+	const size_t sep = name.find_last_of(":/");
+	if (sep != std::string::npos) name = name.substr(sep + 1);
+	if (name.empty()) name = "Picture";
+	auto &entry = m_pictureWindows[lowerAscii(name)];
+	if (entry.first.empty()) entry.first = "0,0,100,100";
+	entry.second = visible;
+}
+
 void ZacCardWindow::showWindow(const std::string &name) {
 	const QString wanted = QString::fromStdString(name);
+	auto picture = m_pictureWindows.find(lowerAscii(name));
+	if (picture != m_pictureWindows.end()) {
+		picture->second.second = true;
+		return;
+	}
 	if (m_templatePalette && wanted.compare("StackTemplatePal", Qt::CaseInsensitive) == 0) {
 		m_templatePalette->show();
 		m_templatePalette->raise();
@@ -3566,6 +3606,11 @@ void ZacCardWindow::showWindow(const std::string &name) {
 
 void ZacCardWindow::hideWindow(const std::string &name) {
 	const QString wanted = QString::fromStdString(name);
+	auto picture = m_pictureWindows.find(lowerAscii(name));
+	if (picture != m_pictureWindows.end()) {
+		picture->second.second = false;
+		return;
+	}
 	if (m_templatePalette && wanted.compare("StackTemplatePal", Qt::CaseInsensitive) == 0) {
 		m_templatePalette->hide();
 	} else if (m_generalPalette && wanted.compare("GeneralPalette", Qt::CaseInsensitive) == 0) {
@@ -3588,6 +3633,11 @@ void ZacCardWindow::hideWindow(const std::string &name) {
 
 void ZacCardWindow::closeWindow(const std::string &name) {
 	const QString wanted = QString::fromStdString(name);
+	auto picture = m_pictureWindows.find(lowerAscii(name));
+	if (picture != m_pictureWindows.end()) {
+		m_pictureWindows.erase(picture);
+		return;
+	}
 	if (m_templatePalette && wanted.compare("StackTemplatePal", Qt::CaseInsensitive) == 0) {
 		m_templatePalette->hide();
 		m_templatePalette->deleteLater();

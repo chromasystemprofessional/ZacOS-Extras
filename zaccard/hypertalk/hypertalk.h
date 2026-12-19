@@ -236,6 +236,14 @@ public:
 	/* The pointer, in card coordinates, for the mouse functions. */
 	virtual void mousePosition(int &h, int &v) { h = 0; v = 0; }
 	virtual bool mouseDown() { return false; }
+	/* A running count of mouse clicks, for "the mouseClick". */
+	virtual unsigned long mouseClickCount() const { return 0; }
+	/* The Picture command: display `file` in a window named after the
+	 * file's short name. The default host accepts it without drawing. */
+	virtual void showPicture(const std::string &file, const std::string &source,
+		const std::string &style, bool visible, int depth, bool floating) {
+		(void)file; (void)source; (void)style; (void)visible; (void)depth; (void)floating;
+	}
 	/* "the diskSpace", used by Apple's Help stack. */
 	virtual long long freeDiskSpace() { return 1024LL * 1024 * 1024; }
 	/* `choose browse tool` and its relatives. */
@@ -291,6 +299,9 @@ public:
 
 	/* lockMessages: system messages (openCard and the rest) aren't sent. */
 	bool messagesLocked() const { return m_lockMessages; }
+	/* The current handler's `it` variable while an external runs; XCMDs
+	 * ask HyperCard to evaluate expressions such as "item 1 of It". */
+	const std::string &externalIt() const { return m_externalIt; }
 	/* Statements run per top-level message before it is stopped. */
 	void setStepLimit(long steps) { m_stepLimit = steps; }
 	/* Forget compiled scripts (after a script changed). */
@@ -303,6 +314,7 @@ private:
 	std::map<std::string, std::pair<std::string, std::shared_ptr<Script>>> m_scripts;
 	std::string m_result;
 	std::string m_itemDelimiter = ",";
+	std::string m_externalIt;
 	bool m_lockMessages = false;
 	/* HyperCard's user settings, read by the Home stack's Preferences card
 	 * (handbook pages 484-492).  They are per-stack in ZacCard. */

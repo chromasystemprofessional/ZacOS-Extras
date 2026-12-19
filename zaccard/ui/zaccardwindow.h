@@ -15,6 +15,7 @@
 #include <QMainWindow>
 #include <QPointer>
 #include <QTimer>
+#include <map>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -171,6 +172,8 @@ public:
 		uint32_t when, int16_t h, int16_t v, uint16_t modifiers, std::string &hitTitle);
 	/* True while an external call is running and pumping Qt input into it. */
 	bool xcmdBusy() const { return m_xcmdBusy; }
+	/* CardView counts each left-button press for `the mouseClick`. */
+	void noteMouseClick() { m_mouseClickCount++; }
 	std::string windowLocation() override;
 	bool windowVisible(const std::string &name) override;
 	void showWindow(const std::string &name) override;
@@ -186,6 +189,9 @@ public:
 		std::string &path) override;
 	void mousePosition(int &h, int &v) override;
 	bool mouseDown() override;
+	unsigned long mouseClickCount() const override { return m_mouseClickCount; }
+	void showPicture(const std::string &file, const std::string &source,
+		const std::string &style, bool visible, int depth, bool floating) override;
 	long long freeDiskSpace() override;
 	void chooseTool(const std::string &name) override;
 	void pumpEvents() override;
@@ -227,6 +233,10 @@ private:
 	std::unique_ptr<zaccard::XcmdClient> m_xcmd;
 	std::unique_ptr<AudioOutput> m_audio;
 	bool m_xcmdBusy = false;
+	unsigned long m_mouseClickCount = 0;
+	/* Picture-command windows, keyed by lowercase title: rect string and
+	 * visible flag. PICT drawing isn't implemented, so they hold state. */
+	std::map<std::string, std::pair<std::string, bool>> m_pictureWindows;
 	bool m_colorDirty = false;
 	QTimer m_autoSave;
 	QTimer m_xcmdTimer;

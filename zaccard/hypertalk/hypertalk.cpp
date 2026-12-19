@@ -526,6 +526,9 @@ struct Frame {
 	std::string handler;
 	std::string returnValue;
 	int line = 0;
+	/* "the mouseClick" is true once for a click that happened while this
+	 * handler was running; a click before the handler doesn't count. */
+	unsigned long clickSeen = 0;
 };
 
 struct Cursor {
@@ -609,8 +612,8 @@ bool chunkTypeWord(const std::string &w, ChunkType &type, bool plural) {
  * not "Can't understand". */
 const std::set<std::string> kUnsupportedCommands = {
 	"print", "open", "create", "delete", "domenu", "edit", "choose",
-	"click", "drag", "type", "select", "dial", "play", "flash",
-	"palette", "picture", "convert", "export", "import", "debug", "start",
+	"drag", "type", "select", "dial", "play", "flash",
+	"palette", "convert", "export", "import", "debug", "start",
 	"stop", "enterinfield", "returninfield", "tabkey", "arrowkey", "enterkey", "returnkey",
 	"functionkey", "commandkeydown", "controlkey", "read", "write", "request", "reply",
 };
@@ -620,7 +623,8 @@ const std::set<std::string> kBuiltinCommands = {
 	"visual", "wait", "show", "hide", "set", "send", "push", "pop", "lock", "unlock", "do",
 	"global", "exit", "pass", "return", "next", "save", "mark", "unmark",
 	"help", "reset", "close", "sort", "find", "choose", "create", "delete", "domenu",
-	"enable", "disable", "addcolor", "addcolorpalette", "addcolormode", "addcolorclose",
+	"enable", "disable", "click", "picture",
+	"addcolor", "addcolorpalette", "addcolormode", "addcolorclose",
 	"opencolortools",
 };
 
@@ -756,6 +760,7 @@ struct Engine::Impl {
 			e.m_depth--;
 			throw ScriptError{ "Too much recursion.", handler.line, objectName(frame.me) };
 		}
+		frame.clickSeen = host.mouseClickCount();
 		for (size_t i = 0; i < handler.params.size(); i++) {
 			frame.locals[handler.params[i]] = i < frame.params.size() ? frame.params[i] : std::string();
 		}
@@ -1105,8 +1110,15 @@ struct Engine::Impl {
 				spec.by = ObjectSpec::By::This;
 			} else if (startsFactor(c)) {
 				/* Object names can be concatenations: Pyramids writes
-				 * "go cd whichCard of stack VolumName&\"Wonder\"". */
-				spec.value = concatenation(c, frame);
+				 * "go cd whichCard of stack VolumName&\"Wonder\"". A
+				 * quoted name ends at its closing quote, though, so
+				 * "first line of field "FileName" & ".PICT"" doesn't
+				 * look for a field called "FileName.PICT". */
+				if (c.peek()->kind == Token::String) {
+					spec.value = factor(c, frame);
+				} else {
+					spec.value = concatenation(c, frame);
+				}
 				double n;
 				spec.by = toNumber(spec.value, n) ? ObjectSpec::By::Number : ObjectSpec::By::Name;
 			} else if (spec.type == ObjectSpec::Type::Card || spec.type == ObjectSpec::Type::Background) {
@@ -1407,6 +1419,13 @@ struct Engine::Impl {
 		return factor(c, f);
 	}
 
+	bool callExternal(Frame &f, const std::string &name, const std::vector<std::string> &args,
+			bool function, std::string &value, std::string &error) {
+		const std::string *it = variable(f, "it", false);
+		e.m_externalIt = it ? *it : std::string();
+		return host.external(name, args, function, value, error);
+	}
+
 	std::string factor(Cursor &c, Frame &f) {
 		const Token *t = c.peek();
 		if (!t) fail("Expected an expression here.");
@@ -1695,6 +1714,20 @@ struct Engine::Impl {
 		return buf;
 	}
 
+	bool mouseClick(Frame &f) {
+		if (host.mouseDown()) {
+			while (host.mouseDown()) host.pumpEvents();
+			f.clickSeen = host.mouseClickCount();
+			return true;
+		}
+		const unsigned long count = host.mouseClickCount();
+		if (count > f.clickSeen) {
+			f.clickSeen = count;
+			return true;
+		}
+		return false;
+	}
+
 	std::string globalProperty(const std::string &prop, const std::string &modifier, Frame &f) {
 		if (prop == "date") return dateString(modifier);
 		if (prop == "time") return timeString(modifier);
@@ -1720,6 +1753,7 @@ struct Engine::Impl {
 		if (prop == "lockmessages") return boolean(e.m_lockMessages);
 		if (prop == "lockscreen") return "false";
 		if (prop == "mouse") return host.mouseDown() ? "down" : "up";
+		if (prop == "mouseclick") return boolean(mouseClick(f));
 		if (prop == "diskspace") return std::to_string(host.freeDiskSpace());
 		/* HyperCard reports "done" once its sound playback finishes. ZacCard's
 		 * HyperCard `play` command accepts sound cues silently, so sounds are
@@ -1775,6 +1809,7 @@ struct Engine::Impl {
 			if (values.empty()) fail("Expected numbers here.");
 			return values;
 		};
+		if (name == "mouseclick") return boolean(mouseClick(f));
 		if (name == "fontexists") return boolean(host.fontExists(arg(0), arg(1)));
 		if (name == "resources") return {}; /* names come from the XCMD list */
 		if (name == "length") return std::to_string(arg(0).size());
@@ -1828,7 +1863,7 @@ struct Engine::Impl {
 			return value;
 		}
 		std::string externalError;
-		if (host.external(name, args, true, value, externalError)) {
+		if (callExternal(f, name, args, true, value, externalError)) {
 			if (!externalError.empty()) fail(externalError);
 			return value;
 		}
@@ -2020,6 +2055,32 @@ struct Engine::Impl {
 			 * accepting it silently lets cleanup handlers such as Pyramids'
 			 * "play stop" finish their work. */
 			c.pos = c.t.size();
+			return Flow::Normal;
+		}
+		if (name == "click") {
+			/* Scripted clicks press controls in stacks such as People at
+			 * Leisure's OK/loading panel. There is no synthetic pointer,
+			 * so accept the command and let the handler continue. */
+			c.pos = c.t.size();
+			return Flow::Normal;
+		}
+		if (name == "picture") {
+			/* HyperCard's external picture window (People at Leisure's
+			 * thumbnails and full-size images). The host records the
+			 * window name and properties; PICT decoding/drawing is not
+			 * available, so the window stays empty. */
+			const std::vector<std::string> args = argumentList(c, f);
+			endOfCommand(c, name);
+			const std::string file = args.size() > 0 ? args[0] : std::string();
+			const std::string source = args.size() > 1 && !args[1].empty()
+				? args[1] : std::string("file");
+			const std::string style = args.size() > 2 && !args[2].empty()
+				? args[2] : std::string("zoom");
+			const bool visible = args.size() > 3 ? truth(args[3]) : true;
+			const int depth = args.size() > 4 ? int(number(args[4])) : 0;
+			const bool floating = args.size() > 5 ? truth(args[5]) : false;
+			host.showPicture(file, source, style, visible, depth, floating);
+			e.m_result = "";
 			return Flow::Normal;
 		}
 		if (name == "find") {
@@ -2464,7 +2525,7 @@ struct Engine::Impl {
 		 * The host owns its execution; a refusal here preserves HyperCard's
 		 * usual error for a command nobody knows. */
 		std::string externalError;
-		if (host.external(name, args, false, value, externalError)) {
+		if (callExternal(f, name, args, false, value, externalError)) {
 			if (!externalError.empty()) fail(externalError);
 			e.m_result = value;
 			return Flow::Normal;
@@ -2511,7 +2572,7 @@ struct Engine::Impl {
 			return;
 		}
 		std::string externalError;
-		if (parsed && host.external(name, args, false, value, externalError)) {
+		if (parsed && callExternal(f, name, args, false, value, externalError)) {
 			if (!externalError.empty()) fail(externalError);
 			e.m_result = value;
 			return;
@@ -2817,6 +2878,7 @@ Result Engine::sendTextMessage(const std::string &message) {
 	Impl impl(*this);
 	if (m_depth == 0) m_steps = 0;
 	Frame frame;
+	frame.clickSeen = m_host.mouseClickCount();
 	frame.me = frame.target = m_host.thisCard();
 	frame.handler = "msg";
 	try {
@@ -2844,6 +2906,7 @@ Result Engine::runMessageBox(const std::string &line) {
 		return result;
 	}
 	Frame frame;
+	frame.clickSeen = m_host.mouseClickCount();
 	frame.me = frame.target = m_host.thisCard();
 	frame.handler = "msg";
 	try {
@@ -2890,6 +2953,7 @@ Result Engine::evaluate(const std::string &expression) {
 	Impl impl(*this);
 	m_steps = 0;
 	Frame frame;
+	frame.clickSeen = m_host.mouseClickCount();
 	frame.me = frame.target = m_host.thisCard();
 	try {
 		result.value = impl.evaluateText(expression, frame);

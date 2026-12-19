@@ -174,6 +174,70 @@ int main(int argc, char **argv) {
 		}
 	}
 
+	/* `repeat until the mouseClick` waits for a real click, as People at
+	 * Leisure's loading panel does, then carries on. */
+	{
+		StackOptions options;
+		options.firstCardScript = "on closeCard\rend closeCard";
+		options.stackScript =
+			"on openStack\r"
+			"  repeat until the mouseClick\r"
+			"  end repeat\r"
+			"  put \"clicked\" into field 1\r"
+			"end openStack";
+		const Bytes clickBytes = buildStack(options);
+		const QString clickPath = dir.path() + "/ClickWait.stack";
+		QFile file(clickPath);
+		CHECK(file.open(QIODevice::WriteOnly));
+		file.write(reinterpret_cast<const char *>(clickBytes.data()), qint64(clickBytes.size()));
+		file.close();
+		QTimer::singleShot(100, [] {
+			for (QWidget *top : QApplication::topLevelWidgets()) {
+				auto *w = dynamic_cast<ZacCardWindow *>(top);
+				if (w && w->windowTitle().startsWith("ClickWait")) {
+					click(w->cardView(), QPoint(250, 150));
+					return;
+				}
+			}
+		});
+		ZacCardWindow *waiter = ZacCardWindow::open(clickPath);
+		CHECK(waiter != nullptr);
+		if (waiter) {
+			const Part &field = waiter->background().parts[0];
+			CHECK(waiter->text(waiter->partRef(field, true)) == "clicked");
+			waiter->close();
+			QApplication::processEvents();
+		}
+	}
+
+	/* The Picture command records its window so setting its rect and
+	 * visibility (People at Leisure's openCard) succeeds without an error. */
+	{
+		StackOptions options;
+		options.stackScript =
+			"on openStack\r"
+			"  picture \"CD:Thumbs:One.PICT\",file,rect,false,32\r"
+			"  set the rect of window \"One.PICT\" to \"10,20,30,40\"\r"
+			"  set the visible of window \"One.PICT\" to true\r"
+			"  put the rect of window \"One.PICT\" into temp\r"
+			"  put temp & \"/\" & the visible of window \"One.PICT\" into field 1\r"
+			"end openStack";
+		const Bytes pictureBytes = buildStack(options);
+		const QString picturePath = dir.path() + "/PictureWindow.stack";
+		QFile file(picturePath);
+		CHECK(file.open(QIODevice::WriteOnly));
+		file.write(reinterpret_cast<const char *>(pictureBytes.data()), qint64(pictureBytes.size()));
+		file.close();
+		ZacCardWindow *pict = ZacCardWindow::open(picturePath);
+		CHECK(pict != nullptr);
+		if (pict) {
+			const Part &field = pict->background().parts[0];
+			CHECK(pict->text(pict->partRef(field, true)) == "10,20,30,40/true");
+			pict->close();
+			QApplication::processEvents();
+		}
+	}
+
 	/* Going to another stack window's next card must not send closeCard to
 	 * that window's old card: it was already closed when the window stopped
 	 * being active.  Pyramids' Home caches `whichOne` this way. */

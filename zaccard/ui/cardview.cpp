@@ -749,6 +749,7 @@ void CardView::deleteSelectedPart() {
 
 void CardView::mousePressEvent(QMouseEvent *e) {
 	if (e->button() != Qt::LeftButton) return;
+	m_window->noteMouseClick();
 	const QPoint pos = e->position().toPoint();
 	const uint16_t modifiers = macEventModifiers(e->modifiers());
 	if (!m_window->xcmdBusy()) {

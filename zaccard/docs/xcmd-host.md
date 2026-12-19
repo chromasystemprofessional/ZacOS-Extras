@@ -447,7 +447,9 @@ content pixmap and ZacCard prints it through its Qt print dialog. The QuickDraw
 `Pt2Rect` trap was
 added for `TextWindow`'s scrolling layout, and callback request 2 now answers
 `the version`/`the long version` so QuickTime-aware XCMDs get past their
-HyperCard version gate. The register Memory Manager trap `_HandAndHand`
+HyperCard version gate. ZacCard also passes the calling handler's `it`
+variable to the helper, so request 2 evaluates `item N of It` (People at
+Leisure's `BarButton` reads the ScrollBar rect that way). The register Memory Manager trap `_HandAndHand`
 (`$A9E4`) concatenates handles for `GetCaption` captions, and the PICT decoder
 draws direct-colour pictures such as Pyramids' main menu. QuickTime movies
 with legacy PCM audio tracks now play sound through the helper's per-screen

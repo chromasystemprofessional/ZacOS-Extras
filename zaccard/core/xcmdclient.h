@@ -42,7 +42,8 @@ public:
 	/* Replace the helper's loaded resource fork when `id` changes. */
 	bool loadFork(const std::string &id, const Bytes &fork, std::string &error);
 	bool invoke(const std::string &name, bool function,
-		const std::vector<std::string> &args, InvokeResult &result, std::string &error);
+		const std::vector<std::string> &args, InvokeResult &result, std::string &error,
+		const std::string &itValue = {});
 	/* Let an installed CopyBits patch composite its colour overlay over the
 	 * live 1-bit card bitmap (QuickDraw bit order, one bit per pixel). */
 	bool flush(int width, int height, int rowBytes, const Bytes &bits, std::string &error);

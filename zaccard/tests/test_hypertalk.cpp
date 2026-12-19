@@ -53,6 +53,7 @@ struct MockHost : Host {
 	Engine *engine = nullptr;
 	std::vector<std::string> log;
 	std::string externalName, externalValue, externalError;
+	std::string externalIt;
 	std::vector<std::string> externalArgs;
 	bool externalFunction = false;
 	int externalCalls = 0;
@@ -66,6 +67,8 @@ struct MockHost : Host {
 	bool windowVisibleResult = true;
 	std::string windowsList;
 	std::string windowVisibleQuery;
+	unsigned long clicks = 0;
+	bool clickOnPump = false;
 
 	ObjectRef button() { return { ObjectRef::Kind::Button, false, cards[size_t(current)].id, 1 }; }
 	ObjectRef card(int i) { return { ObjectRef::Kind::Card, false, cards[size_t(i)].id, 0 }; }
@@ -212,6 +215,13 @@ struct MockHost : Host {
 		return true;
 	}
 	void beep() override { beeps++; }
+	unsigned long mouseClickCount() const override { return clicks; }
+	void pumpEvents() override {
+		if (clickOnPump) {
+			clickOnPump = false;
+			clicks++;
+		}
+	}
 	std::string messageBox() override { return msg; }
 	void setMessageBox(const std::string &t) override { msg = t; }
 	void showMessageBox(bool) override {}
@@ -252,6 +262,7 @@ struct MockHost : Host {
 			bool function, std::string &value, std::string &error) override {
 		externalCalls++;
 		externalName = name;
+		externalIt = engine ? engine->externalIt() : std::string();
 		externalArgs = args;
 		externalFunction = function;
 		if (name == "zacexternal") {
@@ -601,11 +612,20 @@ static void testExternalDispatch() {
 	CHECK_EQ(host.externalName, "zacexternal");
 	CHECK(!host.externalFunction);
 
+	/* The handler's `it` variable reaches the XCMD helper, for EvalExpr
+	 * requests such as BarButton's "item 1 of It". */
+	host.engine = &e;
+	host.stackScript = "on probeIt\r  get \"42,277,469,289\"\r  zacexternal 3\rend probeIt";
+	r = e.send(host.stack(), "probeIt");
+	CHECK(r.ok);
+	CHECK_EQ(host.externalIt, "42,277,469,289");
+	host.engine = nullptr;
+
 	/* XFCN: an unknown function in an expression returns the host's value. */
 	r = e.evaluate("zacexternal(3)");
 	CHECK(r.ok);
 	CHECK_EQ(r.value, "42");
-	CHECK(host.externalCalls == 2);
+	CHECK(host.externalCalls == 3);
 	CHECK(host.externalFunction);
 
 	/* A host error fails the script with the host's message. */
@@ -770,6 +790,40 @@ static void testDeleteOutOfRangeAndMenu() {
 	CHECK_EQ(host.msg, "G024");
 }
 
+static void testMouseClickAndPicture() {
+	MockHost host;
+	Engine e(host);
+	host.engine = &e;
+	/* A click before the handler starts doesn't count; a click while it
+	 * runs exits `repeat until the mouseClick`. */
+	host.clicks = 4;
+	CHECK_EQ(eval(e, "the mouseClick"), "false");
+	host.clicks = 0;
+	host.clickOnPump = true;
+	host.stackScript =
+		"on waitClick\r"
+		"  repeat until the mouseClick\r"
+		"  end repeat\r"
+		"  put \"clicked\" into msg\r"
+		"end waitClick";
+	Result r = e.send(host.stack(), "waitClick");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "clicked");
+
+	/* A quoted field name ends at its quote: the "&" belongs to the
+	 * expression, not the field name (People at Leisure's openCard). */
+	host.fieldText = "alpha beta";
+	CHECK_EQ(eval(e, "first line of field \"Notes\" & \".PICT\""), "alpha beta.PICT");
+
+	/* Scripted click and the Picture command are accepted; Picture sets
+	 * the result empty and is dispatched to the host. */
+	r = e.runMessageBox("click at 443,310");
+	CHECK(r.ok);
+	r = e.runMessageBox("picture \"CD:Thumbs:One.PICT\",file,rect,false,32");
+	CHECK(r.ok);
+	CHECK_EQ(eval(e, "the result"), "");
+}
+
 static void testTextWindowVisibleHelper() {
 	MockHost host;
 	Engine e(host);
@@ -812,6 +866,7 @@ int main() {
 	testPlaySoundCommand();
 	testXcmdWindows();
 	testDeleteOutOfRangeAndMenu();
+	testMouseClickAndPicture();
 	testTextWindowVisibleHelper();
 	if (failures) {
 		fprintf(stderr, "%d failure(s)\n", failures);

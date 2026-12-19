@@ -98,6 +98,11 @@ silent no-ops, and the first visible stack opened at launch receives `startUp`.
 HyperTalk also accepts two-argument `doMenu` through stack handlers, dispatches
 `escape` on the Escape key, treats out-of-range `delete chunk` as a no-op,
 parses `the visible of window <name> is true` without swallowing `is true`,
+ends a quoted object name before a following `&` (so
+`first line of field "FileName" & ".PICT"` names the field `FileName`),
+implements `the mouseClick` (latching a click made while the current handler
+runs), accepts scripted `click` and `picture` commands (recording picture
+windows' names, rects and visibility without drawing their PICT files),
 shares `push card`/`pop card` across stack windows so Help's Back button
 returns to the previous card, and keeps a background window's old card from
 receiving `closeCard` when navigation moves it to another card (preserving
@@ -271,11 +276,13 @@ at a local copy (test `zaccard-render`).
   New Features stack's AddColor XCMD is not loaded.
 - No script debugger, tracing or variable watcher (scripts are edited and
   checked in the Info boxes). The remaining HyperTalk commands are
-  `open`, `edit`, `click`, `drag`, `type`, `dial`, `play`, `flash`,
-  `palette`, `picture`, `convert`, `export`, `import`, `debug`, `read` and
-  `write`; `select` is accepted as a no-op, as are `start`/`stop using`.
-  `choose` switches ZacCard's tool. `doMenu` drives a stack's own menu and
-  the common built-in card commands.
+  `open`, `edit`, `drag`, `type`, `dial`, `play`, `flash`,
+  `palette`, `convert`, `export`, `import`, `debug`, `read` and
+  `write`; `select` is accepted as a no-op, as are `start`/`stop using` and
+  scripted `click`. `picture` records its window's name, rect and visibility
+  for scripts but does not draw the PICT file. `choose` switches ZacCard's
+  tool. `doMenu` drives a stack's own menu and the common built-in card
+  commands.
 - Sounds (`snd `) and PICT resources are not drawn; AddColor rectangles,
   buttons and fields are drawn, but color PICT objects and PICT scaling are
   still missing.
