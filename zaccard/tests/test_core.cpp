@@ -5,6 +5,7 @@
 #include "macfile.h"
 #include "hfsvolume.h"
 #include "resources.h"
+#include "snd.h"
 #include "stack.h"
 #include "stackbuilder.h"
 
@@ -432,6 +433,102 @@ static void testMountedHfs() {
 	CHECK(!source.empty());
 }
 
+static void putBE16(Bytes &b, int value) {
+	b.push_back(uint8_t((value >> 8) & 0xFF));
+	b.push_back(uint8_t(value & 0xFF));
+}
+
+static void putBE32(Bytes &b, uint32_t value) {
+	b.push_back(uint8_t(value >> 24));
+	b.push_back(uint8_t((value >> 16) & 0xFF));
+	b.push_back(uint8_t((value >> 8) & 0xFF));
+	b.push_back(uint8_t(value & 0xFF));
+}
+
+/* A format-2 snd resource with a CmpSoundHeader and MACE packets. */
+static Bytes makeMaceSnd(bool sixToOne, const Bytes &packets, bool fixedFormat = false) {
+	Bytes b;
+	putBE16(b, 2);    /* format 2 */
+	putBE16(b, 0);    /* reference count */
+	putBE16(b, 1);    /* one command */
+	putBE16(b, 0x8050);
+	putBE16(b, 0);
+	putBE32(b, 14);   /* header offset */
+	putBE32(b, 0);    /* samplePtr */
+	putBE32(b, 1);    /* channels */
+	putBE32(b, 0x56EE8BA3); /* 22254.5 Hz */
+	putBE32(b, 0);    /* loopStart */
+	putBE32(b, 0);    /* loopEnd */
+	b.push_back(0xFE); /* cmpSH */
+	b.push_back(0x3C);
+	const size_t packetBytes = sixToOne ? 1 : 2;
+	putBE32(b, uint32_t(packets.size() / packetBytes));
+	for (int i = 0; i < 10; i++) b.push_back(0); /* AIFFSampleRate */
+	putBE32(b, 0);    /* markerChunk */
+	putBE32(b, fixedFormat ? fourCC(sixToOne ? "MAC6" : "MAC3") : 0);
+	putBE32(b, 0);    /* futureUse2 */
+	putBE32(b, 0);    /* stateVars */
+	putBE32(b, 0);    /* leftOverSamples */
+	putBE16(b, fixedFormat ? 0xFFFF : (sixToOne ? 4 : 3));
+	putBE16(b, sixToOne ? 8 : 16);
+	putBE16(b, sixToOne ? 13 : 11);
+	putBE16(b, 8);
+	b.insert(b.end(), packets.begin(), packets.end());
+	return b;
+}
+
+static void testSnd() {
+	/* MACE 3:1 packet expansion (two input packets -> 12 samples). */
+	DecodedSndResource out;
+	const Bytes mace3 = { 0x2F, 0x85, 0x81, 0x32 };
+	CHECK(decodeSndResource(makeMaceSnd(false, mace3), out));
+	CHECK(out.rateHz == 22254);
+	const Bytes expect3 = { 127, 128, 129, 127, 128, 126, 127, 128, 124, 129, 124, 128 };
+	CHECK(out.samples == expect3);
+
+	/* MACE 6:1 packet expansion (six input packets -> 36 samples). */
+	const Bytes mace6 = { 0xE0, 0x1F, 0xAA, 0x55, 0x00, 0x07 };
+	CHECK(decodeSndResource(makeMaceSnd(true, mace6), out));
+	CHECK(out.samples.size() == 36);
+	const Bytes expect6 = { 127, 127, 127, 128, 128, 128, 128, 128, 128, 127, 127, 127,
+		127, 127, 127, 127, 128, 128, 129, 129, 129, 128, 127, 126, 125, 126, 127, 128,
+		128, 128, 128, 128, 128, 128, 128, 128 };
+	CHECK(out.samples == expect6);
+
+	/* fixedCompression uses the format OSType ('MAC6'). */
+	CHECK(decodeSndResource(makeMaceSnd(true, mace6, true), out));
+	CHECK(out.samples.size() == 36);
+
+	/* Farallon SoundEdit's proprietary 4:1/8:1 compression IDs are not MACE. */
+	Bytes other = makeMaceSnd(true, mace6);
+	other[14 + 56] = 0x02;
+	other[14 + 57] = 0x00;
+	other[14 + 60] = 0;
+	other[14 + 61] = 0;
+	CHECK(!decodeSndResource(other, out));
+
+	/* An uncompressed format-2 standard sound header. */
+	Bytes std;
+	putBE16(std, 2);
+	putBE16(std, 0);
+	putBE16(std, 1);
+	putBE16(std, 0x8050);
+	putBE16(std, 0);
+	putBE32(std, 14);
+	putBE32(std, 0);
+	putBE32(std, 4);
+	putBE32(std, 0x56EE8BA3);
+	putBE32(std, 0);
+	putBE32(std, 0);
+	std.push_back(0x00);
+	std.push_back(0x3C);
+	const Bytes pcm = { 0x80, 0x90, 0xA0, 0xB0 };
+	std.insert(std.end(), pcm.begin(), pcm.end());
+	CHECK(decodeSndResource(std, out));
+	CHECK(out.rateHz == 22254);
+	CHECK(out.samples == pcm);
+}
+
 int main() {
 	testReader();
 	testMasterBlockRound();
@@ -443,6 +540,7 @@ int main() {
 	testContainers();
 	testRsrcFolder();
 	testDamage();
+	testSnd();
 	if (failures) {
 		fprintf(stderr, "%d failure(s)\n", failures);
 		return 1;
