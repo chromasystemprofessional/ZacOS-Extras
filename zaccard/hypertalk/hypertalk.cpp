@@ -1040,7 +1040,7 @@ const std::set<std::string> kBuiltinCommands = {
 
 const std::set<std::string> kOneArgFunctions = {
 	"length", "abs", "sqrt", "round", "trunc", "random", "chartonum", "numtochar", "value",
-	"sin", "cos", "tan", "atan", "exp", "exp1", "exp2", "ln", "ln1", "log2",
+	"sin", "cos", "tan", "atan", "exp", "exp1", "exp2", "ln", "ln1", "log2", "param",
 };
 
 const std::set<std::string> kQuietGlobals = {
@@ -1069,6 +1069,7 @@ const std::map<std::string, std::string> &wordConstants() {
 struct Engine::Impl {
 	Engine &e;
 	Host &host;
+	std::set<std::string> intercepting;
 
 	explicit Impl(Engine &engine) : e(engine), host(engine.m_host) {}
 
@@ -2474,6 +2475,36 @@ struct Engine::Impl {
 		}
 		if (name == "next" && c.accept("repeat")) {
 			return Flow::NextRepeat;
+		}
+		/* HyperCard sends command statements up the message path as
+		 * messages; a handler can intercept the command and either stop it
+		 * or `pass` it on to HyperCard's built-in action. */
+		static const std::set<std::string> kNotIntercepted = {
+			"send", "do", "domenu",
+		};
+		const bool interceptable = (kBuiltinCommands.count(name) || kUnsupportedCommands.count(name))
+			&& !kNotIntercepted.count(name) && !intercepting.count(name);
+		if (interceptable) {
+			std::vector<std::string> rawArgs;
+			for (size_t i = c.pos; i < c.t.size(); i++) {
+				const Token &token = c.t[i];
+				if (token.kind == Token::Newline) continue;
+				rawArgs.push_back(token.text);
+			}
+			std::string value;
+			intercepting.insert(name);
+			bool handled = false;
+			try {
+				handled = dispatch(f.me, name, rawArgs, false, f.target, value);
+			} catch (...) {
+				intercepting.erase(name);
+				throw;
+			}
+			intercepting.erase(name);
+			if (handled) {
+				e.m_result = value;
+				return Flow::Normal;
+			}
 		}
 		if (name == "put") {
 			const std::string value = expression(c, f);

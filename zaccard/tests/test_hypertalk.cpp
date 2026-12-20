@@ -682,6 +682,45 @@ static void testHandlers() {
 	if (!r.ok) fprintf(stderr, "  %s (line %d)\n", r.error.c_str(), r.errorLine);
 	CHECK_EQ(host.msg, "12,4,x");
 
+	/* Handlers can intercept built-in commands; passing runs the built-in. */
+	host.beeps = 0;
+	host.stackScript = "on beep\r  put \"caught\" into msg\r  pass beep\rend beep";
+	host.buttonScript = "on mouseUp\r  beep\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.beeps == 1);
+	CHECK_EQ(host.msg, "caught");
+	host.beeps = 0;
+	host.msg.clear();
+	host.stackScript = "on beep\r  put \"swallowed\" into msg\rend beep";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.beeps == 0);
+	CHECK_EQ(host.msg, "swallowed");
+	host.stackScript =
+		"on set\r"
+		"  if the param of 1 is \"userlevel\" and the param of 3 is \"1\" then\r"
+		"    put \"caught set\" into msg\r"
+		"    exit set\r"
+		"  end if\r"
+		"  pass set\r"
+		"end set";
+	host.buttonScript = "on mouseUp\r  set userlevel to 1\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "caught set");
+	CHECK_EQ(eval(e, "the userLevel"), "5");
+	host.buttonScript = "on mouseUp\r  set userlevel to 3\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK_EQ(eval(e, "the userLevel"), "3");
+	host.stackScript = "on go\r  put \"going\" into msg\r  pass go\rend go";
+	host.current = 0;
+	host.buttonScript = "on mouseUp\r  go next card\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.current == 1);
+	CHECK_EQ(host.msg, "going");
+	host.stackScript.clear();
+	host.current = 0;
+
 	/* if / else if / else blocks */
 	host.buttonScript =
 		"on choose n\r"

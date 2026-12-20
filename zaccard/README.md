@@ -294,6 +294,9 @@ at a local copy (test `zaccard-render`).
     argument) before HyperCard's built-in action; `push card` and `pop card`
     cross stack windows. `edit script of object` opens the matching Info box
     (card, background, stack, button or field) for editing its script.
+  - Command statements are sent up the message path before ZacCard's
+    built-in action, so handlers can intercept commands and `pass` to let
+    them through; `the param of n` / `param(n)` see the raw command words.
   - `go home` and `go help` open Apple's Home and Help stacks when they are
     next to the current stack (or in `ZACCARD_STACK_PATH`); otherwise
     ZacCard's own Home and Help windows. `go stack "name"` opens a stack by
@@ -379,7 +382,6 @@ at a local copy (test `zaccard-render`).
 - HyperTalk gaps:
   - `go home`, `go help` and `go stack "name"` open other stacks; object
     references reach cards, backgrounds and parts in other open stacks.
-  - Most built-in commands can't be intercepted by handlers (`doMenu` can).
   - Unsupported commands say so in an error.
 - Not supported: Private Access stacks, launching classic Mac applications,
   and the script editor or debugger.
