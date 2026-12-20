@@ -284,6 +284,7 @@ struct BlockParser {
 
 Script compile(const std::string &text) {
 	Script script;
+	script.source = text;
 	BlockParser bp;
 	Line current;
 	for (Token &t : tokenize(text)) {
@@ -524,6 +525,7 @@ struct Frame {
 	std::set<std::string> globals;
 	std::vector<std::string> params;
 	std::string handler;
+	std::string scriptText;
 	std::string returnValue;
 	int line = 0;
 	/* "the mouseClick" is true once for a click that happened while this
@@ -1130,6 +1132,7 @@ struct Engine::Impl {
 					frame.target = target;
 					frame.params = args;
 					frame.handler = message;
+					frame.scriptText = script->source;
 					const Flow flow = run(*handler, frame);
 					if (flow != Flow::Pass) {
 						value = frame.returnValue;
@@ -1159,6 +1162,7 @@ struct Engine::Impl {
 					frame.target = target;
 					frame.params = args;
 					frame.handler = message;
+					frame.scriptText = script->source;
 					const Flow flow = run(*handler, frame);
 					if (flow != Flow::Pass) {
 						value = frame.returnValue;
@@ -1189,6 +1193,7 @@ struct Engine::Impl {
 						frame.target = target;
 						frame.params = args;
 						frame.handler = message;
+						frame.scriptText = slot.second->source;
 						const Flow flow = run(*handler, frame);
 						if (flow != Flow::Pass) {
 							value = frame.returnValue;
@@ -1199,6 +1204,36 @@ struct Engine::Impl {
 			}
 		}
 		return finish(false);
+	}
+
+	void applyDebugAction(DebugAction action, int depth) {
+		switch (action) {
+		case DebugAction::Continue:
+			e.m_debugStepping = false;
+			e.m_debugTrace = false;
+			break;
+		case DebugAction::Step:
+			e.m_debugStepping = true;
+			e.m_debugTrace = false;
+			e.m_debugStepDepth = depth;
+			break;
+		case DebugAction::Trace:
+			e.m_debugStepping = true;
+			e.m_debugTrace = true;
+			e.m_debugStepDepth = depth;
+			break;
+		case DebugAction::Stop:
+			e.m_debugStepping = false;
+			e.m_debugTrace = false;
+			fail("The script was stopped.");
+		}
+	}
+
+	void debugPause(Frame &frame, const std::string &reason) {
+		if (e.m_userLevel < 5) return;
+		const DebugAction action = host.debugBreak(frame.me, frame.handler,
+			frame.line, frame.scriptText, reason);
+		applyDebugAction(action, e.m_depth);
 	}
 
 	Flow run(const Handler &handler, Frame &frame) {
@@ -1249,6 +1284,10 @@ struct Engine::Impl {
 
 	Flow statement(const Stmt &stmt, Frame &frame) {
 		frame.line = stmt.line;
+		if (e.m_debugStepping && e.m_userLevel >= 5
+				&& (e.m_debugTrace || e.m_depth <= e.m_debugStepDepth)) {
+			debugPause(frame, "step");
+		}
 		step();
 		if (stmt.kind == Stmt::If) {
 			Cursor c{ stmt.tokens };
@@ -3440,6 +3479,7 @@ struct Engine::Impl {
 				fail("Can't understand arguments of command debug.");
 			}
 			endOfCommand(c, name);
+			debugPause(f, "checkpoint");
 			e.m_result = "";
 			return Flow::Normal;
 		}
@@ -4199,6 +4239,8 @@ Result Engine::send(const ObjectRef &target, const std::string &message,
 	Impl impl(*this);
 	if (m_depth == 0) {
 		m_steps = 0;
+		m_debugStepping = false;
+		m_debugTrace = false;
 	}
 	try {
 		result.handled = impl.dispatch(target, lower(message), args, false, target, result.value);
@@ -4213,11 +4255,16 @@ Result Engine::send(const ObjectRef &target, const std::string &message,
 Result Engine::sendTextMessage(const std::string &message) {
 	Result result;
 	Impl impl(*this);
-	if (m_depth == 0) m_steps = 0;
+	if (m_depth == 0) {
+		m_steps = 0;
+		m_debugStepping = false;
+		m_debugTrace = false;
+	}
 	Frame frame;
 	frame.clickSeen = m_host.mouseClickCount();
 	frame.me = frame.target = m_host.thisCard();
 	frame.handler = "msg";
+	frame.scriptText = message;
 	try {
 		impl.sendText(message, frame.me, frame);
 		result.handled = true;
@@ -4234,6 +4281,8 @@ Result Engine::runMessageBox(const std::string &line) {
 	Result result;
 	Impl impl(*this);
 	m_steps = 0;
+	m_debugStepping = false;
+	m_debugTrace = false;
 	const std::vector<Token> tokens = tokenize(line);
 	std::vector<Token> statement;
 	for (const Token &t : tokens) {
@@ -4246,6 +4295,7 @@ Result Engine::runMessageBox(const std::string &line) {
 	frame.clickSeen = m_host.mouseClickCount();
 	frame.me = frame.target = m_host.thisCard();
 	frame.handler = "msg";
+	frame.scriptText = line;
 	try {
 		const Token &first = statement[0];
 		bool isCommand = first.kind == Token::Word
@@ -4298,6 +4348,8 @@ Result Engine::evaluate(const std::string &expression) {
 	Result result;
 	Impl impl(*this);
 	m_steps = 0;
+	m_debugStepping = false;
+	m_debugTrace = false;
 	Frame frame;
 	frame.clickSeen = m_host.mouseClickCount();
 	frame.me = frame.target = m_host.thisCard();

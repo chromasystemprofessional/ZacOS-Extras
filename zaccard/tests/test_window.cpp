@@ -2106,6 +2106,64 @@ int main(int argc, char **argv) {
 		CHECK(w->runMessageBox("the visible of window \"Variable Watcher\"").value == "false");
 		w->stack().script = savedScript;
 	}
+
+	/* Debugger checkpoint pauses in a nested event loop, displays the script
+	 * line, and Step/Continue buttons advance execution. */
+	{
+		StackOptions options;
+		options.stackScript = "on openStack\rend openStack";
+		options.firstCardScript =
+			"on runDebug\r"
+			"  debug checkpoint\r"
+			"  put \"one\" into msg\r"
+			"  put \"two\" into msg\r"
+			"end runDebug";
+		const Bytes raw = buildStack(options);
+		const QString path = dir.path() + "/Debugger.stack";
+		QFile file(path);
+		CHECK(file.open(QIODevice::WriteOnly));
+		file.write(reinterpret_cast<const char *>(raw.data()), qint64(raw.size()));
+		file.close();
+		ZacCardWindow *dw = ZacCardWindow::open(path);
+		CHECK(dw != nullptr);
+		if (dw) {
+			std::vector<int> rows;
+			QTimer driver;
+			driver.setInterval(5);
+			QObject::connect(&driver, &QTimer::timeout, [&] {
+				QWidget *dbg = nullptr;
+				for (QWidget *top : QApplication::topLevelWidgets()) {
+					if (top->objectName() == "debuggerWindow" && top->isVisible()) dbg = top;
+				}
+				if (!dbg) return;
+				auto *list = dbg->findChild<QListWidget *>("debuggerList");
+				auto *step = dbg->findChild<QPushButton *>("debuggerStep");
+				auto *cont = dbg->findChild<QPushButton *>("debuggerContinue");
+				if (!list || !step || !cont) return;
+				const int row = list->currentRow();
+				if (rows.empty() || rows.back() != row) rows.push_back(row);
+				if (row <= 2) step->click();
+				else cont->click();
+			});
+			driver.start();
+			const hypertalk::Result r = dw->sendMessage(dw->thisCard(), "runDebug", {}, true);
+			driver.stop();
+			CHECK(r.ok);
+			CHECK(dw->messageBox() == "two");
+			CHECK(rows.size() == 3);
+			if (rows.size() == 3) {
+				CHECK(rows[0] == 1 && rows[1] == 2 && rows[2] == 3);
+			}
+			QWidget *dbg = nullptr;
+			for (QWidget *top : QApplication::topLevelWidgets()) {
+				if (top->objectName() == "debuggerWindow") dbg = top;
+			}
+			CHECK(dbg == nullptr || !dbg->isVisible());
+			dw->close();
+			QApplication::processEvents();
+		}
+	}
+
 	w->close();
 	QApplication::processEvents();
 	if (failures) {

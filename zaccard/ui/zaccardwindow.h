@@ -22,6 +22,7 @@
 #include <vector>
 
 class QAction;
+class QEventLoop;
 class QLabel;
 class QListWidget;
 class QMenu;
@@ -246,6 +247,9 @@ public:
 		const std::string &message, const std::vector<std::string> &args,
 		bool function, bool handled) override;
 	void traceVariable(const std::string &name, const std::string &value, bool global) override;
+	zaccard::hypertalk::DebugAction debugBreak(const zaccard::hypertalk::ObjectRef &object,
+		const std::string &handler, int line, const std::string &script,
+		const std::string &reason) override;
 	std::string beginPrinting(bool report, bool withDialog,
 		const std::string &templateName) override;
 	std::string endPrinting() override;
@@ -410,6 +414,15 @@ private:
 		std::string &value);
 	bool setWatcherWindowProperty(const std::string &name, const std::string &prop,
 		const std::string &value, std::string &error);
+	QPointer<QWidget> m_debugger;
+	QListWidget *m_debuggerList = nullptr;
+	QLabel *m_debuggerStatus = nullptr;
+	QEventLoop *m_debuggerLoop = nullptr;
+	zaccard::hypertalk::DebugAction m_debuggerAction =
+		zaccard::hypertalk::DebugAction::Continue;
+	bool m_debuggerPaused = false;
+	void ensureDebugger();
+	void finishDebugBreak(zaccard::hypertalk::DebugAction action);
 	bool m_addColorActive = false;
 	int m_addColorMode = 1;
 	QLabel *m_groupStatus = nullptr;

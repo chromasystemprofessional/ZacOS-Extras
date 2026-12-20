@@ -187,7 +187,10 @@ at a local copy (test `zaccard-render`).
   be shown/hidden with `show/hide [window] "…"`, keep the last 150 messages
   (handled/unhandled, with `hideIdle`/`hideUnused` filters), and display
   globals/locals updated as scripts assign them (`rect`, `loc`, `hBarLoc`,
-  `vBarLoc` are readable/settable).
+  `vBarLoc` are readable/settable). `debug checkpoint` (at userLevel 5) opens
+  a native Debugger window showing the handler's script at the current line;
+  Continue, Step, Trace and Stop drive the interpreter, with Step pausing at
+  the next statement and Trace pausing inside called handlers.
 - Key-event commands: `keyDown`, `commandKeyDown`, `controlKey`,
   `functionKey`, `arrowKey`, `enterInField`, `returnInField`, `enterKey`,
   `returnKey` and `tabKey` dispatch their messages and fall back to built-in
@@ -415,11 +418,12 @@ at a local copy (test `zaccard-render`).
   resources/files with the basic color paint tools, while the AddColor
   scripting database, PICT display/previews and color-redraw transitions
   work.
-- Native Message Watcher/Variable Watcher windows are implemented, but
-  interactive breakpoint stepping/pausing is not: `debug checkpoint` is a
-  no-op and the `debugger`, `messageWatcher`, `variableWatcher` and
-  `traceDelay` properties only keep their values. `edit script of object`
-  opens the object's Info box for its script. `palette` opens the native
+- Native Message Watcher/Variable Watcher windows and the Debugger window
+  are implemented, with `debug checkpoint` pausing and Continue/Step/Trace/
+  Stop controls; the `debugger`, `messageWatcher`, `variableWatcher` and
+  `traceDelay` properties keep their values (traceDelay is not applied to
+  stepping). `edit script of object` opens the object's Info box for its
+  script. `palette` opens the native
   Super Grouper and Window Manager palettes and accepts other palette
   names and points as no-ops; `start`/`stop using` are accepted, as is
   screen locking. `choose` switches ZacCard's tool. `doMenu` drives a
@@ -447,8 +451,7 @@ at a local copy (test `zaccard-render`).
   - `go home`, `go help` and `go stack "name"` open other stacks; object
     references reach cards, backgrounds and parts in other open stacks.
   - Unsupported commands say so in an error.
-- Not supported: Private Access stacks, launching classic Mac applications,
-  and the script editor or debugger.
+- Not supported: Private Access stacks and launching classic Mac applications.
 
 ## Build and test
 

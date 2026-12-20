@@ -22,6 +22,7 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -5241,6 +5242,116 @@ void ZacCardWindow::showAddColorPalette() {
 	m_addColorPalette = panel;
 	m_addColorActive = true;
 	updateAddColorPalette();
+}
+
+void ZacCardWindow::ensureDebugger() {
+	if (m_debugger) return;
+	auto *panel = new QWidget(this, Qt::Tool | Qt::WindowStaysOnTopHint);
+	panel->setObjectName("debuggerWindow");
+	panel->setWindowTitle("Debugger");
+	panel->setAttribute(Qt::WA_DeleteOnClose);
+	auto *layout = new QVBoxLayout(panel);
+	layout->setContentsMargins(5, 5, 5, 5);
+	layout->setSpacing(4);
+	auto *status = new QLabel("Paused.", panel);
+	status->setObjectName("debuggerStatus");
+	status->setWordWrap(true);
+	layout->addWidget(status);
+	auto *list = new QListWidget(panel);
+	list->setObjectName("debuggerList");
+	list->setFont(QFont("Nimbus Mono PS", 10));
+	list->setMinimumSize(440, 240);
+	layout->addWidget(list, 1);
+	auto *buttons = new QHBoxLayout;
+	const auto addButton = [&](const char *text, const char *name, DebugAction action) {
+		auto *button = new QPushButton(QString::fromLatin1(text), panel);
+		button->setObjectName(name);
+		QObject::connect(button, &QPushButton::clicked, panel,
+			[this, action] { finishDebugBreak(action); });
+		buttons->addWidget(button);
+		return button;
+	};
+	addButton("Continue", "debuggerContinue", DebugAction::Continue);
+	addButton("Step", "debuggerStep", DebugAction::Step);
+	addButton("Trace", "debuggerTrace", DebugAction::Trace);
+	addButton("Stop", "debuggerStop", DebugAction::Stop);
+	buttons->addStretch(1);
+	layout->addLayout(buttons);
+	m_debugger = panel;
+	m_debuggerList = list;
+	m_debuggerStatus = status;
+	QObject::connect(panel, &QObject::destroyed, this, [this] {
+		m_debuggerList = nullptr;
+		m_debuggerStatus = nullptr;
+		if (m_debuggerPaused) {
+			m_debuggerAction = DebugAction::Continue;
+			m_debuggerPaused = false;
+			if (m_debuggerLoop) m_debuggerLoop->quit();
+		}
+	});
+}
+
+void ZacCardWindow::finishDebugBreak(DebugAction action) {
+	m_debuggerAction = action;
+	m_debuggerPaused = false;
+	if (m_debuggerLoop) m_debuggerLoop->quit();
+	if (m_debugger && (action == DebugAction::Continue || action == DebugAction::Stop)) {
+		m_debugger->hide();
+	}
+}
+
+DebugAction ZacCardWindow::debugBreak(const ObjectRef &object, const std::string &handler,
+		int line, const std::string &script, const std::string &reason) {
+	ensureDebugger();
+	if (!m_debugger) return DebugAction::Continue;
+	std::string objectName;
+	property(object, "name", objectName);
+	std::string kind = "HyperCard";
+	switch (object.kind) {
+	case ObjectRef::Kind::Button: kind = "Button"; break;
+	case ObjectRef::Kind::Field: kind = "Field"; break;
+	case ObjectRef::Kind::Card: kind = "Card"; break;
+	case ObjectRef::Kind::Background: kind = "Background"; break;
+	case ObjectRef::Kind::Stack: kind = "Stack"; break;
+	case ObjectRef::Kind::Family: kind = "Family"; break;
+	case ObjectRef::Kind::None: break;
+	}
+	if (m_debuggerStatus) {
+		QString status = reason == "checkpoint" ? "Checkpoint" : "Paused";
+		status += QString(" in %1").arg(toQString(handler));
+		if (!objectName.empty()) {
+			status += QString(" of %1 \"%2\"").arg(toQString(kind), toQString(objectName));
+		}
+		status += QString(" (line %1)").arg(line);
+		m_debuggerStatus->setText(status);
+	}
+	if (m_debuggerList) {
+		m_debuggerList->clear();
+		QString text = toQString(script);
+		text.replace('\r', '\n');
+		const QStringList lines = text.split('\n');
+		if (lines.size() == 1 && lines[0].isEmpty()) {
+			m_debuggerList->addItem("(no script text)");
+		} else {
+			for (const QString &sourceLine : lines) m_debuggerList->addItem(sourceLine);
+			const int row = std::clamp(line - 1, 0, m_debuggerList->count() - 1);
+			m_debuggerList->setCurrentRow(row);
+			if (QListWidgetItem *item = m_debuggerList->item(row)) {
+				m_debuggerList->scrollToItem(item);
+			}
+		}
+	}
+	m_debugger->show();
+	m_debugger->raise();
+	m_debugger->activateWindow();
+	m_debuggerAction = DebugAction::Continue;
+	m_debuggerPaused = true;
+	QEventLoop loop;
+	m_debuggerLoop = &loop;
+	if (m_debuggerPaused) loop.exec();
+	m_debuggerLoop = nullptr;
+	m_debuggerPaused = false;
+	return m_debuggerAction;
 }
 
 namespace {

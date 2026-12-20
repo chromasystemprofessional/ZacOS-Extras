@@ -78,6 +78,10 @@ struct MockHost : Host {
 	std::string typedText;
 	bool typedCommandKey = false;
 	int flashCalls = 0, flashTimes = 0;
+	int debugBreakCalls = 0;
+	std::vector<DebugAction> debugActions;
+	std::vector<std::string> debugReasons, debugScripts, debugHandlers;
+	std::vector<int> debugLines;
 	int dialCalls = 0;
 	std::string dialNumber, dialModemCommands;
 	bool dialModem = false;
@@ -371,6 +375,16 @@ struct MockHost : Host {
 	void flash(int times) override {
 		flashCalls++;
 		flashTimes = times;
+	}
+	DebugAction debugBreak(const ObjectRef &, const std::string &handler,
+			int line, const std::string &script, const std::string &reason) override {
+		debugBreakCalls++;
+		debugHandlers.push_back(handler);
+		debugLines.push_back(line);
+		debugScripts.push_back(script);
+		debugReasons.push_back(reason);
+		if (debugBreakCalls - 1 < int(debugActions.size())) return debugActions[size_t(debugBreakCalls - 1)];
+		return DebugAction::Continue;
 	}
 	void dial(const std::string &number, bool modem,
 			const std::string &modemCommands) override {
@@ -968,12 +982,49 @@ static void testHandlers() {
 	CHECK(r.ok && host.dialCalls == 2 && host.dialNumber == "493-996-1010"
 		&& host.dialModem && host.dialModemCommands == "ATDT");
 
-	/* debug checkpoint runs as a no-op until a script debugger exists. */
+	/* debug checkpoint pauses the script through the host debugger; Continue
+	 * resumes, Step pauses on the next statement, and low user levels ignore
+	 * checkpoints. */
+	e.runMessageBox("set the userLevel to 5");
 	host.msg.clear();
+	host.debugBreakCalls = 0;
+	host.debugActions.clear();
 	host.buttonScript = "on mouseUp\r  debug checkpoint\r  put \"after\" into msg\rend mouseUp";
 	r = e.send(host.button(), "mouseUp");
 	CHECK(r.ok);
 	CHECK_EQ(host.msg, "after");
+	CHECK(host.debugBreakCalls == 1);
+	CHECK(host.debugReasons.size() == 1 && host.debugReasons[0] == "checkpoint");
+	CHECK(host.debugHandlers.size() == 1 && host.debugHandlers[0] == "mouseup");
+	CHECK(host.debugLines.size() == 1 && host.debugLines[0] == 2);
+	CHECK(!host.debugScripts.empty() && host.debugScripts[0].find("debug checkpoint") != std::string::npos);
+	host.msg.clear();
+	host.debugBreakCalls = 0;
+	host.debugReasons.clear();
+	host.debugLines.clear();
+	host.debugActions = { DebugAction::Step, DebugAction::Continue };
+	host.buttonScript = "on mouseUp\r  debug checkpoint\r  put \"one\" into msg\r  put \"two\" into msg\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "two");
+	CHECK(host.debugBreakCalls == 2);
+	CHECK(host.debugReasons.size() == 2 && host.debugReasons[0] == "checkpoint"
+		&& host.debugReasons[1] == "step");
+	CHECK(host.debugLines.size() == 2 && host.debugLines[0] == 2 && host.debugLines[1] == 3);
+	host.debugBreakCalls = 0;
+	host.debugActions = { DebugAction::Stop };
+	host.buttonScript = "on mouseUp\r  debug checkpoint\r  put \"stopped\" into msg\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(!r.ok && r.error == "The script was stopped.");
+	CHECK(host.debugBreakCalls == 1);
+	host.debugBreakCalls = 0;
+	host.debugActions.clear();
+	host.msg.clear();
+	host.buttonScript = "on mouseUp\r  set the userLevel to 4\r  debug checkpoint\r  put \"low\" into msg\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.debugBreakCalls == 0);
+	CHECK_EQ(host.msg, "low");
+	e.runMessageBox("set the userLevel to 5");
 
 	/* flash takes an optional count, clamped to a sane range. */
 	host.flashCalls = 0;

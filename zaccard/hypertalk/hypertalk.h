@@ -47,6 +47,7 @@ struct Handler {
 
 struct Script {
 	std::vector<Handler> handlers;
+	std::string source; /* the text it was compiled from */
 	std::string error; /* a structural error found while compiling */
 	int errorLine = 0;
 	const Handler *find(const std::string &name, bool function) const;
@@ -110,6 +111,9 @@ struct TextWriteRequest {
 	bool atEnd = false;
 	long long offset = 0; /* >= 0 from start, < 0 from end */
 };
+
+/* What the debugger asked for at a checkpoint or step pause. */
+enum class DebugAction { Continue, Step, Trace, Stop };
 
 class Host {
 public:
@@ -299,6 +303,13 @@ public:
 	}
 	virtual void traceVariable(const std::string &name, const std::string &value, bool global) {
 		(void)name; (void)value; (void)global;
+	}
+	/* A debug checkpoint or debugger step. The host pauses (usually in a
+	 * nested event loop) and returns the next action. */
+	virtual DebugAction debugBreak(const ObjectRef &object, const std::string &handler,
+		int line, const std::string &script, const std::string &reason) {
+		(void)object; (void)handler; (void)line; (void)script; (void)reason;
+		return DebugAction::Continue;
 	}
 	/* Visual transitions to use on the next card change. */
 	virtual void setVisualEffects(const std::vector<VisualEffect> &effects) {
@@ -570,6 +581,9 @@ private:
 	long m_steps = 0;
 	long m_stepLimit = 2000000;
 	int m_depth = 0;
+	bool m_debugStepping = false;
+	bool m_debugTrace = false;
+	int m_debugStepDepth = 0;
 	friend struct Impl;
 };
 
