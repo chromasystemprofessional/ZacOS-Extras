@@ -149,7 +149,10 @@ at a local copy (test `zaccard-render`).
   updated when colors change.
 - Every read is bounds-checked (`Reader`), and sizes and counts are capped.
   Corruption is fuzzed in `zaccard-core`.
-- Private Access stacks are refused rather than decrypted.
+- Password-protected and Private Access stacks use HyperCard's password hash
+  and encrypted-header procedure; the password is requested when opening,
+  and saving a Private Access stack re-encrypts its header. A missing or
+  wrong password is rejected without guessing at the header.
 - XCMDs/XFCNs are never loaded in-process; they run only in the separate
   `zacos9-zaccard-xcmd` helper. HyperTalk has no shell, file or network
   access.
@@ -266,6 +269,8 @@ at a local copy (test `zaccard-render`).
     the selected text (or the whole field when nothing is selected).
   - Edit > New Card, Delete Card, Cut/Copy/Paste Card and Text Style;
     Objects > New Background; File > Compact, Protect and Delete Stack.
+    Protect Stack sets or removes a password, optionally turns on Private
+    Access encryption, and saves the protection flags with the stack.
   - Printing the current card or every card in the stack, through the Print
     menu or HyperTalk's `print card`, `print all cards`, `print marked cards`,
     `print N cards`, `print field`/`button`, `print expression` and
@@ -457,7 +462,7 @@ at a local copy (test `zaccard-render`).
   - `go home`, `go help` and `go stack "name"` open other stacks; object
     references reach cards, backgrounds and parts in other open stacks.
   - Unsupported commands say so in an error.
-- Not supported: Private Access stacks and launching classic Mac applications.
+- Not supported: launching classic Mac applications.
 
 ## Build and test
 

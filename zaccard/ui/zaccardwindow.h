@@ -57,7 +57,8 @@ public:
 	/* Open a stack in a new window; on failure tells the user and returns null.
 	 * A library stack (`library`) opens hidden without taking the active slot
 	 * and is registered as a start-using stack before its open messages run. */
-	static ZacCardWindow *open(const QString &path, bool show = true, bool library = false);
+	static ZacCardWindow *open(const QString &path, bool show = true, bool library = false,
+		const QString &password = QString());
 	/* A blank stack in a new window; asks for its size. */
 	static ZacCardWindow *createBlank(int width = 512, int height = 342);
 	static void newStackDialog(QWidget *parent);

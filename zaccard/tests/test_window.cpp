@@ -8,6 +8,9 @@
 #include "zaccardwindow.h"
 
 #include <QApplication>
+#include <QLineEdit>
+#include <QDialog>
+#include <QCheckBox>
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMenuBar>
@@ -2229,6 +2232,81 @@ int main(int argc, char **argv) {
 			CHECK(dbg == nullptr || !dbg->isVisible());
 			dw->close();
 			QApplication::processEvents();
+		}
+	}
+
+	/* Protect Stack passwords and Private Access: the dialog sets a
+	 * password, the saved stack is encrypted, and opening prompts for the
+	 * password (or accepts it directly). */
+	{
+		StackOptions options;
+		options.stackScript = "on openStack\rend openStack";
+		const Bytes raw = buildStack(options);
+		const QString path = dir.path() + "/Password.stack";
+		QFile file(path);
+		CHECK(file.open(QIODevice::WriteOnly));
+		file.write(reinterpret_cast<const char *>(raw.data()), qint64(raw.size()));
+		file.close();
+		ZacCardWindow *sw = ZacCardWindow::open(path);
+		CHECK(sw != nullptr);
+		if (sw) {
+			QAction *protect = nullptr;
+			for (QAction *menuAction : sw->menuBar()->actions()) {
+				QMenu *menu = menuAction->menu();
+				if (!menu) continue;
+				for (QAction *action : menu->actions()) {
+					if (action->text() == QString::fromUtf8("Protect Stack…")) protect = action;
+				}
+			}
+			CHECK(protect != nullptr);
+			bool dialogSeen = false;
+			QTimer::singleShot(0, [&] {
+				QWidget *modal = QApplication::activeModalWidget();
+				if (!modal) {
+					for (QWidget *top : QApplication::topLevelWidgets()) {
+						if (top->objectName() == "protectStackDialog" && top->isVisible()) modal = top;
+					}
+				}
+				dialogSeen = modal != nullptr;
+				if (modal) {
+					if (auto *pw = modal->findChild<QLineEdit *>("protectPassword")) pw->setText("alpha");
+					if (auto *confirm = modal->findChild<QLineEdit *>("protectConfirm")) confirm->setText("alpha");
+					if (auto *priv = modal->findChild<QCheckBox *>("protectPrivate")) priv->setChecked(true);
+					if (auto *dialog = qobject_cast<QDialog *>(modal)) dialog->accept();
+				}
+			});
+			if (protect) protect->trigger();
+			QApplication::processEvents();
+			CHECK(dialogSeen);
+			CHECK(sw->stack().hasPassword && sw->stack().privateAccess);
+			const QString lockedPath = dir.path() + "/Password-locked";
+			CHECK(sw->saveTo(lockedPath));
+			sw->close();
+			QApplication::processEvents();
+
+			bool promptSeen = false;
+			QTimer::singleShot(0, [&] {
+				QWidget *modal = QApplication::activeModalWidget();
+				promptSeen = modal != nullptr;
+				if (modal) {
+					if (auto *edit = modal->findChild<QLineEdit *>()) edit->setText("alpha");
+					if (auto *dialog = qobject_cast<QDialog *>(modal)) dialog->accept();
+				}
+			});
+			ZacCardWindow *reopened = ZacCardWindow::open(lockedPath);
+			CHECK(promptSeen);
+			CHECK(reopened != nullptr);
+			if (reopened) {
+				CHECK(reopened->stack().privateAccess && reopened->stack().hasPassword);
+				reopened->close();
+				QApplication::processEvents();
+			}
+			ZacCardWindow *direct = ZacCardWindow::open(lockedPath, true, false, "alpha");
+			CHECK(direct != nullptr);
+			if (direct) {
+				direct->close();
+				QApplication::processEvents();
+			}
 		}
 	}
 

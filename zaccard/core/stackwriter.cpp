@@ -380,10 +380,11 @@ Bytes writeStack(Stack &stack, std::string &error) {
 	uint32_t protection = 0;
 	if (stack.cantPeek) protection |= 0x0400;
 	if (stack.cantAbort) protection |= 0x0800;
+	if (stack.privateAccess) protection |= 0x2000;
 	if (stack.cantDelete) protection |= 0x4000;
 	if (stack.cantModify) protection |= 0x8000;
 	stak.put16(0x4C, protection);
-	stak.put32(0x44, stack.hasPassword ? 1 : 0);
+	stak.put32(0x44, stack.hasPassword ? stack.passwordHash : 0);
 	stak.put32(0x60, stack.createdVersion ? stack.createdVersion : 0x02418000);
 	stak.put32(0x64, stack.compactedVersion ? stack.compactedVersion : 0x02418000);
 	stak.put32(0x68, stack.modifiedSinceCompactVersion);
@@ -559,6 +560,16 @@ Bytes writeStack(Stack &stack, std::string &error) {
 			| (uint32_t(stakBlock.data[i + 2]) << 8) | stakBlock.data[i + 3];
 	}
 	put32(stakBlock.data, 0x70, uint32_t(0) - sum);
+
+	/* Private Access encrypts 0x18..0x49 after the checksum is computed
+	 * (HyperCard checks the checksum after decrypting). */
+	if (stack.privateAccess) {
+		if (stack.privateAccessKey == 0) {
+			error = "A Private Access stack needs its password to be saved.";
+			return {};
+		}
+		cryptStackHeader(stakBlock.data, stack.privateAccessKey);
+	}
 
 	/* The final file, with the same 32-byte alignment between blocks. */
 	Bytes out;

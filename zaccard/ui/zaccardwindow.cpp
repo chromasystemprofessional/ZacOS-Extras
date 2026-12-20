@@ -387,7 +387,8 @@ static QString siblingHomePath(const QString &path) {
 	return {};
 }
 
-ZacCardWindow *ZacCardWindow::open(const QString &path, bool show, bool library) {
+ZacCardWindow *ZacCardWindow::open(const QString &path, bool show, bool library,
+		const QString &password) {
 	/* Already open: bring it forward, as HyperCard did.  A library load
 	 * reuses an open stack without disturbing which window is in front. */
 	const QString canonical = QFileInfo(path).canonicalFilePath();
@@ -402,9 +403,39 @@ ZacCardWindow *ZacCardWindow::open(const QString &path, bool show, bool library)
 	}
 	MacFile info;
 	std::string error;
-	std::unique_ptr<Stack> stack = openStackFile(QFile::encodeName(path).toStdString(), info, error);
+	std::unique_ptr<Stack> stack;
+	std::string supplied = fromQString(password);
+	bool havePassword = !password.isEmpty();
+	const bool suppliedByCaller = havePassword;
+	int promptCount = 0;
+	for (;;) {
+		stack = openStackFile(QFile::encodeName(path).toStdString(), info, error,
+			havePassword ? &supplied : nullptr);
+		if (stack) break;
+		const bool needsPassword = error.find("password") != std::string::npos
+			|| error.find("Password") != std::string::npos;
+		if (!needsPassword) break;
+		if (havePassword) {
+			if (suppliedByCaller) break;
+			if (!library) Alert::ask("The password wasn't correct.", "OK", QString());
+			havePassword = false;
+			if (++promptCount >= 3) break;
+		}
+		if (library) break;
+		bool ok = false;
+		const QString entered = QInputDialog::getText(QApplication::activeWindow(), "Password",
+			"This stack is password-protected. Enter its password:", QLineEdit::Password,
+			QString(), &ok);
+		if (!ok) {
+			error = "Password entry was cancelled.";
+			stack.reset();
+			break;
+		}
+		supplied = fromQString(entered);
+		havePassword = true;
+	}
 	if (!stack) {
-		if (!library) {
+		if (!library && error != "Password entry was cancelled.") {
 			Alert::ask(QString("The stack “%1” couldn't be opened. %2")
 				.arg(QFileInfo(path).fileName(), QString::fromStdString(error)), "OK", QString());
 		}
@@ -1218,6 +1249,7 @@ void ZacCardWindow::compactStack() {
 
 void ZacCardWindow::protectStack() {
 	QDialog dialog(this);
+	dialog.setObjectName("protectStackDialog");
 	dialog.setWindowTitle("Protect Stack");
 	auto *layout = new QVBoxLayout(&dialog);
 	layout->addWidget(new QLabel("Protection is saved with the stack.", &dialog));
@@ -1233,6 +1265,25 @@ void ZacCardWindow::protectStack() {
 	layout->addWidget(remove);
 	layout->addWidget(abort);
 	layout->addWidget(peek);
+	layout->addWidget(new QLabel(m_stack->hasPassword
+		? "New password (leave blank to keep the current password):" : "Password:", &dialog));
+	auto *password = new QLineEdit(&dialog);
+	password->setObjectName("protectPassword");
+	password->setEchoMode(QLineEdit::Password);
+	layout->addWidget(password);
+	auto *confirm = new QLineEdit(&dialog);
+	confirm->setObjectName("protectConfirm");
+	confirm->setEchoMode(QLineEdit::Password);
+	confirm->setPlaceholderText("Confirm password");
+	layout->addWidget(confirm);
+	auto *privateAccess = new QCheckBox("Private Access (encrypt stack header)", &dialog);
+	privateAccess->setObjectName("protectPrivate");
+	privateAccess->setChecked(m_stack->privateAccess);
+	layout->addWidget(privateAccess);
+	auto *removePassword = new QCheckBox("Remove password", &dialog);
+	removePassword->setObjectName("protectRemovePassword");
+	removePassword->setVisible(m_stack->hasPassword);
+	layout->addWidget(removePassword);
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
 	QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
 	QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
@@ -1240,11 +1291,32 @@ void ZacCardWindow::protectStack() {
 	if (dialog.exec() != QDialog::Accepted) {
 		return;
 	}
+	const QString newPassword = password->text();
+	if (newPassword != confirm->text()) {
+		Alert::ask("The passwords don't match.", "OK", QString());
+		return;
+	}
+	const bool removePw = removePassword->isChecked();
+	const bool privateOn = privateAccess->isChecked();
+	if (privateOn && newPassword.isEmpty()
+			&& (removePw || !m_stack->hasPassword || m_stack->privateAccessKey == 0)) {
+		Alert::ask("Private Access needs a password. Enter a new password to turn it on.",
+			"OK", QString());
+		return;
+	}
 	beginUndo("Protect Stack");
 	m_stack->cantModify = modify->isChecked();
 	m_stack->cantDelete = remove->isChecked();
 	m_stack->cantAbort = abort->isChecked();
 	m_stack->cantPeek = peek->isChecked();
+	if (removePw) {
+		setStackPassword(*m_stack, "", false);
+	} else if (!newPassword.isEmpty()) {
+		setStackPassword(*m_stack, fromQString(newPassword), privateOn);
+	} else if (!privateOn && m_stack->privateAccess) {
+		m_stack->privateAccess = false;
+		m_stack->privateAccessKey = 0;
+	}
 	touch();
 }
 
@@ -8267,6 +8339,7 @@ void ZacCardWindow::showStackInfo() {
 	if (s.cantAbort) protection += "Can't Abort  ";
 	if (s.cantPeek) protection += "Can't Peek  ";
 	if (s.hasPassword) protection += "Password  ";
+	if (s.privateAccess) protection += "Private Access  ";
 	const int icons = s.resources.count(fourCC("ICON"));
 	QString facts = QString("%1\n%2\nHyperCard %3 stack (format %4), from its %5\nCreated by %6; last changed by %7\n"
 		"%8 cards, %9 backgrounds; %10 × %11\nResources: %12\nProtection: %13")

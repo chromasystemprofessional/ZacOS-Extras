@@ -7,6 +7,7 @@
 #include "resources.h"
 #include "snd.h"
 #include "stack.h"
+#include "stackwriter.h"
 #include "stackbuilder.h"
 
 #include <cstdio>
@@ -359,8 +360,42 @@ static void testDamage() {
 	CHECK(!parse(Bytes(4096, 0), error));
 	CHECK(!looksLikeStack(Bytes(100, 0)));
 	CHECK(!parse(Bytes(), error));
-	/* Private Access is refused, not guessed at */
+	/* Private Access needs a password and is never guessed at. */
 	CHECK(!parse(buildStack({ true }), error) && error.find("Private Access") != std::string::npos);
+	{
+		auto stack = parseStack(std::make_shared<const Bytes>(buildStack()), error);
+		CHECK(stack != nullptr);
+		if (stack) {
+			setStackPassword(*stack, "Secret", true);
+			CHECK(stack->hasPassword && stack->privateAccess);
+			const Bytes locked = writeStack(*stack, error);
+			CHECK(!locked.empty());
+			CHECK(stackNeedsPassword(locked));
+			auto noPassword = parseStack(std::make_shared<const Bytes>(locked), error);
+			CHECK(!noPassword && error.find("password") != std::string::npos);
+			const std::string wrong = "wrong";
+			auto badPassword = parseStack(std::make_shared<const Bytes>(locked), error, &wrong);
+			CHECK(!badPassword && error.find("password") != std::string::npos);
+			const std::string right = "secret"; /* passwords ignore case */
+			auto opened = parseStack(std::make_shared<const Bytes>(locked), error, &right);
+			CHECK(opened != nullptr && opened->privateAccess && opened->hasPassword);
+			if (opened) {
+				CHECK(opened->cards.size() == stack->cards.size());
+				CHECK(opened->cards[0].name == stack->cards[0].name);
+			}
+			setStackPassword(*stack, "Secret", false);
+			const Bytes passwordOnly = writeStack(*stack, error);
+			CHECK(stackNeedsPassword(passwordOnly));
+			auto noPassword2 = parseStack(std::make_shared<const Bytes>(passwordOnly), error);
+			CHECK(!noPassword2 && error.find("password") != std::string::npos);
+			auto opened2 = parseStack(std::make_shared<const Bytes>(passwordOnly), error, &right);
+			CHECK(opened2 != nullptr && opened2->hasPassword && !opened2->privateAccess);
+			setStackPassword(*stack, "", false);
+			const Bytes open = writeStack(*stack, error);
+			CHECK(!stackNeedsPassword(open));
+			CHECK(parseStack(std::make_shared<const Bytes>(open), error) != nullptr);
+		}
+	}
 
 	/* every truncation either fails cleanly or yields a usable stack */
 	const Bytes good = buildStack();

@@ -204,6 +204,10 @@ struct Stack {
 	bool cantPeek = false, cantAbort = false, privateAccess = false;
 	bool cantDelete = false, cantModify = false;
 	bool hasPassword = false;
+	/* HyperCard password hash stored at 0x44, and the first password hash
+	 * used to encrypt/decrypt a Private Access stack header. */
+	uint32_t passwordHash = 0;
+	uint32_t privateAccessKey = 0;
 	std::array<std::array<uint8_t, 8>, 40> patterns{};
 	std::string script;
 	std::string tailString;
@@ -272,12 +276,25 @@ void setPartHilite(Card &card, Part &part, bool backgroundPart, bool hilite);
 uint8_t stackPatternRow(const Stack &stack, int pattern, int row);
 
 /* Parse a stack's data fork; null (and `error`) if it isn't a stack HyperCard
- * could open. Recoverable damage is reported in Stack::warnings instead. */
-std::unique_ptr<Stack> parseStack(std::shared_ptr<const Bytes> dataFork, std::string &error);
+ * could open. Recoverable damage is reported in Stack::warnings instead.
+ * Password-protected and Private Access stacks need `password`; pass null
+ * when no password was supplied yet. */
+std::unique_ptr<Stack> parseStack(std::shared_ptr<const Bytes> dataFork, std::string &error,
+	const std::string *password = nullptr);
 struct MacFile;
 /* Read a stack file from disk: unwrap its container, find its resource
  * fork, parse both. The file is only ever read. */
-std::unique_ptr<Stack> openStackFile(const std::string &path, MacFile &info, std::string &error);
+std::unique_ptr<Stack> openStackFile(const std::string &path, MacFile &info, std::string &error,
+	const std::string *password = nullptr);
+/* Whether opening this data fork will ask for a password (Private Access or
+ * a non-zero password hash). */
+bool stackNeedsPassword(const Bytes &dataFork);
+/* Set or clear a stack's password (and optionally Private Access encryption).
+ * An empty password clears both. */
+void setStackPassword(Stack &stack, const std::string &password, bool privateAccess);
+/* XOR the encrypted 0x18..0x49 header region with the key stream derived
+ * from the first password hash (symmetric: decrypts and encrypts). */
+void cryptStackHeader(Bytes &stackBlock, uint32_t firstPasswordHash);
 /* Cheap check of the first bytes, for file type detection. */
 bool looksLikeStack(const Bytes &dataFork);
 /* "2.4.1", "2.2b44" (a NumVersion), or empty for zero. */
