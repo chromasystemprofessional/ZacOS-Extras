@@ -236,6 +236,8 @@ public:
 	void editScript(const zaccard::hypertalk::ObjectRef &object) override;
 	void typeText(const std::string &text, bool commandKey) override;
 	void flash(int times) override;
+	void dial(const std::string &number, bool modem,
+		const std::string &modemCommands) override;
 	std::string openDocument(const std::string &name, const std::string &withApp,
 		bool stackOnly) override;
 	void mousePosition(int &h, int &v) override;

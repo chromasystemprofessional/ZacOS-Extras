@@ -278,6 +278,11 @@ public:
 	}
 	/* HyperCard's `flash n` screen inversion command. */
 	virtual void flash(int times) { (void)times; }
+	/* `dial number [with modem [commands]]`. */
+	virtual void dial(const std::string &number, bool modem,
+			const std::string &modemCommands) {
+		(void)number; (void)modem; (void)modemCommands;
+	}
 	/* `answer file`: the path, when one was chosen. */
 	virtual bool answerFile(const std::string &prompt, const std::string &filter,
 		std::string &path) {

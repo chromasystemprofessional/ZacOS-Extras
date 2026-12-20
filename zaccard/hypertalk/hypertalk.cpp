@@ -1020,7 +1020,7 @@ bool formatDateTime(const DateTimeValue &v, const FormatSpec &fmt, std::string &
  * not "Can't understand". */
 const std::set<std::string> kUnsupportedCommands = {
 	"print", "create", "delete",
-	"select", "dial", "play",
+	"select", "play",
 	"palette", "export", "import", "start",
 	"stop", "enterinfield", "returninfield", "tabkey", "arrowkey", "enterkey", "returnkey",
 	"functionkey", "commandkeydown", "controlkey", "request", "reply",
@@ -1031,7 +1031,7 @@ const std::set<std::string> kBuiltinCommands = {
 	"visual", "wait", "show", "hide", "set", "send", "push", "pop", "lock", "unlock", "do",
 	"global", "exit", "pass", "return", "next", "save", "mark", "unmark", "edit", "debug",
 	"help", "reset", "close", "sort", "find", "choose", "create", "delete", "domenu",
-	"enable", "disable", "click", "drag", "type", "flash", "picture", "open", "read", "write", "convert",
+	"enable", "disable", "click", "drag", "type", "flash", "dial", "picture", "open", "read", "write", "convert",
 	"addcolor", "addcolorpalette", "addcolormode", "addcolorclose",
 	"opencolortools",
 };
@@ -2587,6 +2587,20 @@ struct Engine::Impl {
 			}
 			c.pos = c.t.size();
 			host.playSound(sound);
+			return Flow::Normal;
+		}
+		if (name == "dial") {
+			const std::string number = expression(c, f);
+			bool modem = false;
+			std::string modemCommands;
+			if (c.accept("with")) {
+				if (!c.accept("modem")) fail("Expected modem after \"with\" in dial.");
+				modem = true;
+				if (!c.atEnd()) modemCommands = expression(c, f);
+			}
+			endOfCommand(c, name);
+			host.dial(number, modem, modemCommands);
+			e.m_result = "";
 			return Flow::Normal;
 		}
 		if (name == "flash") {

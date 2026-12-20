@@ -1324,6 +1324,57 @@ void ZacCardWindow::clickPosition(int &h, int &v) {
 	v = m_clickAt.y();
 }
 
+void ZacCardWindow::dial(const std::string &number, bool modem,
+		const std::string &modemCommands) {
+	(void)modemCommands;
+	if (modem) return; /* no serial modem backend; accepted without a dialer */
+	constexpr double kRate = 44100.0;
+	constexpr double kPi = 3.14159265358979323846;
+	static const double low[] = { 697.0, 770.0, 852.0, 941.0 };
+	static const double high[] = { 1209.0, 1336.0, 1477.0, 1633.0 };
+	Bytes pcm;
+	const auto tone = [&](double f1, double f2) {
+		const size_t n = size_t(kRate * 0.08);
+		for (size_t i = 0; i < n; i++) {
+			const double t = double(i) / kRate;
+			const double sample = 0.22 * (std::sin(2.0 * kPi * f1 * t)
+				+ std::sin(2.0 * kPi * f2 * t));
+			const int16_t value = int16_t(std::clamp(sample, -1.0, 1.0) * 32767.0);
+			for (int channel = 0; channel < 2; channel++) {
+				pcm.push_back(uint8_t(value & 0xFF));
+				pcm.push_back(uint8_t((value >> 8) & 0xFF));
+			}
+		}
+		pcm.resize(pcm.size() + size_t(kRate * 0.06) * 4, 0);
+	};
+	for (char ch : number) {
+		int row = -1, col = -1;
+		switch (ch) {
+		case '1': row = 0; col = 0; break;
+		case '2': row = 0; col = 1; break;
+		case '3': row = 0; col = 2; break;
+		case '4': row = 1; col = 0; break;
+		case '5': row = 1; col = 1; break;
+		case '6': row = 1; col = 2; break;
+		case '7': row = 2; col = 0; break;
+		case '8': row = 2; col = 1; break;
+		case '9': row = 2; col = 2; break;
+		case '*': row = 3; col = 0; break;
+		case '0': row = 3; col = 1; break;
+		case '#': row = 3; col = 2; break;
+		case 'A': case 'a': row = 0; col = 3; break;
+		case 'B': case 'b': row = 1; col = 3; break;
+		case 'C': case 'c': row = 2; col = 3; break;
+		case 'D': case 'd': row = 3; col = 3; break;
+		default: break;
+		}
+		if (row >= 0 && col >= 0) tone(low[row], high[col]);
+	}
+	if (pcm.empty()) return;
+	if (!m_audio) m_audio = std::make_unique<AudioOutput>();
+	m_audio->push(pcm);
+}
+
 void ZacCardWindow::flash(int times) {
 	if (m_view) m_view->flash(times);
 }

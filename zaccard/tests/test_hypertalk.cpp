@@ -77,6 +77,9 @@ struct MockHost : Host {
 	std::string typedText;
 	bool typedCommandKey = false;
 	int flashCalls = 0, flashTimes = 0;
+	int dialCalls = 0;
+	std::string dialNumber, dialModemCommands;
+	bool dialModem = false;
 	unsigned long clicks = 0;
 	bool clickOnPump = false;
 	std::string soundName;
@@ -339,6 +342,13 @@ struct MockHost : Host {
 	void flash(int times) override {
 		flashCalls++;
 		flashTimes = times;
+	}
+	void dial(const std::string &number, bool modem,
+			const std::string &modemCommands) override {
+		dialCalls++;
+		dialNumber = number;
+		dialModem = modem;
+		dialModemCommands = modemCommands;
 	}
 	bool openTextFile(const std::string &name, std::string &error) override {
 		openedTextFile = true;
@@ -686,6 +696,16 @@ static void testHandlers() {
 	r = e.send(host.button(), "mouseUp");
 	CHECK(r.ok);
 	CHECK_EQ(host.msg, "No such card.");
+
+	/* dial passes its number and optional modem command string. */
+	host.dialCalls = 0;
+	host.buttonScript = "on mouseUp\r  dial \"555-1212\"\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.dialCalls == 1 && host.dialNumber == "555-1212" && !host.dialModem);
+	host.buttonScript = "on mouseUp\r  dial \"493-996-1010\" with modem \"ATDT\"\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.dialCalls == 2 && host.dialNumber == "493-996-1010"
+		&& host.dialModem && host.dialModemCommands == "ATDT");
 
 	/* debug checkpoint runs as a no-op until a script debugger exists. */
 	host.msg.clear();

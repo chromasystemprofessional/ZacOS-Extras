@@ -259,6 +259,8 @@ at a local copy (test `zaccard-render`).
     enabled state, ⌘ keys, `put item after menu` and `the menumessage of
     menuItem`) reach the window's menu bar.
   - `flash n` inverts the card window and restores it n times.
+    `dial` synthesizes DTMF touch tones for phone numbers (modem dialing is
+    accepted without a serial backend).
   - `drag from x,y to x,y [with shiftKey, optionKey or commandKey]` performs
     the drag with the current tool (painting, moving parts or selecting);
     the actual pointer does not move. `type text` inserts at the active
@@ -331,7 +333,7 @@ at a local copy (test `zaccard-render`).
 - No script debugger, tracing or variable watcher (scripts are edited and
   checked in the Info boxes); `edit script of object` opens the object's
   Info box for its script. The remaining HyperTalk commands are
-  `dial`, `palette`, `export` and `import`; `debug checkpoint` is accepted
+  `palette`, `export` and `import`; `debug checkpoint` is accepted
   as a no-op without a debugger, `start`/`stop using` are accepted, as are
   unsupported visual effects and screen locking. `choose` switches ZacCard's
   tool. `doMenu` drives a stack's own menu and the common built-in card
