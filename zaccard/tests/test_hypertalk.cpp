@@ -687,6 +687,13 @@ static void testHandlers() {
 	CHECK(r.ok);
 	CHECK_EQ(host.msg, "No such card.");
 
+	/* debug checkpoint runs as a no-op until a script debugger exists. */
+	host.msg.clear();
+	host.buttonScript = "on mouseUp\r  debug checkpoint\r  put \"after\" into msg\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "after");
+
 	/* flash takes an optional count, clamped to a sane range. */
 	host.flashCalls = 0;
 	host.buttonScript = "on mouseUp\r  flash 3\rend mouseUp";

@@ -1021,7 +1021,7 @@ bool formatDateTime(const DateTimeValue &v, const FormatSpec &fmt, std::string &
 const std::set<std::string> kUnsupportedCommands = {
 	"print", "create", "delete",
 	"select", "dial", "play",
-	"palette", "export", "import", "debug", "start",
+	"palette", "export", "import", "start",
 	"stop", "enterinfield", "returninfield", "tabkey", "arrowkey", "enterkey", "returnkey",
 	"functionkey", "commandkeydown", "controlkey", "request", "reply",
 };
@@ -1029,7 +1029,7 @@ const std::set<std::string> kUnsupportedCommands = {
 const std::set<std::string> kBuiltinCommands = {
 	"put", "get", "go", "answer", "ask", "beep", "add", "subtract", "multiply", "divide",
 	"visual", "wait", "show", "hide", "set", "send", "push", "pop", "lock", "unlock", "do",
-	"global", "exit", "pass", "return", "next", "save", "mark", "unmark", "edit",
+	"global", "exit", "pass", "return", "next", "save", "mark", "unmark", "edit", "debug",
 	"help", "reset", "close", "sort", "find", "choose", "create", "delete", "domenu",
 	"enable", "disable", "click", "drag", "type", "flash", "picture", "open", "read", "write", "convert",
 	"addcolor", "addcolorpalette", "addcolormode", "addcolorclose",
@@ -2999,6 +2999,14 @@ struct Engine::Impl {
 		}
 		if (name == "wait") {
 			waitCommand(c, f);
+			return Flow::Normal;
+		}
+		if (name == "debug") {
+			if (!c.accept("checkpoint")) {
+				fail("Can't understand arguments of command debug.");
+			}
+			endOfCommand(c, name);
+			e.m_result = "";
 			return Flow::Normal;
 		}
 		if (name == "edit") {
