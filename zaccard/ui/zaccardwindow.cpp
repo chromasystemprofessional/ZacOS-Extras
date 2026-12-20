@@ -38,6 +38,7 @@
 #include <QMenuBar>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPlainTextEdit>
 #include <QPrintDialog>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -4355,11 +4356,52 @@ std::string ZacCardWindow::openDocument(const std::string &name, const std::stri
 		sizeof(buffer) - 1);
 	if (length > 0 && length < ssize_t(sizeof(buffer))) type = QString::fromLatin1(buffer, int(length));
 #endif
-	if (!withApp.empty() || type == "APPL") {
+	std::string appLower = lowerAscii(trimmedAscii(withApp));
+	if (appLower.find(':') != std::string::npos) {
+		const size_t colon = appLower.rfind(':');
+		appLower = appLower.substr(colon + 1);
+	}
+	const bool textApp = appLower == "simpletext" || appLower == "teachtext"
+		|| appLower == "textedit" || appLower == "scriptable text editor"
+		|| appLower == "styled text editor";
+	if (type == "APPL" || (!withApp.empty() && !textApp)) {
 		const QString title = QFileInfo(path).completeBaseName();
 		Alert::ask(QString("“%1” is a standalone classic Macintosh application (a Farallon "
 			"MediaTracks tutorial) and can't run in ZacCard.").arg(title), "OK", QString());
 		return "The file is a classic Macintosh application.";
+	}
+	QFile document(path);
+	if (document.open(QIODevice::ReadOnly)) {
+		const QByteArray bytes = document.read(8 * 1024 * 1024 + 1);
+		bool text = !bytes.isEmpty() && bytes.size() <= 8 * 1024 * 1024;
+		for (int i = 0; text && i < std::min<int>(int(bytes.size()), 4096); i++) {
+			if (bytes.at(i) == '\0') text = false;
+		}
+		if (text && (withApp.empty() || textApp)) {
+			const QString title = QFileInfo(path).fileName();
+			for (QWidget *top : QApplication::topLevelWidgets()) {
+				if (top->objectName() == "textDocumentWindow"
+						&& top->windowTitle().compare(title, Qt::CaseInsensitive) == 0) {
+					top->show();
+					top->raise();
+					return {};
+				}
+			}
+			auto *viewer = new QWidget(this, Qt::Window);
+			viewer->setAttribute(Qt::WA_DeleteOnClose);
+			viewer->setObjectName("textDocumentWindow");
+			viewer->setWindowTitle(title);
+			auto *layout = new QVBoxLayout(viewer);
+			layout->setContentsMargins(0, 0, 0, 0);
+			auto *edit = new QPlainTextEdit(viewer);
+			edit->setReadOnly(true);
+			edit->setPlainText(toQString(std::string(bytes.constData(), size_t(bytes.size()))));
+			layout->addWidget(edit);
+			viewer->resize(480, 360);
+			viewer->show();
+			viewer->raise();
+			return {};
+		}
 	}
 	return "ZacCard doesn't know how to open this file.";
 }
@@ -8049,6 +8091,13 @@ void ZacCardWindow::closeWindow(const std::string &name) {
 		removePictureWindow(id);
 		refresh();
 		return;
+	}
+	for (QWidget *widget : QApplication::topLevelWidgets()) {
+		if (widget != this && widget->objectName() == "textDocumentWindow"
+				&& widget->windowTitle().compare(wanted, Qt::CaseInsensitive) == 0) {
+			widget->close();
+			return;
+		}
 	}
 	if (m_templatePalette && wanted.compare("StackTemplatePal", Qt::CaseInsensitive) == 0) {
 		m_templatePalette->hide();

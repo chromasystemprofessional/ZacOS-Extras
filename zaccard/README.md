@@ -371,10 +371,12 @@ at a local copy (test `zaccard-render`).
   - `play` decodes `snd ` resources (format 1 and 2, standard, extended,
     MACE 3:1/6:1 and SoundEdit 4:1/8:1 compressed headers) and plays them
     through SDL's audio output; `play stop` flushes the queue.
-  - `open` opens stacks, displays PICT files as picture windows, reads text
-    files with `open file`/`read from file`/`close file`, and explains that
-    standalone classic Mac applications (such as Farallon MediaTracks
-    tutorials) cannot run in ZacCard.  Text-file streams track read and write
+  - `open` opens stacks, displays PICT files as picture windows, opens text
+    documents in a native read-only viewer (including `with "SimpleText"`,
+    `"TeachText"` or `"TextEdit"`), reads text files with `open file`/`read
+    from file`/`close file`, and explains that standalone classic Mac
+    applications (such as Farallon MediaTracks tutorials) cannot run in
+    ZacCard.  Text-file streams track read and write
     positions per open file; `read` supports `at` (including negative offsets
     from the end), `for`, and `until` (single character or constant,
     including the delimiter in `it`).  `write` replaces contents on the first
@@ -426,10 +428,11 @@ at a local copy (test `zaccard-render`).
   (Clear/Invert) whose changes are saved with the stack. Paint text supports
   typing/flush-left/multi-line editing; the full quick-draw caret/mouse
   selection editing UI is simplified.
-- `open` can open stacks and PICT files and read text files. It cannot
-  launch classic Macintosh applications or documents with a particular Mac
-  application; self-running Farallon MediaTracks tutorial applications show
-  an explanation instead.
+- `open` can open stacks, PICT files and text documents (in a native viewer)
+  and read text files. It cannot launch classic Macintosh applications or
+  documents with an arbitrary classic Mac application; self-running Farallon
+  MediaTracks tutorial applications and APPL files show an explanation
+  instead.
 - Color Tools' Install button adds a Color Tools button to Home and the
   Home script marker, and every stack window has a Color menu with Open
   Color Tools, Close Color Tools and overlay control. The native Color

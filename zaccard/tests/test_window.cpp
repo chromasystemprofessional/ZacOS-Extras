@@ -19,6 +19,7 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QMouseEvent>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QTextEdit>
@@ -2429,6 +2430,53 @@ int main(int argc, char **argv) {
 			CHECK(gh->runMessageBox("go forth").ok);
 			CHECK(gh->currentCard() == 1);
 			gh->close();
+			QApplication::processEvents();
+		}
+	}
+
+	/* open text documents in a native viewer; SimpleText/TeachText map to it. */
+	{
+		StackOptions options;
+		options.stackScript = "on openStack\rend openStack";
+		const Bytes raw = buildStack(options);
+		const QString path = dir.path() + "/OpenDoc.stack";
+		QFile file(path);
+		CHECK(file.open(QIODevice::WriteOnly));
+		file.write(reinterpret_cast<const char *>(raw.data()), qint64(raw.size()));
+		file.close();
+		QFile textFile(dir.path() + "/Notes.txt");
+		CHECK(textFile.open(QIODevice::WriteOnly));
+		textFile.write("Hello\rWorld");
+		textFile.close();
+		ZacCardWindow *ow = ZacCardWindow::open(path);
+		CHECK(ow != nullptr);
+		if (ow) {
+			CHECK(ow->runMessageBox("open \"Notes.txt\"").ok);
+			CHECK(ow->runMessageBox("the result").value.empty());
+			QWidget *doc = nullptr;
+			for (QWidget *top : QApplication::topLevelWidgets()) {
+				if (top->objectName() == "textDocumentWindow" && top->windowTitle() == "Notes.txt") doc = top;
+			}
+			CHECK(doc != nullptr && doc->isVisible());
+			QPointer<QWidget> guard(doc);
+			if (doc) {
+				auto *edit = doc->findChild<QPlainTextEdit *>();
+				CHECK(edit != nullptr);
+				if (edit) {
+					CHECK(edit->toPlainText().contains("Hello"));
+					CHECK(edit->toPlainText().contains("World"));
+				}
+			}
+			CHECK(ow->runMessageBox("open \"Notes.txt\" with \"SimpleText\"").ok);
+			int count = 0;
+			for (QWidget *top : QApplication::topLevelWidgets()) {
+				if (top->objectName() == "textDocumentWindow" && top->windowTitle() == "Notes.txt") count++;
+			}
+			CHECK(count == 1);
+			CHECK(ow->runMessageBox("close window \"Notes.txt\"").ok);
+			QApplication::processEvents();
+			CHECK(!guard || !guard->isVisible());
+			ow->close();
 			QApplication::processEvents();
 		}
 	}
