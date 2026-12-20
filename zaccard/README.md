@@ -460,9 +460,9 @@ at a local copy (test `zaccard-render`).
   launch classic Mac applications.
 - Saved stack pictures use WOBA row compression (white/black rows, repeated
   bytes and repeated-row opcodes); PICT resources/files written by the PICT
-  editor use uncompressed direct-colour v2 PICTs, so they can be larger than
-  HyperCard's own. Round-trip through ZacCard is tested; opening a saved
-  stack in HyperCard 2.4.1 itself has not been checked here.
+  editor use component-packed PackBits v2 PICTs (24-bit data in 32-bit
+  pixels). Round-trip through ZacCard is tested; opening a saved stack in
+  HyperCard 2.4.1 itself has not been checked here.
 - Damaged resource forks whose map/data split is offset (some classic
   shared-folder copies, including the New Features AddColor XCMD and Color
   Tools PICT/AddColor resources) are recovered by finding the map header

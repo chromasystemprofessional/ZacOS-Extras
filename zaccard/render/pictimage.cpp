@@ -1274,13 +1274,44 @@ QImage decodePict(const QByteArray &data, QString *error) {
 	return image;
 }
 
+namespace {
+QByteArray packBitsRow(const QByteArray &row) {
+	QByteArray out;
+	out.reserve(row.size());
+	int i = 0;
+	while (i < row.size()) {
+		int run = 1;
+		while (i + run < row.size() && row.at(i + run) == row.at(i) && run < 128) run++;
+		if (run >= 3) {
+			out.append(char(1 - run));
+			out.append(row.at(i));
+			i += run;
+			continue;
+		}
+		const int start = i;
+		i += run;
+		while (i < row.size() && i - start < 128) {
+			int nextRun = 1;
+			while (i + nextRun < row.size() && row.at(i + nextRun) == row.at(i) && nextRun < 128) nextRun++;
+			if (nextRun >= 3) break;
+			if (i - start + nextRun > 128) break;
+			i += nextRun;
+		}
+		const int length = i - start;
+		out.append(char(length - 1));
+		out.append(row.constData() + start, length);
+	}
+	return out;
+}
+}
+
 QByteArray encodePict(const QImage &source, bool fileHeader) {
 	if (source.isNull() || source.width() <= 0 || source.height() <= 0) return {};
 	const int width = source.width(), height = source.height();
 	if (width > MAX_SIDE || height > MAX_SIDE || qint64(width) * height > MAX_PIXELS) {
 		return {};
 	}
-	const int rowBytes = width * 3;
+	const int rowBytes = width * 4;
 	if (rowBytes > 0x3FFF) return {};
 	QByteArray body;
 	body.reserve(120 + rowBytes * height);
@@ -1311,12 +1342,12 @@ QByteArray encodePict(const QImage &source, bool fileHeader) {
 	put16(quint16(0x8000 | rowBytes));
 	putRect(0, 0, height, width);
 	put16(0); /* pmVersion */
-	put16(1); /* packType: unpacked */
+	put16(4); /* packType: component-packed PackBits rows */
 	put32(0); /* packSize */
 	put32(0); /* hRes */
 	put32(0); /* vRes */
 	put16(0); /* pixelType */
-	put16(24); /* pixelSize */
+	put16(32); /* pixelSize (24-bit data in 32-bit pixels) */
 	put16(3); /* components */
 	put16(8); /* componentSize */
 	put32(0); /* planeBytes */
@@ -1329,12 +1360,19 @@ QByteArray encodePict(const QImage &source, bool fileHeader) {
 		? source : source.convertToFormat(QImage::Format_RGB32);
 	for (int y = 0; y < height; y++) {
 		const QRgb *line = reinterpret_cast<const QRgb *>(rgb.constScanLine(y));
-		for (int x = 0; x < width; x++) {
-			const QRgb pixel = line[x];
-			body.append(char(qRed(pixel)));
-			body.append(char(qGreen(pixel)));
-			body.append(char(qBlue(pixel)));
+		QByteArray planes;
+		planes.reserve(width * 3);
+		for (int channel = 0; channel < 3; channel++) {
+			for (int x = 0; x < width; x++) {
+				const QRgb pixel = line[x];
+				planes.append(char(channel == 0 ? qRed(pixel)
+					: channel == 1 ? qGreen(pixel) : qBlue(pixel)));
+			}
 		}
+		const QByteArray packed = packBitsRow(planes);
+		if (rowBytes > 250) put16(quint16(packed.size()));
+		else body.append(char(packed.size()));
+		body.append(packed);
 	}
 	if (body.size() & 1) body.append('\0');
 	put16(0x00FF);

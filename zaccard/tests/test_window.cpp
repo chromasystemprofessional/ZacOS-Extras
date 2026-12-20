@@ -133,6 +133,9 @@ int main(int argc, char **argv) {
 				source.setPixel(x, y, qRgb(x * 40, y * 80, (x + y) * 30));
 			}
 		}
+		QImage solid(100, 100, QImage::Format_RGB32);
+		solid.fill(qRgb(10, 20, 30));
+		CHECK(encodePict(solid, false).size() < 2000);
 		for (bool header : { false, true }) {
 			const QByteArray encoded = encodePict(source, header);
 			CHECK(!encoded.isEmpty());
