@@ -183,6 +183,11 @@ at a local copy (test `zaccard-render`).
   `idle`, and open/close for stack, background and card. `the destination` /
   `destination()` names the target stack during closeCard, closeBackground,
   closeStack and suspendStack transitions, and the current stack otherwise.
+  Floating native **Message Watcher** and **Variable Watcher** windows can
+  be shown/hidden with `show/hide [window] "…"`, keep the last 150 messages
+  (handled/unhandled, with `hideIdle`/`hideUnused` filters), and display
+  globals/locals updated as scripts assign them (`rect`, `loc`, `hBarLoc`,
+  `vBarLoc` are readable/settable).
 - Key-event commands: `keyDown`, `commandKeyDown`, `controlKey`,
   `functionKey`, `arrowKey`, `enterInField`, `returnInField`, `enterKey`,
   `returnKey` and `tabKey` dispatch their messages and fall back to built-in
@@ -400,10 +405,10 @@ at a local copy (test `zaccard-render`).
   work.
 - The New Features stack's AddColor XCMD resource isn't loaded; its
   `addColor` commands are handled natively.
-- No interactive script-debugger or watcher windows are drawn (scripts
-  are edited and checked in the Info boxes); the `debugger`,
-  `messageWatcher`, `variableWatcher` and `traceDelay` properties keep
-  their values, and `debug checkpoint` is a no-op. `edit script of object`
+- Native Message Watcher/Variable Watcher windows are implemented, but
+  interactive breakpoint stepping/pausing is not: `debug checkpoint` is a
+  no-op and the `debugger`, `messageWatcher`, `variableWatcher` and
+  `traceDelay` properties only keep their values. `edit script of object`
   opens the object's Info box for its script. `palette` opens the native
   Super Grouper and Window Manager palettes and accepts other palette
   names and points as no-ops; `start`/`stop using` are accepted, as is

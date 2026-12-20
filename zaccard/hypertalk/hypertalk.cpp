@@ -1112,6 +1112,11 @@ struct Engine::Impl {
 		int guard = 0;
 		ObjectRef lastStack;
 		ObjectRef first = object;
+		const bool trace = host.tracingMessages();
+		auto finish = [&](bool handled) {
+			if (trace) host.traceMessage(first, message, args, function, handled);
+			return handled;
+		};
 		while (object.valid() && guard++ < 16) {
 			if (object.kind == ObjectRef::Kind::Stack) lastStack = object;
 			if (auto script = scriptFor(object)) {
@@ -1128,7 +1133,7 @@ struct Engine::Impl {
 					const Flow flow = run(*handler, frame);
 					if (flow != Flow::Pass) {
 						value = frame.returnValue;
-						return true;
+						return finish(true);
 					}
 				}
 			}
@@ -1157,7 +1162,7 @@ struct Engine::Impl {
 					const Flow flow = run(*handler, frame);
 					if (flow != Flow::Pass) {
 						value = frame.returnValue;
-						return true;
+						return finish(true);
 					}
 				}
 			}
@@ -1187,13 +1192,13 @@ struct Engine::Impl {
 						const Flow flow = run(*handler, frame);
 						if (flow != Flow::Pass) {
 							value = frame.returnValue;
-							return true;
+							return finish(true);
 						}
 					}
 				}
 			}
 		}
-		return false;
+		return finish(false);
 	}
 
 	Flow run(const Handler &handler, Frame &frame) {
@@ -1203,7 +1208,10 @@ struct Engine::Impl {
 		}
 		frame.clickSeen = host.mouseClickCount();
 		for (size_t i = 0; i < handler.params.size(); i++) {
-			frame.locals[handler.params[i]] = i < frame.params.size() ? frame.params[i] : std::string();
+			const std::string &param = handler.params[i];
+			const std::string value = i < frame.params.size() ? frame.params[i] : std::string();
+			frame.locals[param] = value;
+			if (host.tracingVariables()) host.traceVariable(param, value, false);
 		}
 		Flow flow = Flow::Normal;
 		try {
@@ -1335,16 +1343,20 @@ struct Engine::Impl {
 	}
 
 	void setVariable(Frame &frame, const std::string &name, const std::string &value) {
+		const bool global = frame.globals.count(name) != 0;
 		*variable(frame, name, true) = value;
+		if (host.tracingVariables()) host.traceVariable(name, value, global);
 	}
 
 	bool isMessageBox(Cursor &c) {
-		if (c.isAny({ "msg", "message" })) {
+		if (c.isAny({ "msg", "message" })
+				&& !(c.is("message") && c.is("watcher", 1))) {
 			c.pos++;
 			c.accept("box") || c.accept("window");
 			return true;
 		}
-		if (c.is("the") && c.isAny({ "msg", "message" }, 1)) {
+		if (c.is("the") && c.isAny({ "msg", "message" }, 1)
+				&& !(c.is("message", 1) && c.is("watcher", 2))) {
 			c.pos += 2;
 			c.accept("box") || c.accept("window");
 			return true;
@@ -3480,6 +3492,14 @@ struct Engine::Impl {
 				endOfCommand(c, show ? "show" : "hide");
 				if (show) host.showWindow(name);
 				else host.hideWindow(name);
+				return Flow::Normal;
+			}
+			if ((c.is("message") || c.is("variable")) && c.is("watcher", 1)) {
+				const bool message = c.peek()->lower == "message";
+				c.pos += 2;
+				endOfCommand(c, show ? "show" : "hide");
+				if (show) host.showWindow(message ? "Message Watcher" : "Variable Watcher");
+				else host.hideWindow(message ? "Message Watcher" : "Variable Watcher");
 				return Flow::Normal;
 			}
 			if (c.isAny({ "menubar", "titlebar", "groups", "all", "tool", "pattern", "picture", "pict" })

@@ -237,6 +237,12 @@ public:
 	void typeText(const std::string &text, bool commandKey) override;
 	void flash(int times) override;
 	void keyCommand(const std::string &command, const std::string &arg) override;
+	bool tracingMessages() const override { return true; }
+	bool tracingVariables() const override { return true; }
+	void traceMessage(const zaccard::hypertalk::ObjectRef &target,
+		const std::string &message, const std::vector<std::string> &args,
+		bool function, bool handled) override;
+	void traceVariable(const std::string &name, const std::string &value, bool global) override;
 	std::string beginPrinting(bool report, bool withDialog,
 		const std::string &templateName) override;
 	std::string endPrinting() override;
@@ -378,6 +384,29 @@ private:
 	QWidget *m_superGrouper = nullptr;
 	QWidget *m_windowManager = nullptr;
 	QWidget *m_addColorPalette = nullptr;
+	struct MessageTraceEntry {
+		std::string text;
+		bool idle = false;
+		bool handled = true;
+	};
+	QWidget *m_messageWatcher = nullptr;
+	QListWidget *m_messageList = nullptr;
+	QWidget *m_variableWatcher = nullptr;
+	QListWidget *m_variableList = nullptr;
+	std::vector<MessageTraceEntry> m_messageTrace;
+	std::map<std::string, std::string> m_watchedVariables;
+	bool m_watcherHideIdle = false;
+	bool m_watcherHideUnused = false;
+	int m_watcherHBarLoc = 0, m_watcherVBarLoc = 0;
+	std::string m_messageWatcherRect, m_variableWatcherRect;
+	void ensureMessageWatcher();
+	void ensureVariableWatcher();
+	void rebuildMessageWatcher();
+	void rebuildVariableWatcher();
+	bool watcherWindowProperty(const std::string &name, const std::string &prop,
+		std::string &value);
+	bool setWatcherWindowProperty(const std::string &name, const std::string &prop,
+		const std::string &value, std::string &error);
 	bool m_addColorActive = false;
 	int m_addColorMode = 1;
 	QLabel *m_groupStatus = nullptr;

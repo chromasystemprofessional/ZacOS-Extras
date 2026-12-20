@@ -3900,6 +3900,8 @@ bool ZacCardWindow::hasMenu(const std::string &name) {
 bool ZacCardWindow::hasWindow(const std::string &name) {
 	const QString wanted = toQString(name);
 	if (findPictureWindow(name)) return true;
+	if (wanted.compare("Message Watcher", Qt::CaseInsensitive) == 0
+			|| wanted.compare("Variable Watcher", Qt::CaseInsensitive) == 0) return true;
 	for (ZacCardWindow *w : s_windows) {
 		if (w->windowTitle().compare(wanted, Qt::CaseInsensitive) == 0
 				|| w->shortStackName().compare(wanted, Qt::CaseInsensitive) == 0) {
@@ -4322,6 +4324,8 @@ std::string ZacCardWindow::windowLocation() {
 bool ZacCardWindow::windowVisible(const std::string &name) {
 	const QString wanted = toQString(name);
 	if (const ZacPictureWindow *picture = findPictureWindow(name)) return picture->visible;
+	if (wanted.compare("Message Watcher", Qt::CaseInsensitive) == 0) return m_messageWatcher && m_messageWatcher->isVisible();
+	if (wanted.compare("Variable Watcher", Qt::CaseInsensitive) == 0) return m_variableWatcher && m_variableWatcher->isVisible();
 	if (m_templatePalette && m_templatePalette->windowTitle().compare(wanted, Qt::CaseInsensitive) == 0) {
 		return m_templatePalette->isVisible();
 	}
@@ -4564,6 +4568,283 @@ void ZacCardWindow::showAddColorPalette() {
 	panel->show();
 	m_addColorPalette = panel;
 	m_addColorActive = true;
+}
+
+namespace {
+constexpr int kMessageWatcherMaxLines = 150;
+
+QString watcherRectString(const QWidget *widget, const std::string &fallback) {
+	if (widget && widget->isVisible()) {
+		const QRect r = widget->geometry();
+		return QString("%1,%2,%3,%4").arg(r.left()).arg(r.top())
+			.arg(r.right() + 1).arg(r.bottom() + 1);
+	}
+	return toQString(fallback.empty() ? "100,100,360,320" : fallback);
+}
+
+void applyWatcherRect(QWidget *widget, const std::string &text) {
+	QRect r;
+	if (parsePictureRect(text, r)) widget->setGeometry(r);
+}
+
+bool isWatcherName(const std::string &raw, bool &message) {
+	const std::string l = lowerAscii(trimmedAscii(raw));
+	if (l == "message watcher") { message = true; return true; }
+	if (l == "variable watcher") { message = false; return true; }
+	return false;
+}
+}
+
+void ZacCardWindow::ensureMessageWatcher() {
+	if (m_messageWatcher) return;
+	auto *panel = new QWidget(this, Qt::Tool | Qt::WindowStaysOnTopHint);
+	panel->setObjectName("messageWatcherWindow");
+	panel->setWindowTitle("Message Watcher");
+	auto *layout = new QVBoxLayout(panel);
+	layout->setContentsMargins(4, 4, 4, 4);
+	layout->setSpacing(3);
+	auto *checks = new QHBoxLayout;
+	auto *hideUnused = new QCheckBox("Hide unused messages", panel);
+	hideUnused->setObjectName("hideUnusedMessages");
+	hideUnused->setChecked(m_watcherHideUnused);
+	auto *hideIdle = new QCheckBox("Hide idle", panel);
+	hideIdle->setObjectName("hideIdleMessages");
+	hideIdle->setChecked(m_watcherHideIdle);
+	QObject::connect(hideUnused, &QCheckBox::toggled, panel, [this](bool on) {
+		m_watcherHideUnused = on;
+		rebuildMessageWatcher();
+	});
+	QObject::connect(hideIdle, &QCheckBox::toggled, panel, [this](bool on) {
+		m_watcherHideIdle = on;
+		rebuildMessageWatcher();
+	});
+	checks->addWidget(hideUnused);
+	checks->addWidget(hideIdle);
+	layout->addLayout(checks);
+	auto *list = new QListWidget(panel);
+	list->setObjectName("messageWatcherList");
+	list->setFont(QFont("Nimbus Mono PS", 10));
+	list->setMinimumSize(280, 180);
+	layout->addWidget(list, 1);
+	if (m_messageWatcherRect.empty()) m_messageWatcherRect = "100,100,380,300";
+	applyWatcherRect(panel, m_messageWatcherRect);
+	m_messageWatcher = panel;
+	m_messageList = list;
+	rebuildMessageWatcher();
+}
+
+void ZacCardWindow::ensureVariableWatcher() {
+	if (m_variableWatcher) return;
+	auto *panel = new QWidget(this, Qt::Tool | Qt::WindowStaysOnTopHint);
+	panel->setObjectName("variableWatcherWindow");
+	panel->setWindowTitle("Variable Watcher");
+	auto *layout = new QVBoxLayout(panel);
+	layout->setContentsMargins(4, 4, 4, 4);
+	layout->setSpacing(3);
+	auto *header = new QLabel("Global and local variables", panel);
+	layout->addWidget(header);
+	auto *list = new QListWidget(panel);
+	list->setObjectName("variableWatcherList");
+	list->setFont(QFont("Nimbus Mono PS", 10));
+	list->setMinimumSize(240, 200);
+	layout->addWidget(list, 1);
+	if (m_variableWatcherRect.empty()) m_variableWatcherRect = "120,140,380,380";
+	applyWatcherRect(panel, m_variableWatcherRect);
+	m_variableWatcher = panel;
+	m_variableList = list;
+	rebuildVariableWatcher();
+}
+
+void ZacCardWindow::rebuildMessageWatcher() {
+	if (!m_messageList) return;
+	m_messageList->clear();
+	for (const MessageTraceEntry &entry : m_messageTrace) {
+		if (m_watcherHideIdle && entry.idle) continue;
+		if (m_watcherHideUnused && !entry.handled) continue;
+		m_messageList->addItem(toQString(entry.text));
+	}
+	m_messageList->scrollToBottom();
+}
+
+void ZacCardWindow::rebuildVariableWatcher() {
+	if (!m_variableList) return;
+	m_variableList->clear();
+	for (const auto &[name, value] : m_watchedVariables) {
+		m_variableList->addItem(toQString(name + " = " + value));
+	}
+}
+
+void ZacCardWindow::traceMessage(const ObjectRef &target, const std::string &message,
+		const std::vector<std::string> &args, bool function, bool handled) {
+	(void)function;
+	std::string targetName;
+	switch (target.kind) {
+	case ObjectRef::Kind::Button:
+		targetName = std::string(target.backgroundPart ? "bkgnd button id " : "card button id ")
+			+ std::to_string(target.partId);
+		break;
+	case ObjectRef::Kind::Field:
+		targetName = std::string(target.backgroundPart ? "bkgnd field id " : "card field id ")
+			+ std::to_string(target.partId);
+		break;
+	case ObjectRef::Kind::Card:
+		targetName = "card id " + std::to_string(target.layerId);
+		break;
+	case ObjectRef::Kind::Background:
+		targetName = "bkgnd id " + std::to_string(target.layerId);
+		break;
+	case ObjectRef::Kind::Stack:
+		targetName = "stack";
+		break;
+	case ObjectRef::Kind::Family:
+		targetName = "family " + std::to_string(target.partId);
+		break;
+	case ObjectRef::Kind::None:
+		targetName = "HyperCard";
+		break;
+	}
+	std::string line = targetName + " " + message;
+	for (size_t i = 0; i < args.size(); i++) {
+		line += (i == 0 ? " " : ",") + args[i];
+	}
+	if (!handled) line = "(" + line + ")";
+	MessageTraceEntry entry;
+	entry.text = line;
+	entry.idle = lowerAscii(message) == "idle";
+	entry.handled = handled;
+	m_messageTrace.push_back(std::move(entry));
+	if (m_messageTrace.size() > size_t(kMessageWatcherMaxLines)) {
+		m_messageTrace.erase(m_messageTrace.begin());
+	}
+	if (m_messageWatcher && m_messageList && m_messageWatcher->isVisible()) {
+		const MessageTraceEntry &last = m_messageTrace.back();
+		if (!(m_watcherHideIdle && last.idle) && !(m_watcherHideUnused && !last.handled)) {
+			m_messageList->addItem(toQString(last.text));
+			while (m_messageList->count() > kMessageWatcherMaxLines) {
+				delete m_messageList->takeItem(0);
+			}
+			m_messageList->scrollToBottom();
+		}
+	}
+}
+
+void ZacCardWindow::traceVariable(const std::string &name, const std::string &value, bool global) {
+	(void)global;
+	m_watchedVariables[name] = value;
+	if (m_variableWatcher && m_variableList && m_variableWatcher->isVisible()) {
+		rebuildVariableWatcher();
+	}
+}
+
+bool ZacCardWindow::watcherWindowProperty(const std::string &name,
+		const std::string &rawProp, std::string &value) {
+	bool message = false;
+	if (!isWatcherName(name, message)) return false;
+	const std::string prop = lowerAscii(rawProp);
+	if (prop == "visible") {
+		QWidget *widget = message ? m_messageWatcher : m_variableWatcher;
+		value = widget && widget->isVisible() ? "true" : "false";
+		return true;
+	}
+	if (prop == "rect" || prop == "rectangle") {
+		value = fromQString(watcherRectString(message ? m_messageWatcher : m_variableWatcher,
+			message ? m_messageWatcherRect : m_variableWatcherRect));
+		return true;
+	}
+	if (prop == "loc" || prop == "location") {
+		QRect r;
+		const std::string rect = fromQString(watcherRectString(message ? m_messageWatcher : m_variableWatcher,
+			message ? m_messageWatcherRect : m_variableWatcherRect));
+		if (!parsePictureRect(rect, r)) return false;
+		value = std::to_string(r.left()) + "," + std::to_string(r.top());
+		return true;
+	}
+	if (message) {
+		if (prop == "hideidle") value = m_watcherHideIdle ? "true" : "false";
+		else if (prop == "hideunused") value = m_watcherHideUnused ? "true" : "false";
+		else return false;
+		return true;
+	}
+	if (prop == "hbarloc") value = std::to_string(m_watcherHBarLoc);
+	else if (prop == "vbarloc") value = std::to_string(m_watcherVBarLoc);
+	else return false;
+	return true;
+}
+
+bool ZacCardWindow::setWatcherWindowProperty(const std::string &name,
+		const std::string &rawProp, const std::string &value, std::string &error) {
+	bool message = false;
+	if (!isWatcherName(name, message)) return false;
+	const std::string prop = lowerAscii(rawProp);
+	auto setBool = [&](bool &target) {
+		const std::string l = lowerAscii(value);
+		target = l == "true" || l == "1" || l == "yes";
+	};
+	if (message && (prop == "hideidle" || prop == "hideunused")) {
+		if (prop == "hideidle") setBool(m_watcherHideIdle);
+		else setBool(m_watcherHideUnused);
+		if (m_messageWatcher) {
+			if (auto *box = m_messageWatcher->findChild<QCheckBox *>(
+					prop == "hideidle" ? "hideIdleMessages" : "hideUnusedMessages")) {
+				QSignalBlocker block(box);
+				box->setChecked(prop == "hideidle" ? m_watcherHideIdle : m_watcherHideUnused);
+			}
+		}
+		rebuildMessageWatcher();
+		return true;
+	}
+	if (prop == "visible") {
+		if (value == "true" || value == "1" || value == "yes") {
+			showWindow(message ? "Message Watcher" : "Variable Watcher");
+		} else {
+			hideWindow(message ? "Message Watcher" : "Variable Watcher");
+		}
+		return true;
+	}
+	if (prop == "rect" || prop == "rectangle") {
+		QRect r;
+		if (!parsePictureRect(value, r)) {
+			error = "Expected a rectangle here.";
+			return true;
+		}
+		const std::string normalized = std::to_string(r.left()) + "," + std::to_string(r.top())
+			+ "," + std::to_string(r.right() + 1) + "," + std::to_string(r.bottom() + 1);
+		if (message) {
+			m_messageWatcherRect = normalized;
+			if (m_messageWatcher) applyWatcherRect(m_messageWatcher, normalized);
+		} else {
+			m_variableWatcherRect = normalized;
+			if (m_variableWatcher) applyWatcherRect(m_variableWatcher, normalized);
+		}
+		return true;
+	}
+	if (prop == "loc" || prop == "location") {
+		std::vector<int> n;
+		if (!parseInts(value, n) || n.size() < 2) {
+			error = "Expected a point here.";
+			return true;
+		}
+		QWidget *widget = message ? m_messageWatcher : m_variableWatcher;
+		std::string &saved = message ? m_messageWatcherRect : m_variableWatcherRect;
+		QRect r;
+		if (!parsePictureRect(fromQString(watcherRectString(widget, saved)), r)) {
+			r = message ? QRect(100, 100, 280, 200) : QRect(120, 140, 260, 240);
+		}
+		r.moveTopLeft(QPoint(n[0], n[1]));
+		saved = std::to_string(r.left()) + "," + std::to_string(r.top())
+			+ "," + std::to_string(r.right() + 1) + "," + std::to_string(r.bottom() + 1);
+		if (widget) applyWatcherRect(widget, saved);
+		return true;
+	}
+	if (!message && (prop == "hbarloc" || prop == "vbarloc")) {
+		double n = 0;
+		if (toNumber(value, n)) {
+			if (prop == "hbarloc") m_watcherHBarLoc = std::clamp(int(n), 0, 1000);
+			else m_watcherVBarLoc = std::clamp(int(n), 0, 1000);
+		}
+		return true;
+	}
+	return false;
 }
 
 bool ZacCardWindow::showPowerPalette(const std::string &name) {
@@ -4934,6 +5215,7 @@ bool ZacCardWindow::windowProperty(const std::string &window, const std::string 
 		else value = {};
 		return true;
 	}
+	if (watcherWindowProperty(window, property, value)) return true;
 	if (!m_xcmd || !m_xcmd->running()) return false;
 	bool found = false;
 	std::string helperError;
@@ -5000,6 +5282,7 @@ bool ZacCardWindow::setWindowProperty(const std::string &window, const std::stri
 		syncPictureWindow(*picture);
 		return true;
 	}
+	if (setWatcherWindowProperty(window, property, value, error)) return true;
 	if (!m_xcmd || !m_xcmd->running()) return false;
 	if (!hasWindow(window)) {
 		error = "No such window.";
@@ -6182,6 +6465,16 @@ void ZacCardWindow::showWindow(const std::string &name) {
 		m_windowManager->show();
 		m_windowManager->raise();
 		refreshWindowList();
+	} else if (wanted.compare("Message Watcher", Qt::CaseInsensitive) == 0) {
+		ensureMessageWatcher();
+		rebuildMessageWatcher();
+		m_messageWatcher->show();
+		m_messageWatcher->raise();
+	} else if (wanted.compare("Variable Watcher", Qt::CaseInsensitive) == 0) {
+		ensureVariableWatcher();
+		rebuildVariableWatcher();
+		m_variableWatcher->show();
+		m_variableWatcher->raise();
 	} else if (m_addColorPalette && wanted.compare("AddColor", Qt::CaseInsensitive) == 0) {
 		m_addColorPalette->show();
 		m_addColorPalette->raise();
@@ -6210,6 +6503,10 @@ void ZacCardWindow::hideWindow(const std::string &name) {
 	} else if (m_windowManager && (wanted.compare("Window Mgr.", Qt::CaseInsensitive) == 0
 			|| wanted.compare("Window Manager", Qt::CaseInsensitive) == 0)) {
 		m_windowManager->hide();
+	} else if (wanted.compare("Message Watcher", Qt::CaseInsensitive) == 0) {
+		if (m_messageWatcher) m_messageWatcher->hide();
+	} else if (wanted.compare("Variable Watcher", Qt::CaseInsensitive) == 0) {
+		if (m_variableWatcher) m_variableWatcher->hide();
 	} else if (m_addColorPalette && wanted.compare("AddColor", Qt::CaseInsensitive) == 0) {
 		m_addColorPalette->hide();
 		m_addColorActive = false;
@@ -6251,6 +6548,20 @@ void ZacCardWindow::closeWindow(const std::string &name) {
 		m_windowManager->deleteLater();
 		m_windowManager = nullptr;
 		m_windowList = nullptr;
+	} else if (wanted.compare("Message Watcher", Qt::CaseInsensitive) == 0) {
+		if (m_messageWatcher) {
+			m_messageWatcher->hide();
+			m_messageWatcher->deleteLater();
+		}
+		m_messageWatcher = nullptr;
+		m_messageList = nullptr;
+	} else if (wanted.compare("Variable Watcher", Qt::CaseInsensitive) == 0) {
+		if (m_variableWatcher) {
+			m_variableWatcher->hide();
+			m_variableWatcher->deleteLater();
+		}
+		m_variableWatcher = nullptr;
+		m_variableList = nullptr;
 	} else if (m_addColorPalette && wanted.compare("AddColor", Qt::CaseInsensitive) == 0) {
 		m_addColorPalette->hide();
 		m_addColorPalette->deleteLater();

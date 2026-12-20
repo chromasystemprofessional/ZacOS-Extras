@@ -290,6 +290,16 @@ public:
 	virtual void keyCommand(const std::string &command, const std::string &arg) {
 		(void)command; (void)arg;
 	}
+	/* Script debugging / watcher callbacks. */
+	virtual bool tracingMessages() const { return false; }
+	virtual bool tracingVariables() const { return false; }
+	virtual void traceMessage(const ObjectRef &target, const std::string &message,
+		const std::vector<std::string> &args, bool function, bool handled) {
+		(void)target; (void)message; (void)args; (void)function; (void)handled;
+	}
+	virtual void traceVariable(const std::string &name, const std::string &value, bool global) {
+		(void)name; (void)value; (void)global;
+	}
 	/* Visual transitions to use on the next card change. */
 	virtual void setVisualEffects(const std::vector<VisualEffect> &effects) {
 		(void)effects;

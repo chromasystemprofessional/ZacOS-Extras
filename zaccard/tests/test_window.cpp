@@ -11,6 +11,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QListWidget>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QTextEdit>
@@ -1829,6 +1830,60 @@ int main(int argc, char **argv) {
 		qunsetenv("ZACCARD_PRINT_FILE");
 	}
 
+	/* Native Message Watcher and Variable Watcher windows. */
+	{
+		const std::string savedScript = w->stack().script;
+		w->stack().script =
+			"on WatcherPing x\r"
+			"  put x into watchedLocal\r"
+			"end WatcherPing";
+		CHECK(w->runMessageBox("show Message Watcher").ok);
+		CHECK(w->runMessageBox("the visible of window \"Message Watcher\"").value == "true");
+		QWidget *messagePanel = nullptr;
+		for (QWidget *top : QApplication::topLevelWidgets()) {
+			if (top->windowTitle() == "Message Watcher") messagePanel = top;
+		}
+		CHECK(messagePanel != nullptr);
+		auto *messageList = messagePanel ? messagePanel->findChild<QListWidget *>("messageWatcherList") : nullptr;
+		CHECK(messageList != nullptr);
+		CHECK(w->runMessageBox("set the hideIdle of window \"Message Watcher\" to true").ok);
+		CHECK(w->runMessageBox("the hideIdle of window \"Message Watcher\"").value == "true");
+		CHECK(w->runMessageBox("set the hideIdle of window \"Message Watcher\" to false").ok);
+		w->sendMessage(w->thisCard(), "WatcherPing", { "7" });
+		bool sawPing = false;
+		if (messageList) {
+			for (int i = 0; i < messageList->count(); i++) {
+				if (messageList->item(i)->text().contains("watcherping 7", Qt::CaseInsensitive)) sawPing = true;
+			}
+		}
+		CHECK(sawPing);
+		CHECK(w->runMessageBox("hide window \"Message Watcher\"").ok);
+		CHECK(w->runMessageBox("the visible of window \"Message Watcher\"").value == "false");
+
+		CHECK(w->runMessageBox("set the rect of window \"Variable Watcher\" to \"10,20,210,320\"").ok);
+		CHECK(w->runMessageBox("the rect of window \"Variable Watcher\"").value == "10,20,210,320");
+		CHECK(w->runMessageBox("set the hBarLoc of window \"Variable Watcher\" to 40").ok);
+		CHECK(w->runMessageBox("the hBarLoc of window \"Variable Watcher\"").value == "40");
+		CHECK(w->runMessageBox("show Variable Watcher").ok);
+		CHECK(w->runMessageBox("the visible of window \"Variable Watcher\"").value == "true");
+		QWidget *variablePanel = nullptr;
+		for (QWidget *top : QApplication::topLevelWidgets()) {
+			if (top->windowTitle() == "Variable Watcher") variablePanel = top;
+		}
+		CHECK(variablePanel != nullptr);
+		auto *variableList = variablePanel ? variablePanel->findChild<QListWidget *>("variableWatcherList") : nullptr;
+		CHECK(variableList != nullptr);
+		bool sawVariable = false;
+		if (variableList) {
+			for (int i = 0; i < variableList->count(); i++) {
+				if (variableList->item(i)->text().contains("watchedlocal = 7", Qt::CaseInsensitive)) sawVariable = true;
+			}
+		}
+		CHECK(sawVariable);
+		CHECK(w->runMessageBox("hide Variable Watcher").ok);
+		CHECK(w->runMessageBox("the visible of window \"Variable Watcher\"").value == "false");
+		w->stack().script = savedScript;
+	}
 	w->close();
 	QApplication::processEvents();
 	if (failures) {
