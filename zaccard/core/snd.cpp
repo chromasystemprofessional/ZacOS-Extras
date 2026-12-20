@@ -1,6 +1,7 @@
 #include "snd.h"
 
 #include "mace.h"
+#include "soundedit.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -64,6 +65,21 @@ bool decodeSndResource(const Bytes &data, DecodedSndResource &out) {
 			const uint16_t packetSize = uint16_t(be16(header + 58));
 			const uint16_t snthId = uint16_t(be16(header + 60));
 			const uint16_t sampleSize = uint16_t(be16(header + 62));
+			/* Farallon SoundEdit's 4:1 (512) and 8:1 (513) codecs predate
+			 * MACE and are not Sound Manager codecs; FPlay/HyperSound's
+			 * driver expands them itself. */
+			if (compressionId == 512 || compressionId == 513) {
+				if (channels != 1) return false;
+				if (packetSize != 0 && packetSize != 8) return false;
+				if (sampleSize != 0 && sampleSize != 8) return false;
+				const size_t start = header + 64;
+				if (start >= data.size()) return false;
+				const size_t available = data.size() - start;
+				const size_t bytes = packetFrames
+					? std::min<size_t>(packetFrames, available) : available;
+				return bytes > 0 && decodeSoundEdit(data.data() + start, bytes,
+					compressionId, out.samples) && !out.samples.empty();
+			}
 			bool sixToOne = false;
 			if (compressionId == 3) {
 				sixToOne = false;

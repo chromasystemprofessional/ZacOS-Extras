@@ -499,13 +499,34 @@ static void testSnd() {
 	CHECK(decodeSndResource(makeMaceSnd(true, mace6, true), out));
 	CHECK(out.samples.size() == 36);
 
-	/* Farallon SoundEdit's proprietary 4:1/8:1 compression IDs are not MACE. */
-	Bytes other = makeMaceSnd(true, mace6);
-	other[14 + 56] = 0x02;
-	other[14 + 57] = 0x00;
-	other[14 + 60] = 0;
-	other[14 + 61] = 0;
-	CHECK(!decodeSndResource(other, out));
+	/* Farallon SoundEdit 4:1 (compressionID 512) expands each byte into four
+	 * 8-bit samples through its state table. */
+	Bytes edit4 = makeMaceSnd(true, Bytes{ 128, 138, 143, 255, 117, 189, 25, 146 });
+	edit4[14 + 56] = 0x02;
+	edit4[14 + 57] = 0x00;
+	edit4[14 + 58] = 0x00;
+	edit4[14 + 59] = 0x08;
+	edit4[14 + 60] = 0;
+	edit4[14 + 61] = 0;
+	CHECK(decodeSndResource(edit4, out));
+	const Bytes expectEdit4 = { 128, 128, 128, 128, 128, 128, 128, 128,
+		128, 128, 127, 126, 124, 121, 116, 107, 114, 112, 109, 121,
+		148, 167, 177, 178, 181, 176, 163, 153, 144, 135, 125, 117 };
+	CHECK(out.samples == expectEdit4);
+
+	/* SoundEdit 8:1 (compressionID 513) is a one-bit CVSD stream. */
+	Bytes edit8 = makeMaceSnd(true, Bytes{ 192, 120, 43, 94 });
+	edit8[14 + 56] = 0x02;
+	edit8[14 + 57] = 0x01;
+	edit8[14 + 58] = 0x00;
+	edit8[14 + 59] = 0x08;
+	edit8[14 + 60] = 0;
+	edit8[14 + 61] = 0;
+	CHECK(decodeSndResource(edit8, out));
+	const Bytes expectEdit8 = { 128, 127, 127, 126, 126, 127, 128, 129,
+		130, 132, 133, 133, 133, 132, 132, 132, 133, 134, 134, 135,
+		135, 136, 136, 136, 135, 135, 135, 135, 134, 133, 131, 130 };
+	CHECK(out.samples == expectEdit8);
 
 	/* An uncompressed format-2 standard sound header. */
 	Bytes std;
