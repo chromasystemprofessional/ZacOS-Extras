@@ -160,35 +160,6 @@ int partNextId(const Layer &layer) {
 	return id;
 }
 
-/* Fallback 8x8 patterns when a synthetic/minimal stack has no pattern
- * table. Real HyperCard stacks bring their own 40 patterns; these are
- * original approximations of the standard palette categories. */
-uint8_t fallbackPatternRow(int pattern, int row) {
-	static const uint8_t base[8][8] = {
-		{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, /* white */
-		{ 0x80, 0x00, 0x08, 0x00, 0x80, 0x00, 0x08, 0x00 }, /* sparse dots */
-		{ 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 }, /* 50% checker */
-		{ 0x88, 0x22, 0x88, 0x22, 0x88, 0x22, 0x88, 0x22 }, /* 25% gray */
-		{ 0xDD, 0x77, 0xDD, 0x77, 0xDD, 0x77, 0xDD, 0x77 }, /* 75% gray */
-		{ 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88 }, /* vertical lines */
-		{ 0xFF, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00 }, /* horizontal lines */
-		{ 0xCC, 0xCC, 0x33, 0x33, 0xCC, 0xCC, 0x33, 0x33 }, /* small checks */
-	};
-	if (pattern == 1) return 0x00;
-	if (pattern == 12) return 0xFF;
-	if (pattern == 22) return (row & 1) ? 0xAA : 0x55;
-	const int p = ((pattern - 1) % 40 + 40) % 40;
-	int idx = p % 8;
-	int group = p / 8;
-	uint8_t v = base[idx][(row + group * (idx == 5 || idx == 6 ? 0 : 2)) % 8];
-	if (group == 1) v = uint8_t((v >> 1) | (v << 7));
-	else if (group == 2) v = uint8_t(~v);
-	else if (group == 3) v = uint8_t((v >> 4) | (v << 4));
-	else if (group == 4) v = uint8_t(v ^ ((row & 1) ? 0xFF : 0x00));
-	if (v == 0x00 && pattern != 1) v = uint8_t(0x80 >> (row % 8));
-	return v;
-}
-
 /* 32 original brush stamps for `the brush` (1..32). */
 const std::vector<QPoint> &brushOffsets(int brush) {
 	static const std::array<std::vector<QPoint>, 32> shapes = [] {
@@ -754,13 +725,8 @@ void CardView::stampPixel(MaskedBitmap *bitmap, int x, int y, bool erase) {
 
 bool CardView::patternBit(int x, int y) const {
 	const int pattern = std::clamp(m_window->renderState().pattern, 1, 40);
-	const auto &rows = m_window->stack().patterns[size_t(pattern - 1)];
-	bool any = false;
-	for (int row = 0; row < 8; row++) {
-		if (rows[size_t(row)] != 0) { any = true; break; }
-	}
 	const int py = ((y % 8) + 8) % 8;
-	const uint8_t byte = any ? rows[size_t(py)] : fallbackPatternRow(pattern, py);
+	const uint8_t byte = stackPatternRow(m_window->stack(), pattern, py);
 	const int px = ((x % 8) + 8) % 8;
 	return (byte & (0x80 >> px)) != 0;
 }

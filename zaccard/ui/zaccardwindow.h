@@ -391,6 +391,10 @@ private:
 	QWidget *m_superGrouper = nullptr;
 	QWidget *m_windowManager = nullptr;
 	QWidget *m_addColorPalette = nullptr;
+	QWidget *m_patternsPalette = nullptr;
+	void ensurePatternsPalette();
+	void updatePatternsPalette();
+	void editPattern(int pattern);
 	struct MessageTraceEntry {
 		std::string text;
 		bool idle = false;

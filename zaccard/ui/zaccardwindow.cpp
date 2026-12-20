@@ -843,6 +843,18 @@ void ZacCardWindow::buildMenus() {
 	objects->addAction("New Button", this, [this] { newPart(true); });
 	objects->addAction("New Field", this, [this] { newPart(false); });
 	objects->addAction("New Background", this, [this] { newBackground(); });
+	objects->addSeparator();
+	objects->addAction("Patterns", QKeySequence("Shift+Tab"), this, [this] {
+		if (m_patternsPalette && m_patternsPalette->isVisible()) {
+			m_patternsPalette->hide();
+		} else {
+			ensurePatternsPalette();
+			updatePatternsPalette();
+			m_patternsPalette->show();
+			m_patternsPalette->raise();
+		}
+	});
+	objects->addAction("Edit Pattern…", this, [this] { editPattern(m_state.pattern); });
 
 	QMenu *color = menuBar()->addMenu("Color");
 	color->addAction("Open Color Tools", this, [this] { showAddColorPalette(); });
@@ -3916,7 +3928,8 @@ bool ZacCardWindow::hasWindow(const std::string &name) {
 	const QString wanted = toQString(name);
 	if (findPictureWindow(name)) return true;
 	if (wanted.compare("Message Watcher", Qt::CaseInsensitive) == 0
-			|| wanted.compare("Variable Watcher", Qt::CaseInsensitive) == 0) return true;
+			|| wanted.compare("Variable Watcher", Qt::CaseInsensitive) == 0
+			|| wanted.compare("Patterns", Qt::CaseInsensitive) == 0) return true;
 	for (ZacCardWindow *w : s_windows) {
 		if (w->windowTitle().compare(wanted, Qt::CaseInsensitive) == 0
 				|| w->shortStackName().compare(wanted, Qt::CaseInsensitive) == 0) {
@@ -4341,6 +4354,7 @@ bool ZacCardWindow::windowVisible(const std::string &name) {
 	if (const ZacPictureWindow *picture = findPictureWindow(name)) return picture->visible;
 	if (wanted.compare("Message Watcher", Qt::CaseInsensitive) == 0) return m_messageWatcher && m_messageWatcher->isVisible();
 	if (wanted.compare("Variable Watcher", Qt::CaseInsensitive) == 0) return m_variableWatcher && m_variableWatcher->isVisible();
+	if (wanted.compare("Patterns", Qt::CaseInsensitive) == 0) return m_patternsPalette && m_patternsPalette->isVisible();
 	if (m_templatePalette && m_templatePalette->windowTitle().compare(wanted, Qt::CaseInsensitive) == 0) {
 		return m_templatePalette->isVisible();
 	}
@@ -5242,6 +5256,162 @@ void ZacCardWindow::showAddColorPalette() {
 	m_addColorPalette = panel;
 	m_addColorActive = true;
 	updateAddColorPalette();
+}
+
+namespace {
+class PatternButton : public QPushButton {
+public:
+	PatternButton(int number, QWidget *parent) : QPushButton(parent), pattern(number) {
+		setObjectName(QString("patternSwatch%1").arg(number));
+		setFixedSize(28, 28);
+		setFlat(true);
+		setFocusPolicy(Qt::NoFocus);
+		setToolTip(QString("Pattern %1 (double-click to edit)").arg(number));
+	}
+	int pattern = 1;
+	std::array<uint8_t, 8> rows{};
+	bool selected = false;
+	std::function<void()> onDoubleClick;
+protected:
+	void paintEvent(QPaintEvent *) override {
+		QPainter p(this);
+		p.fillRect(rect(), Qt::white);
+		const QRect inner = rect().adjusted(2, 2, -2, -2);
+		for (int y = 0; y < 8; y++) {
+			for (int x = 0; x < 8; x++) {
+				if (rows[size_t(y)] & (0x80u >> x)) {
+					p.fillRect(QRect(inner.left() + x * 3, inner.top() + y * 3, 3, 3), Qt::black);
+				}
+			}
+		}
+		p.setBrush(Qt::NoBrush);
+		p.setPen(QPen(selected ? QColor(0, 0, 200) : QColor(110, 110, 110), selected ? 2 : 1));
+		p.drawRect(rect().adjusted(0, 0, -1, -1));
+	}
+	void mouseDoubleClickEvent(QMouseEvent *event) override {
+		if (onDoubleClick) onDoubleClick();
+		else QPushButton::mouseDoubleClickEvent(event);
+	}
+};
+}
+
+void ZacCardWindow::ensurePatternsPalette() {
+	if (m_patternsPalette) return;
+	auto *panel = new QWidget(this, Qt::Tool | Qt::FramelessWindowHint
+		| Qt::WindowStaysOnTopHint);
+	panel->setObjectName("patternsPalette");
+	panel->setWindowTitle("Patterns");
+	auto *layout = new QVBoxLayout(panel);
+	layout->setContentsMargins(4, 4, 4, 4);
+	layout->setSpacing(3);
+	auto *title = new QLabel("Patterns", panel);
+	QFont titleFont = title->font();
+	titleFont.setBold(true);
+	title->setFont(titleFont);
+	layout->addWidget(title);
+	auto *grid = new QGridLayout;
+	grid->setSpacing(2);
+	for (int p = 1; p <= 40; p++) {
+		auto *button = new PatternButton(p, panel);
+		QObject::connect(button, &QPushButton::clicked, panel, [this, p] {
+			m_state.pattern = p;
+			refresh();
+			updatePatternsPalette();
+		});
+		button->onDoubleClick = [this, p] { editPattern(p); };
+		grid->addWidget(button, (p - 1) % 10, (p - 1) / 10);
+	}
+	layout->addLayout(grid);
+	panel->adjustSize();
+	panel->move(geometry().right() - panel->width() - 20, geometry().top() + 40);
+	m_patternsPalette = panel;
+	updatePatternsPalette();
+}
+
+void ZacCardWindow::updatePatternsPalette() {
+	if (!m_patternsPalette) return;
+	for (int p = 1; p <= 40; p++) {
+		auto *button = static_cast<PatternButton *>(m_patternsPalette->findChild<QPushButton *>(
+			QString("patternSwatch%1").arg(p)));
+		if (!button) continue;
+		for (int row = 0; row < 8; row++) {
+			button->rows[size_t(row)] = stackPatternRow(*m_stack, p, row);
+		}
+		button->selected = m_state.pattern == p;
+		button->update();
+	}
+}
+
+void ZacCardWindow::editPattern(int pattern) {
+	pattern = std::clamp(pattern, 1, 40);
+	QDialog dialog(this);
+	dialog.setObjectName("patternEditorDialog");
+	dialog.setWindowTitle(QString("Edit Pattern %1").arg(pattern));
+	auto *layout = new QVBoxLayout(&dialog);
+	layout->addWidget(new QLabel("Click a square to toggle it.", &dialog));
+	auto *grid = new QGridLayout;
+	grid->setSpacing(1);
+	std::vector<QPushButton *> cells;
+	cells.reserve(64);
+	for (int row = 0; row < 8; row++) {
+		const uint8_t bits = stackPatternRow(*m_stack, pattern, row);
+		for (int col = 0; col < 8; col++) {
+			auto *cell = new QPushButton(&dialog);
+			cell->setObjectName(QString("patternCell_%1_%2").arg(row).arg(col));
+			cell->setFixedSize(22, 22);
+			cell->setCheckable(true);
+			cell->setChecked((bits & (0x80u >> col)) != 0);
+			const auto style = [](QPushButton *button) {
+				button->setStyleSheet(button->isChecked()
+					? "background:black; border:1px solid #404040;"
+					: "background:white; border:1px solid #808080;");
+			};
+			style(cell);
+			QObject::connect(cell, &QPushButton::toggled, &dialog, [cell, style] { style(cell); });
+			grid->addWidget(cell, row, col);
+			cells.push_back(cell);
+		}
+	}
+	layout->addLayout(grid);
+	auto *tools = new QHBoxLayout;
+	auto *clear = new QPushButton("Clear", &dialog);
+	clear->setObjectName("patternEditorClear");
+	auto *invert = new QPushButton("Invert", &dialog);
+	invert->setObjectName("patternEditorInvert");
+	tools->addWidget(clear);
+	tools->addWidget(invert);
+	tools->addStretch(1);
+	layout->addLayout(tools);
+	QObject::connect(clear, &QPushButton::clicked, &dialog, [&cells] {
+		for (QPushButton *cell : cells) cell->setChecked(false);
+	});
+	QObject::connect(invert, &QPushButton::clicked, &dialog, [&cells] {
+		for (QPushButton *cell : cells) cell->setChecked(!cell->isChecked());
+	});
+	auto *buttons = new QHBoxLayout;
+	buttons->addStretch(1);
+	auto *cancel = new QPushButton("Cancel", &dialog);
+	cancel->setObjectName("patternEditorCancel");
+	auto *ok = new QPushButton("OK", &dialog);
+	ok->setObjectName("patternEditorOk");
+	ok->setDefault(true);
+	buttons->addWidget(cancel);
+	buttons->addWidget(ok);
+	layout->addLayout(buttons);
+	QObject::connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
+	QObject::connect(ok, &QPushButton::clicked, &dialog, &QDialog::accept);
+	if (dialog.exec() != QDialog::Accepted) return;
+	beginUndo("Edit Pattern");
+	for (int row = 0; row < 8; row++) {
+		uint8_t bits = 0;
+		for (int col = 0; col < 8; col++) {
+			if (cells[size_t(row * 8 + col)]->isChecked()) bits |= uint8_t(0x80u >> col);
+		}
+		m_stack->patterns[size_t(pattern - 1)][size_t(row)] = bits;
+	}
+	touch();
+	refresh();
+	updatePatternsPalette();
 }
 
 void ZacCardWindow::ensureDebugger() {
@@ -7270,6 +7440,11 @@ void ZacCardWindow::showWindow(const std::string &name) {
 		rebuildVariableWatcher();
 		m_variableWatcher->show();
 		m_variableWatcher->raise();
+	} else if (wanted.compare("Patterns", Qt::CaseInsensitive) == 0) {
+		ensurePatternsPalette();
+		updatePatternsPalette();
+		m_patternsPalette->show();
+		m_patternsPalette->raise();
 	} else if (m_addColorPalette && wanted.compare("AddColor", Qt::CaseInsensitive) == 0) {
 		m_addColorPalette->show();
 		m_addColorPalette->raise();
@@ -7303,6 +7478,8 @@ void ZacCardWindow::hideWindow(const std::string &name) {
 		if (m_messageWatcher) m_messageWatcher->hide();
 	} else if (wanted.compare("Variable Watcher", Qt::CaseInsensitive) == 0) {
 		if (m_variableWatcher) m_variableWatcher->hide();
+	} else if (wanted.compare("Patterns", Qt::CaseInsensitive) == 0) {
+		if (m_patternsPalette) m_patternsPalette->hide();
 	} else if (m_addColorPalette && wanted.compare("AddColor", Qt::CaseInsensitive) == 0) {
 		m_addColorPalette->hide();
 		m_addColorActive = false;
@@ -7358,6 +7535,12 @@ void ZacCardWindow::closeWindow(const std::string &name) {
 		}
 		m_variableWatcher = nullptr;
 		m_variableList = nullptr;
+	} else if (wanted.compare("Patterns", Qt::CaseInsensitive) == 0) {
+		if (m_patternsPalette) {
+			m_patternsPalette->hide();
+			m_patternsPalette->deleteLater();
+		}
+		m_patternsPalette = nullptr;
 	} else if (m_addColorPalette && wanted.compare("AddColor", Qt::CaseInsensitive) == 0) {
 		m_addColorPalette->hide();
 		m_addColorPalette->deleteLater();

@@ -250,9 +250,12 @@ at a local copy (test `zaccard-render`).
     the Bucket use the stack's 8×8 patterns (with an internal fallback for
     stacks without a pattern table); `multiple` leaves nested copies
     `multiSpace` pixels apart, `dragSpeed` throttles scripted drags, and
-    the 32 brushes select distinct original stamps. The Paint Text tool sets
-    an insertion point on the card and types with the paint text properties;
-    `click at` and `type` drive it from scripts.
+    the 32 brushes select distinct original stamps. The Patterns palette
+    (Shift-Tab or `show window "Patterns"`) displays the stack's 40 patterns
+    and selects `the pattern`; double-clicking a swatch opens an 8x8 editor
+    (with Clear/Invert) and writes the pattern back to the stack. The Paint
+    Text tool sets an insertion point on the card and types with the paint
+    text properties; `click at` and `type` drive it from scripts.
   - Button and Field tools: drag out a new part, move it, double-click for
     an editable Info box (name, style, icon, family, rectangle, font, text
     size/style/alignment, flags, script, field text), Delete to remove it,
@@ -403,9 +406,12 @@ at a local copy (test `zaccard-render`).
 ## Known gaps
 
 - Painting covers all 32 brush IDs with original stamps; Apple's exact
-  brush sprites and the stack's custom pattern editor UI are not copied.
-  Paint text supports typing/flush-left/multi-line editing; the full
-  quick-draw caret/mouse selection editing UI is simplified.
+  brush sprites are not copied. The native Patterns palette (Shift-Tab,
+  `show window "Patterns"`) shows the stack's 40 patterns, selects `the
+  pattern`, and double-clicking a swatch opens an 8x8 pattern editor
+  (Clear/Invert) whose changes are saved with the stack. Paint text supports
+  typing/flush-left/multi-line editing; the full quick-draw caret/mouse
+  selection editing UI is simplified.
 - `open` can open stacks and PICT files and read text files. It cannot
   launch classic Macintosh applications or documents with a particular Mac
   application; self-running Farallon MediaTracks tutorial applications show

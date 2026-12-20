@@ -267,6 +267,9 @@ void setPartText(Stack &stack, Card &card, const Part &part, bool backgroundPart
 /* A background button without shared hilite keeps its hilite per card. */
 bool partHilite(const Card &card, const Part &part, bool backgroundPart);
 void setPartHilite(Card &card, Part &part, bool backgroundPart, bool hilite);
+/* One row of a 1..40 stack pattern, using the original fallback palette
+ * when the stack has no pattern data for it. */
+uint8_t stackPatternRow(const Stack &stack, int pattern, int row);
 
 /* Parse a stack's data fork; null (and `error`) if it isn't a stack HyperCard
  * could open. Recoverable damage is reported in Stack::warnings instead. */

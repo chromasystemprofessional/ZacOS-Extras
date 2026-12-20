@@ -1479,6 +1479,74 @@ int main(int argc, char **argv) {
 		}
 	}
 
+	/* Patterns palette and pattern editor: show/hide, choose a pattern,
+	 * toggle cells in the 8x8 editor and write the result into the stack. */
+	{
+		StackOptions options;
+		options.stackScript = "on openStack\rend openStack";
+		const Bytes raw = buildStack(options);
+		const QString stackPath = dir.path() + "/Patterns.stack";
+		QFile stackFile(stackPath);
+		CHECK(stackFile.open(QIODevice::WriteOnly));
+		stackFile.write(reinterpret_cast<const char *>(raw.data()), qint64(raw.size()));
+		stackFile.close();
+		ZacCardWindow *pw = ZacCardWindow::open(stackPath);
+		CHECK(pw != nullptr);
+		if (pw) {
+			CHECK(pw->hasWindow("Patterns"));
+			CHECK(pw->runMessageBox("the visible of window \"Patterns\"").value == "false");
+			CHECK(pw->runMessageBox("show window \"Patterns\"").ok);
+			CHECK(pw->runMessageBox("the visible of window \"Patterns\"").value == "true");
+			QWidget *palette = nullptr;
+			for (QWidget *top : QApplication::topLevelWidgets()) {
+				if (top->objectName() == "patternsPalette") palette = top;
+			}
+			CHECK(palette != nullptr && palette->isVisible());
+			auto *swatch = palette ? palette->findChild<QPushButton *>("patternSwatch12") : nullptr;
+			CHECK(swatch != nullptr);
+			if (swatch) swatch->click();
+			CHECK(pw->runMessageBox("the pattern").value == "12");
+
+			bool editorSeen = false;
+			QTimer::singleShot(0, [&] {
+				QWidget *modal = QApplication::activeModalWidget();
+				if (!modal) {
+					for (QWidget *top : QApplication::topLevelWidgets()) {
+						if (top->objectName() == "patternEditorDialog" && top->isVisible()) modal = top;
+					}
+				}
+				editorSeen = modal != nullptr;
+				if (modal) {
+					if (auto *cell = modal->findChild<QPushButton *>("patternCell_0_0")) cell->click();
+					if (auto *ok = modal->findChild<QPushButton *>("patternEditorOk")) ok->click();
+				}
+			});
+			if (swatch) {
+				QMouseEvent dbl(QEvent::MouseButtonDblClick, QPointF(5, 5),
+					swatch->mapToGlobal(QPointF(5, 5)), Qt::LeftButton,
+					Qt::LeftButton, Qt::NoModifier);
+				QApplication::sendEvent(swatch, &dbl);
+			}
+			QApplication::processEvents();
+			CHECK(editorSeen);
+			CHECK(pw->stack().patterns[11][0] == 0x7F);
+			CHECK(stackPatternRow(pw->stack(), 12, 0) == 0x7F);
+			CHECK(pw->runMessageBox("hide window \"Patterns\"").ok);
+			CHECK(pw->runMessageBox("the visible of window \"Patterns\"").value == "false");
+			const QString saved = dir.path() + "/Patterns-saved";
+			CHECK(pw->saveTo(saved));
+			pw->close();
+			QApplication::processEvents();
+			ZacCardWindow *reopened = ZacCardWindow::open(saved);
+			CHECK(reopened != nullptr);
+			if (reopened) {
+				CHECK(reopened->stack().patterns[11][0] == 0x7F);
+				reopened->close();
+				QApplication::processEvents();
+			}
+		}
+	}
+
 	/* AddColor PICT resources and files, temporary previews, hidden objects,
 	 * layered/background drawing, sorting/compacting and install depth. */
 	{
