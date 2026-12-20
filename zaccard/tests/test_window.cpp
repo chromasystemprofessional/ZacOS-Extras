@@ -1166,6 +1166,8 @@ int main(int argc, char **argv) {
 			"on CreateStream\r"
 			"  open file \"" + newPath + "\"\r"
 			"  put the result into r\r"
+			"  write \"hello\" to file \"" + newPath + "\"\r"
+			"  write \"!\" to file \"" + newPath + "\"\r"
 			"  close file \"" + newPath + "\"\r"
 			"  put r into msg\r"
 			"end CreateStream";
@@ -1183,6 +1185,9 @@ int main(int argc, char **argv) {
 			CHECK(streamWindow->runMessageBox("CreateStream").ok);
 			CHECK(MessageBox::instance()->text().isEmpty());
 			CHECK(QFile::exists(createdPath));
+			QFile created(createdPath);
+			CHECK(created.open(QIODevice::ReadOnly));
+			CHECK(created.readAll() == "hello!");
 			streamWindow->close();
 			QApplication::processEvents();
 		}

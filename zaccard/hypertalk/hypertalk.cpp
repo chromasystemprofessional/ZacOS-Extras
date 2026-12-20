@@ -1023,7 +1023,7 @@ const std::set<std::string> kUnsupportedCommands = {
 	"drag", "type", "select", "dial", "play", "flash",
 	"palette", "export", "import", "debug", "start",
 	"stop", "enterinfield", "returninfield", "tabkey", "arrowkey", "enterkey", "returnkey",
-	"functionkey", "commandkeydown", "controlkey", "write", "request", "reply",
+	"functionkey", "commandkeydown", "controlkey", "request", "reply",
 };
 
 const std::set<std::string> kBuiltinCommands = {
@@ -1031,7 +1031,7 @@ const std::set<std::string> kBuiltinCommands = {
 	"visual", "wait", "show", "hide", "set", "send", "push", "pop", "lock", "unlock", "do",
 	"global", "exit", "pass", "return", "next", "save", "mark", "unmark",
 	"help", "reset", "close", "sort", "find", "choose", "create", "delete", "domenu",
-	"enable", "disable", "click", "picture", "open", "read", "convert",
+	"enable", "disable", "click", "picture", "open", "read", "write", "convert",
 	"addcolor", "addcolorpalette", "addcolormode", "addcolorclose",
 	"opencolortools",
 };
@@ -2939,6 +2939,28 @@ struct Engine::Impl {
 		}
 		if (name == "wait") {
 			waitCommand(c, f);
+			return Flow::Normal;
+		}
+		if (name == "write") {
+			const std::string text = expression(c, f);
+			c.expect("to", "Can't understand arguments of command write.");
+			c.expect("file", "Can't understand arguments of command write.");
+			const std::string path = expression(c, f);
+			TextWriteRequest request;
+			if (c.accept("at")) {
+				request.hasOffset = true;
+				if (c.accept("eof") || c.accept("end")) {
+					request.atEnd = true;
+				} else {
+					double n = number(expression(c, f));
+					request.offset = std::isfinite(n)
+						? (long long)std::clamp(n, -1e12, 1e12) : 0;
+				}
+			}
+			endOfCommand(c, name);
+			std::string error;
+			const bool ok = host.writeTextFile(path, text, request, error);
+			e.m_result = ok ? "" : (error.empty() ? std::string("Error writing to file.") : error);
 			return Flow::Normal;
 		}
 		if (name == "convert") {

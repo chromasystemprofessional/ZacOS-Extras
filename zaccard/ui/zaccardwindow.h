@@ -226,6 +226,8 @@ public:
 	bool openTextFile(const std::string &name, std::string &error) override;
 	bool readTextFile(const std::string &name, const zaccard::hypertalk::TextReadRequest &request,
 		std::string &data, std::string &error) override;
+	bool writeTextFile(const std::string &name, const std::string &text,
+		const zaccard::hypertalk::TextWriteRequest &request, std::string &error) override;
 	bool closeTextFile(const std::string &name, std::string &error) override;
 	std::string openDocument(const std::string &name, const std::string &withApp,
 		bool stackOnly) override;
@@ -297,7 +299,9 @@ private:
 	std::string m_destination; /* stack being left for during close messages */
 	int m_windowId = 0;
 	struct OpenTextFile {
-		qint64 position = 0;
+		qint64 readPosition = 0;
+		qint64 writePosition = 0;
+		bool written = false;
 		bool readOnly = false;
 	};
 	std::map<QString, OpenTextFile> m_textFiles;

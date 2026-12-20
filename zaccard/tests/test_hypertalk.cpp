@@ -83,9 +83,17 @@ struct MockHost : Host {
 	std::string putMenuItem, putMenuMessage;
 	int putMenuMode = 0;
 	std::string fileContent;
+	struct MockTextStream {
+		std::string content;
+		size_t readPos = 0;
+		size_t writePos = 0;
+		bool written = false;
+		bool readOnly = false;
+	};
+	std::map<std::string, MockTextStream> textStreams;
 	std::map<std::string, std::string> textFiles;
-	std::map<std::string, size_t> textFilePositions;
-	std::string openTextError, readTextError, closeTextError;
+	std::map<std::string, bool> readOnlyTextFiles;
+	std::string openTextError, readTextError, writeTextError, closeTextError;
 	bool openedTextFile = false, closedTextFile = false;
 	std::vector<std::string> inUse;
 	std::vector<ObjectRef> libraryRefs;
@@ -302,8 +310,13 @@ struct MockHost : Host {
 	bool openTextFile(const std::string &name, std::string &error) override {
 		openedTextFile = true;
 		if (!openTextError.empty()) { error = openTextError; return false; }
-		if (textFilePositions.count(name)) { error = "File is already open."; return false; }
-		textFilePositions[name] = 0;
+		if (textStreams.count(name)) { error = "File is already open."; return false; }
+		MockTextStream stream;
+		const auto contentEntry = textFiles.find(name);
+		stream.content = contentEntry != textFiles.end() ? contentEntry->second : fileContent;
+		const auto readOnlyEntry = readOnlyTextFiles.find(name);
+		stream.readOnly = readOnlyEntry != readOnlyTextFiles.end() && readOnlyEntry->second;
+		textStreams[name] = stream;
 		error.clear();
 		return true;
 	}
@@ -311,12 +324,11 @@ struct MockHost : Host {
 			std::string &data, std::string &error) override {
 		data.clear();
 		if (!readTextError.empty()) { error = readTextError; return false; }
-		auto entry = textFilePositions.find(name);
-		if (entry == textFilePositions.end()) { error = "File not open."; return false; }
-		const auto contentEntry = textFiles.find(name);
-		const std::string &content = contentEntry != textFiles.end() ? contentEntry->second : fileContent;
+		auto entry = textStreams.find(name);
+		if (entry == textStreams.end()) { error = "File not open."; return false; }
+		const std::string &content = entry->second.content;
 		const long long size = (long long)content.size();
-		long long pos = (long long)entry->second;
+		long long pos = (long long)entry->second.readPos;
 		if (request.hasStart) pos = request.start >= 0 ? request.start : size + request.start;
 		pos = std::clamp<long long>(pos, 0, size);
 		long long end = size;
@@ -331,16 +343,48 @@ struct MockHost : Host {
 		}
 		data = content.substr(size_t(pos), size_t(end - pos));
 		for (char &c : data) if (c == '\0') c = ' ';
-		entry->second = size_t(end);
+		entry->second.readPos = size_t(end);
+		error.clear();
+		return true;
+	}
+	bool writeTextFile(const std::string &name, const std::string &text,
+			const TextWriteRequest &request, std::string &error) override {
+		if (!writeTextError.empty()) { error = writeTextError; return false; }
+		auto entry = textStreams.find(name);
+		if (entry == textStreams.end()) { error = "File not open."; return false; }
+		if (entry->second.readOnly) { error = "File is open read-only."; return false; }
+		MockTextStream &stream = entry->second;
+		const long long size = (long long)stream.content.size();
+		long long pos = 0;
+		bool truncate = false;
+		if (request.hasOffset) {
+			if (request.atEnd) pos = size;
+			else pos = request.offset >= 0 ? request.offset : size + request.offset;
+			pos = std::clamp<long long>(pos, 0, size);
+			stream.written = true;
+		} else if (!stream.written) {
+			truncate = true;
+			stream.written = true;
+		} else {
+			pos = std::clamp<long long>((long long)stream.writePos, 0, size);
+		}
+		if (truncate) stream.content.clear();
+		if (size_t(pos) > stream.content.size()) stream.content.resize(size_t(pos), '\0');
+		if (stream.content.size() < size_t(pos) + text.size()) {
+			stream.content.resize(size_t(pos) + text.size());
+		}
+		for (size_t i = 0; i < text.size(); i++) stream.content[size_t(pos) + i] = text[i];
+		stream.writePos = size_t(pos) + text.size();
 		error.clear();
 		return true;
 	}
 	bool closeTextFile(const std::string &name, std::string &error) override {
 		closedTextFile = true;
 		if (!closeTextError.empty()) { error = closeTextError; return false; }
-		auto entry = textFilePositions.find(name);
-		if (entry == textFilePositions.end()) { error = "File not open."; return false; }
-		textFilePositions.erase(entry);
+		auto entry = textStreams.find(name);
+		if (entry == textStreams.end()) { error = "File not open."; return false; }
+		textFiles[name] = entry->second.content;
+		textStreams.erase(entry);
 		error.clear();
 		return true;
 	}
@@ -1046,6 +1090,8 @@ static void testTextFileStreams() {
 	host.engine = &e;
 
 	/* Reads advance through the open file; until delimiters are included. */
+	host.textFiles.clear();
+	host.readOnlyTextFiles.clear();
 	host.fileContent = "alpha\tbeta\tgamma\rdelta";
 	host.stackScript =
 		"on readIt\r"
@@ -1065,6 +1111,8 @@ static void testTextFileStreams() {
 	CHECK_EQ(host.msg, "alpha\t|beta\t|gamma\r|delta");
 
 	/* at with a positive, zero, or negative offset; the position follows. */
+	host.textFiles.clear();
+	host.readOnlyTextFiles.clear();
 	host.fileContent = "abcdefghij";
 	host.stackScript =
 		"on offsets\r"
@@ -1099,6 +1147,8 @@ static void testTextFileStreams() {
 	CHECK_EQ(host.msg, "cde|fg|hi");
 
 	/* until constants and a multi-character set stop after the delimiter. */
+	host.textFiles.clear();
+	host.readOnlyTextFiles.clear();
 	host.fileContent = "one,two;three\nfour";
 	host.stackScript =
 		"on stops\r"
@@ -1118,6 +1168,8 @@ static void testTextFileStreams() {
 	CHECK_EQ(host.msg, "one,|two;|three\n|four");
 
 	/* for N reads consecutive chunks, and NUL bytes come back as spaces. */
+	host.textFiles.clear();
+	host.readOnlyTextFiles.clear();
 	host.fileContent = std::string("a\0bcdef", 7);
 	host.stackScript =
 		"on chunks\r"
@@ -1133,6 +1185,8 @@ static void testTextFileStreams() {
 	CHECK_EQ(host.msg, "a |bc");
 
 	/* Errors go into the result, and opening twice or closing twice fails. */
+	host.textFiles.clear();
+	host.readOnlyTextFiles.clear();
 	host.fileContent = "hello";
 	host.stackScript =
 		"on errs\r"
@@ -1158,6 +1212,97 @@ static void testTextFileStreams() {
 	CHECK(r.ok);
 	CHECK_EQ(host.msg, "Can't create that file.");
 	host.openTextError.clear();
+
+	/* write replaces on the first sequential write, then appends. */
+	host.textFiles["CD/Out"] = "old contents";
+	host.stackScript =
+		"on wrote\r"
+		"  open file \"CD/Out\"\r"
+		"  write \"new\" to file \"CD/Out\"\r"
+		"  write \"!\" to file \"CD/Out\"\r"
+		"  put the result into r\r"
+		"  close file \"CD/Out\"\r"
+		"  put r into msg\r"
+		"end wrote";
+	r = e.send(host.stack(), "wrote");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "");
+	CHECK_EQ(host.textFiles["CD/Out"], "new!");
+
+	/* An explicit offset writes in place without replacing the rest. */
+	host.textFiles["CD/Out"] = "0123456789";
+	host.stackScript =
+		"on overwrite\r"
+		"  open file \"CD/Out\"\r"
+		"  write \"AB\" to file \"CD/Out\" at 3\r"
+		"  write \"DE\" to file \"CD/Out\"\r"
+		"  close file \"CD/Out\"\r"
+		"end overwrite";
+	r = e.send(host.stack(), "overwrite");
+	CHECK(r.ok);
+	CHECK_EQ(host.textFiles["CD/Out"], "012ABDE789");
+
+	host.textFiles["CD/Out"] = "0123456789";
+	host.stackScript =
+		"on appendAt\r"
+		"  open file \"CD/Out\"\r"
+		"  write \"AB\" to file \"CD/Out\" at eof\r"
+		"  write \"C\" to file \"CD/Out\"\r"
+		"  close file \"CD/Out\"\r"
+		"end appendAt";
+	r = e.send(host.stack(), "appendAt");
+	CHECK(r.ok);
+	CHECK_EQ(host.textFiles["CD/Out"], "0123456789ABC");
+
+	host.textFiles["CD/Out"] = "0123456789";
+	host.stackScript =
+		"on negativeAt\r"
+		"  open file \"CD/Out\"\r"
+		"  write \"XY\" to file \"CD/Out\" at -3\r"
+		"  close file \"CD/Out\"\r"
+		"end negativeAt";
+	r = e.send(host.stack(), "negativeAt");
+	CHECK(r.ok);
+	CHECK_EQ(host.textFiles["CD/Out"], "0123456XY9");
+
+	/* Writing errors report through the result. */
+	host.stackScript =
+		"on badWrite\r"
+		"  write \"x\" to file \"CD/Missing\"\r"
+		"  put the result into msg\r"
+		"end badWrite";
+	r = e.send(host.stack(), "badWrite");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "File not open.");
+
+	host.textFiles["CD/RO"] = "read only";
+	host.readOnlyTextFiles["CD/RO"] = true;
+	host.stackScript =
+		"on readOnlyWrite\r"
+		"  open file \"CD/RO\"\r"
+		"  write \"x\" to file \"CD/RO\"\r"
+		"  put the result into msg\r"
+		"  close file \"CD/RO\"\r"
+		"end readOnlyWrite";
+	r = e.send(host.stack(), "readOnlyWrite");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "File is open read-only.");
+	host.readOnlyTextFiles.clear();
+	CHECK_EQ(host.textFiles["CD/RO"], "read only");
+
+	host.writeTextError = "Error writing to file.";
+	host.textFiles["CD/Err"] = "old";
+	host.stackScript =
+		"on writeError\r"
+		"  open file \"CD/Err\"\r"
+		"  write \"x\" to file \"CD/Err\"\r"
+		"  put the result into msg\r"
+		"  close file \"CD/Err\"\r"
+		"end writeError";
+	r = e.send(host.stack(), "writeError");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "Error writing to file.");
+	host.writeTextError.clear();
 }
 
 static void testTextWindowVisibleHelper() {

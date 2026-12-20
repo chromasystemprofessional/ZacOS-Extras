@@ -97,6 +97,12 @@ struct TextReadRequest {
 	std::string until; /* stop after first char in this set; empty = eof */
 };
 
+struct TextWriteRequest {
+	bool hasOffset = false;
+	bool atEnd = false;
+	long long offset = 0; /* >= 0 from start, < 0 from end */
+};
+
 class Host {
 public:
 	virtual ~Host() = default;
@@ -280,6 +286,12 @@ public:
 			std::string &data, std::string &error) {
 		(void)name; (void)request;
 		data.clear();
+		error = "File not open.";
+		return false;
+	}
+	virtual bool writeTextFile(const std::string &name, const std::string &text,
+			const TextWriteRequest &request, std::string &error) {
+		(void)name; (void)text; (void)request;
 		error = "File not open.";
 		return false;
 	}

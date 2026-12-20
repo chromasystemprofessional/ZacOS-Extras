@@ -2858,7 +2858,6 @@ bool ZacCardWindow::openTextFile(const std::string &name, std::string &error) {
 	}
 	file.close();
 	OpenTextFile open;
-	open.position = 0;
 	open.readOnly = readOnly;
 	m_textFiles[path] = open;
 	error.clear();
@@ -2884,7 +2883,7 @@ bool ZacCardWindow::readTextFile(const std::string &name, const TextReadRequest 
 		return false;
 	}
 	const qint64 size = file.size();
-	qint64 pos = entry->second.position;
+	qint64 pos = entry->second.readPosition;
 	if (request.hasStart) {
 		pos = request.start >= 0 ? qint64(request.start) : size + qint64(request.start);
 	}
@@ -2928,9 +2927,64 @@ bool ZacCardWindow::readTextFile(const std::string &name, const TextReadRequest 
 	} else {
 		bytes = file.readAll();
 	}
-	entry->second.position = pos + bytes.size();
+	entry->second.readPosition = pos + bytes.size();
 	data.reserve(size_t(bytes.size()));
 	for (char c : bytes) data += c == '\0' ? ' ' : c;
+	error.clear();
+	return true;
+}
+
+bool ZacCardWindow::writeTextFile(const std::string &name, const std::string &text,
+		const TextWriteRequest &request, std::string &error) {
+	const QString path = resolveTextFile(toQString(name), false);
+	if (path.isEmpty()) {
+		error = "File not open.";
+		return false;
+	}
+	auto entry = m_textFiles.find(path);
+	if (entry == m_textFiles.end()) {
+		error = "File not open.";
+		return false;
+	}
+	if (entry->second.readOnly) {
+		error = "File is open read-only.";
+		return false;
+	}
+	QFile file(path);
+	if (!file.open(QIODevice::ReadWrite)) {
+		error = "Can't open that file.";
+		return false;
+	}
+	const qint64 size = file.size();
+	qint64 pos = 0;
+	bool truncate = false;
+	if (request.hasOffset) {
+		if (request.atEnd) pos = size;
+		else pos = request.offset >= 0 ? qint64(request.offset)
+			: size + qint64(request.offset);
+		pos = std::clamp<qint64>(pos, 0, size);
+		entry->second.written = true;
+	} else if (!entry->second.written) {
+		truncate = true;
+		entry->second.written = true;
+	} else {
+		pos = std::clamp<qint64>(entry->second.writePosition, 0, size);
+	}
+	if (truncate && !file.resize(0)) {
+		error = "Error writing to file \"" + name + "\".";
+		return false;
+	}
+	if (!file.seek(pos)) {
+		error = "Can't write to that file.";
+		return false;
+	}
+	const QByteArray bytes(text.data(), qsizetype(text.size()));
+	const qint64 written = file.write(bytes);
+	if (written != qint64(bytes.size()) || !file.flush()) {
+		error = "Error writing to file \"" + name + "\".";
+		return false;
+	}
+	entry->second.writePosition = pos + written;
 	error.clear();
 	return true;
 }
