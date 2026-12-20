@@ -1023,8 +1023,7 @@ const std::set<std::string> kUnsupportedCommands = {
 	"print", "create", "delete",
 	"select", "play",
 	"start",
-	"stop", "enterinfield", "returninfield", "tabkey", "arrowkey", "enterkey", "returnkey",
-	"functionkey", "commandkeydown", "controlkey", "request", "reply",
+	"stop", "request", "reply",
 };
 
 const std::set<std::string> kBuiltinCommands = {
@@ -1033,6 +1032,8 @@ const std::set<std::string> kBuiltinCommands = {
 	"global", "exit", "pass", "return", "next", "save", "mark", "unmark", "edit", "debug",
 	"help", "reset", "close", "sort", "find", "choose", "create", "delete", "domenu",
 	"enable", "disable", "click", "drag", "type", "flash", "dial", "picture", "open", "read", "write", "convert",
+	"keydown", "commandkeydown", "controlkey", "functionkey", "arrowkey",
+	"enterinfield", "returninfield", "enterkey", "returnkey", "tabkey",
 	"export", "import", "palette",
 	"addcolor", "addcolorpalette", "addcolormode", "addcolorclose",
 	"opencolortools",
@@ -2679,6 +2680,21 @@ struct Engine::Impl {
 			}
 			endOfCommand(c, name);
 			host.dial(number, modem, modemCommands);
+			e.m_result = "";
+			return Flow::Normal;
+		}
+		if (name == "keydown" || name == "commandkeydown" || name == "controlkey"
+				|| name == "functionkey" || name == "arrowkey" || name == "enterinfield"
+				|| name == "returninfield" || name == "enterkey" || name == "returnkey"
+				|| name == "tabkey") {
+			std::string arg;
+			if (name == "keydown" || name == "commandkeydown" || name == "arrowkey") {
+				arg = expression(c, f);
+			} else if (name == "controlkey" || name == "functionkey") {
+				arg = formatNumber(number(expression(c, f)));
+			}
+			endOfCommand(c, name);
+			host.keyCommand(name, arg);
 			e.m_result = "";
 			return Flow::Normal;
 		}

@@ -236,6 +236,7 @@ public:
 	void editScript(const zaccard::hypertalk::ObjectRef &object) override;
 	void typeText(const std::string &text, bool commandKey) override;
 	void flash(int times) override;
+	void keyCommand(const std::string &command, const std::string &arg) override;
 	void setVisualEffects(const std::vector<zaccard::hypertalk::VisualEffect> &effects) override;
 	bool paintProperty(const std::string &name, std::string &value) override;
 	bool setPaintProperty(const std::string &name, const std::string &value) override;
@@ -288,6 +289,7 @@ private:
 	void buildMenus();
 	void updateMenus();
 	void updateTitle();
+	void triggerMenuShortcut(const std::string &key);
 	void scheduleAutoSave();
 	void autoSave();
 	bool resolveIn(const zaccard::hypertalk::ObjectSpec &spec,

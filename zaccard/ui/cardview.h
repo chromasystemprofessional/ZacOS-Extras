@@ -34,6 +34,7 @@ public:
 	bool beginFieldEditAt(QPoint pos);
 	void typeIntoEditor(const std::string &text);
 	void selectFieldRange(bool background, int partId, int start, int end);
+	void tabFieldEdit();
 	void flash(int times);
 	bool importMacPaint(const QByteArray &data, QString &error);
 	void playVisualEffects(const std::vector<zaccard::hypertalk::VisualEffect> &effects,

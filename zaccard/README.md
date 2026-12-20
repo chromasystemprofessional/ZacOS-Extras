@@ -183,6 +183,12 @@ at a local copy (test `zaccard-render`).
   `idle`, and open/close for stack, background and card. `the destination` /
   `destination()` names the target stack during closeCard, closeBackground,
   closeStack and suspendStack transitions, and the current stack otherwise.
+- Key-event commands: `keyDown`, `commandKeyDown`, `controlKey`,
+  `functionKey`, `arrowKey`, `enterInField`, `returnInField`, `enterKey`,
+  `returnKey` and `tabKey` dispatch their messages and fall back to built-in
+  behavior: key input, menu shortcuts, card navigation/back, field editor
+  commit or newline, Message Box typing and Enter/Return execution, or
+  moving to the next editable field.
 - Button families: assigning a 1–15 `family` turns autoHilite on, setting
   `hilite` true or clicking any autoHilite member leaves only that button
   highlighted, and `selectedButton` returns its `card`/`bkgnd button`

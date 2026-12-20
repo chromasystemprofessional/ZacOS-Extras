@@ -1519,30 +1519,105 @@ void ZacCardWindow::resetPaintProperties() {
 	refresh();
 }
 
+void ZacCardWindow::triggerMenuShortcut(const std::string &key) {
+	if (key.empty()) return;
+	const QKeySequence wanted(QString("Ctrl+") + QString::fromStdString(key).toUpper());
+	std::function<bool(QMenu *)> triggerMenu = [&](QMenu *menu) {
+		for (QAction *action : menu->actions()) {
+			if (action->isSeparator() || !action->isEnabled()) continue;
+			if (action->menu() && triggerMenu(action->menu())) return true;
+			if (!action->shortcut().isEmpty() && action->shortcut() == wanted) {
+				action->trigger();
+				return true;
+			}
+		}
+		return false;
+	};
+	for (QAction *action : menuBar()->actions()) {
+		if (action->menu() && triggerMenu(action->menu())) break;
+	}
+}
+
 void ZacCardWindow::typeText(const std::string &text, bool commandKey) {
 	if (commandKey) {
 		if (text.empty()) return;
 		const std::string key = text.substr(0, 1);
 		const Result r = sendMessage(thisCard(), "commandKeyDown", { key });
 		if (r.ok && r.handled) return;
-		const QKeySequence wanted(QString("Ctrl+") + QString::fromStdString(key).toUpper());
-		std::function<bool(QMenu *)> triggerMenu = [&](QMenu *menu) {
-			for (QAction *action : menu->actions()) {
-				if (action->isSeparator() || !action->isEnabled()) continue;
-				if (action->menu() && triggerMenu(action->menu())) return true;
-				if (!action->shortcut().isEmpty() && action->shortcut() == wanted) {
-					action->trigger();
-					return true;
-				}
-			}
-			return false;
-		};
-		for (QAction *action : menuBar()->actions()) {
-			if (action->menu() && triggerMenu(action->menu())) break;
-		}
+		triggerMenuShortcut(key);
 		return;
 	}
 	if (m_view) m_view->typeIntoEditor(text);
+}
+
+void ZacCardWindow::keyCommand(const std::string &command, const std::string &arg) {
+	const std::string value = trimmedAscii(arg);
+	const std::string lower = lowerAscii(value);
+	if (command == "commandkeydown") {
+		if (value.empty()) return;
+		const std::string key = value.substr(0, 1);
+		const Result r = sendMessage(thisCard(), "commandKeyDown", { key });
+		if (r.ok && r.handled) return;
+		triggerMenuShortcut(key);
+		return;
+	}
+	if (command == "controlkey") {
+		sendMessage(thisCard(), "controlKey", { value });
+		return;
+	}
+	if (command == "functionkey") {
+		const int keyNumber = std::atoi(value.c_str());
+		static const char *const letters[] = { "", "Z", "X", "C", "V" };
+		if (keyNumber >= 1 && keyNumber <= 4) triggerMenuShortcut(letters[keyNumber]);
+		return;
+	}
+	if (command == "arrowkey") {
+		const Result r = sendMessage(thisCard(), "arrowKey", { lower });
+		if (r.ok && r.handled) return;
+		const int count = int(m_stack->cards.size());
+		if (count <= 0) return;
+		if (lower == "left") goToCard((m_current + count - 1) % count);
+		else if (lower == "right") goToCard((m_current + 1) % count);
+		else if (lower == "down") goBack();
+		return;
+	}
+	if (command == "keydown") {
+		const Result r = sendMessage(thisCard(), "keyDown", { value });
+		if (r.ok && r.handled) return;
+		if (m_view && m_view->editingField()) {
+			m_view->typeIntoEditor(value);
+			return;
+		}
+		if (MessageBox::instance()->isVisible()) {
+			setMessageBox(messageBox() + value);
+			showMessageBox(true);
+		}
+		return;
+	}
+	if (command == "enterinfield") {
+		if (m_view && m_view->editingField()) m_view->commitFieldEdit();
+		return;
+	}
+	if (command == "returninfield") {
+		if (m_view && m_view->editingField()) m_view->typeIntoEditor("\r");
+		return;
+	}
+	if (command == "enterkey" || command == "returnkey") {
+		if (m_view && m_view->editingField()) {
+			m_view->commitFieldEdit();
+			return;
+		}
+		const QString text = MessageBox::instance()->text().trimmed();
+		if (!text.isEmpty() && text.compare(QString::fromStdString(command), Qt::CaseInsensitive) != 0) {
+			const Result r = m_engine.sendTextMessage(fromQString(text));
+			if (!r.ok) reportError(r);
+		}
+		return;
+	}
+	if (command == "tabkey") {
+		if (m_view) m_view->tabFieldEdit();
+		return;
+	}
 }
 
 void ZacCardWindow::drag(int fromH, int fromV, int toH, int toV, bool shiftKey,

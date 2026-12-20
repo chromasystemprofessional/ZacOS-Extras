@@ -285,6 +285,10 @@ public:
 	}
 	/* HyperCard's `flash n` screen inversion command. */
 	virtual void flash(int times) { (void)times; }
+	/* `keyDown`, `arrowKey`, `enterInField`, etc. default actions. */
+	virtual void keyCommand(const std::string &command, const std::string &arg) {
+		(void)command; (void)arg;
+	}
 	/* Visual transitions to use on the next card change. */
 	virtual void setVisualEffects(const std::vector<VisualEffect> &effects) {
 		(void)effects;

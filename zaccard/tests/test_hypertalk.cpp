@@ -85,6 +85,8 @@ struct MockHost : Host {
 	std::string exportPaintResult, importPaintResult;
 	int visualEffectCalls = 0;
 	std::vector<VisualEffect> visualEffects;
+	int keyCommandCalls = 0;
+	std::string lastKeyCommand, lastKeyArg;
 	int selectRangeCalls = 0, selectStart = -1, selectEnd = -1;
 	ObjectRef selectRangePart, selectedPartObject;
 	int selectPartCalls = 0;
@@ -371,6 +373,11 @@ struct MockHost : Host {
 	void setVisualEffects(const std::vector<VisualEffect> &effects) override {
 		visualEffectCalls++;
 		visualEffects = effects;
+	}
+	void keyCommand(const std::string &command, const std::string &arg) override {
+		keyCommandCalls++;
+		lastKeyCommand = command;
+		lastKeyArg = arg;
 	}
 	void selectFieldRange(const ObjectRef &part, int start, int end) override {
 		selectRangeCalls++;
@@ -794,6 +801,35 @@ static void testHandlers() {
 	host.buttonScript = "on mouseUp\r  visual effect iris open\r  put \"ok\" into msg\rend mouseUp";
 	r = e.send(host.button(), "mouseUp");
 	CHECK(r.ok && host.visualEffectCalls == 0);
+
+	/* Key-event commands pass their arguments to the host. */
+	host.keyCommandCalls = 0;
+	host.buttonScript =
+		"on mouseUp\r"
+		"  keyDown \"x\"\r"
+		"  commandKeyDown \"P\"\r"
+		"  controlKey 26\r"
+		"  functionKey 3\r"
+		"  arrowKey left\r"
+		"  enterInField\r"
+		"  returnInField\r"
+		"  enterKey\r"
+		"  returnKey\r"
+		"  tabKey\r"
+		"end mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK(host.keyCommandCalls == 10);
+	CHECK(host.lastKeyCommand == "tabkey");
+	host.buttonScript = "on mouseUp\r  commandKeyDown \"P\"\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.lastKeyCommand == "commandkeydown" && host.lastKeyArg == "P");
+	host.buttonScript = "on mouseUp\r  functionKey 3\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.lastKeyCommand == "functionkey" && host.lastKeyArg == "3");
+	host.buttonScript = "on mouseUp\r  arrowKey left\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.lastKeyCommand == "arrowkey" && host.lastKeyArg == "left");
 
 	/* select text/before/after forms compute offsets and select parts. */
 	host.fieldText = "alpha beta\rgamma delta";

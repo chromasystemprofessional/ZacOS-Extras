@@ -1345,6 +1345,44 @@ void CardView::selectFieldRange(bool background, int partId, int start, int end)
 	m_editor->setFocus();
 }
 
+void CardView::tabFieldEdit() {
+	struct Candidate {
+		const Part *part = nullptr;
+		bool background = false;
+	};
+	std::vector<Candidate> candidates;
+	const Background &bg = m_window->background();
+	for (const Part &part : bg.parts) {
+		if (!part.isButton && part.visible && !part.lockText) candidates.push_back({ &part, true });
+	}
+	std::sort(candidates.begin(), candidates.end(), [](const Candidate &a, const Candidate &b) {
+		return a.part->id < b.part->id;
+	});
+	const Card &card = m_window->card();
+	std::vector<Candidate> cardFields;
+	for (const Part &part : card.parts) {
+		if (!part.isButton && part.visible && !part.lockText) cardFields.push_back({ &part, false });
+	}
+	std::sort(cardFields.begin(), cardFields.end(), [](const Candidate &a, const Candidate &b) {
+		return a.part->id < b.part->id;
+	});
+	candidates.insert(candidates.end(), cardFields.begin(), cardFields.end());
+	if (candidates.empty()) return;
+	const int currentId = m_editor ? m_editPart : 0;
+	const bool currentBg = m_editor ? m_editBackground : false;
+	int currentIndex = -1;
+	for (int i = 0; i < int(candidates.size()); i++) {
+		if (currentId && candidates[size_t(i)].part->id == currentId
+				&& candidates[size_t(i)].background == currentBg) {
+			currentIndex = i;
+			break;
+		}
+	}
+	if (m_editor) finishFieldEdit(true);
+	const Candidate &next = candidates[size_t((currentIndex + 1) % int(candidates.size()))];
+	beginFieldEdit(*next.part, next.background, true);
+}
+
 void CardView::beginFieldEdit(const Part &part, bool background, bool selectAll) {
 	finishFieldEdit(true);
 	m_editPart = part.id;
