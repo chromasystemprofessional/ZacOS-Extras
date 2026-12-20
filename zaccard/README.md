@@ -279,7 +279,10 @@ at a local copy (test `zaccard-render`).
     field editor's insertion point, and `type key with commandKey` sends
     `commandKeyDown` then triggers the matching menu shortcut.
   - Text selection: `select` records the field and line, highlights it
-    and scrolls it into view; `select empty` clears it, and
+    and scrolls it into view; `select text of`, `select before/after text`
+    and chunk forms place the field editor's cursor or selected range, and
+    `select button`/`select field` selects an object; `select empty` clears
+    it, and
     `the selectedText`, `the selectedLine`, `the selectedChunk` and
     `the selectedField` read it. `the clickLine` and its relatives name
     the line under the press; `the clickLoc` is the last click; `click at`

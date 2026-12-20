@@ -255,6 +255,8 @@ public:
 	std::string selectWordAt(int h, int v, zaccard::hypertalk::ObjectRef &part) override;
 	void selectionChanged(const zaccard::hypertalk::ObjectRef &part, int lineFrom,
 		int lineTo) override;
+	void selectFieldRange(const zaccard::hypertalk::ObjectRef &part, int start, int end) override;
+	void selectPart(const zaccard::hypertalk::ObjectRef &part) override;
 	void playSound(const std::string &name) override;
 	void stopSound() override;
 	bool mouseDown() override;

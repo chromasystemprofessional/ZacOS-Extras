@@ -1610,6 +1610,45 @@ std::string ZacCardWindow::selectWordAt(int h, int v, ObjectRef &part) {
 	return word;
 }
 
+void ZacCardWindow::selectFieldRange(const ObjectRef &part, int start, int end) {
+	if (!part.valid()) {
+		if (m_view && m_view->editingField()) m_view->commitFieldEdit();
+		return;
+	}
+	if (part.stackWindow != 0 && part.stackWindow != m_windowId) {
+		for (ZacCardWindow *w : s_windows) {
+			if (w->m_windowId == part.stackWindow) {
+				ObjectRef local = part;
+				local.stackWindow = 0;
+				w->selectFieldRange(local, start, end);
+				return;
+			}
+		}
+		return;
+	}
+	if (m_view && (part.kind == ObjectRef::Kind::Field || part.kind == ObjectRef::Kind::Button)) {
+		m_view->selectFieldRange(part.backgroundPart, part.partId, start, end);
+	}
+}
+
+void ZacCardWindow::selectPart(const ObjectRef &part) {
+	if (part.stackWindow != 0 && part.stackWindow != m_windowId) {
+		for (ZacCardWindow *w : s_windows) {
+			if (w->m_windowId == part.stackWindow) {
+				ObjectRef local = part;
+				local.stackWindow = 0;
+				w->selectPart(local);
+				return;
+			}
+		}
+		return;
+	}
+	if (part.kind != ObjectRef::Kind::Button && part.kind != ObjectRef::Kind::Field) return;
+	m_state.selectedPart = part.partId;
+	m_state.selectedOnBackground = part.backgroundPart;
+	refresh();
+}
+
 void ZacCardWindow::selectionChanged(const ObjectRef &part, int lineFrom, int lineTo) {
 	if (!part.valid() || (part.kind != ObjectRef::Kind::Field && part.kind != ObjectRef::Kind::Button)) {
 		m_state.selectedFieldPart = 0;

@@ -1277,6 +1277,28 @@ int main(int argc, char **argv) {
 		CHECK(blank->runMessageBox("choose browse tool").ok);
 		CHECK(blank->runMessageBox("import paint from file \"" + importPath.toStdString() + "\"").ok);
 		CHECK(blank->runMessageBox("the result").value == "Choose a paint tool before importing paint.");
+		/* select before/after text opens the editor at the requested point. */
+		CHECK(blank->runMessageBox("select after last char of bg fld 1").ok);
+		CHECK(blank->runMessageBox("type \"!\"").ok);
+		for (QTextEdit *candidate : view2->findChildren<QTextEdit *>()) {
+			if (candidate->isVisible()) {
+				QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::ControlModifier);
+				QApplication::sendEvent(candidate, &enter);
+			}
+		}
+		CHECK(blank->runMessageBox("select before text of bg fld 1").ok);
+		CHECK(blank->runMessageBox("type \"Say \"").ok);
+		for (QTextEdit *candidate : view2->findChildren<QTextEdit *>()) {
+			if (candidate->isVisible()) {
+				QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::ControlModifier);
+				QApplication::sendEvent(candidate, &enter);
+			}
+		}
+		{
+			const Part &field = blank->stack().backgrounds[0].parts[0];
+			const PartContent *content = partText(blank->stack(), blank->stack().cards[0], field, true);
+			CHECK(content && content->text == "Say Hello more!");
+		}
 		CHECK(blank->saveTo(dir.path() + "/Edited"));
 		delete blank;
 		QApplication::processEvents();

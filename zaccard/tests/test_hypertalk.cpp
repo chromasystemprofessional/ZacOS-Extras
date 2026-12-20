@@ -85,6 +85,9 @@ struct MockHost : Host {
 	std::string exportPaintResult, importPaintResult;
 	int visualEffectCalls = 0;
 	std::vector<VisualEffect> visualEffects;
+	int selectRangeCalls = 0, selectStart = -1, selectEnd = -1;
+	ObjectRef selectRangePart, selectedPartObject;
+	int selectPartCalls = 0;
 	unsigned long clicks = 0;
 	bool clickOnPump = false;
 	std::string soundName;
@@ -368,6 +371,16 @@ struct MockHost : Host {
 	void setVisualEffects(const std::vector<VisualEffect> &effects) override {
 		visualEffectCalls++;
 		visualEffects = effects;
+	}
+	void selectFieldRange(const ObjectRef &part, int start, int end) override {
+		selectRangeCalls++;
+		selectRangePart = part;
+		selectStart = start;
+		selectEnd = end;
+	}
+	void selectPart(const ObjectRef &part) override {
+		selectPartCalls++;
+		selectedPartObject = part;
 	}
 	bool openTextFile(const std::string &name, std::string &error) override {
 		openedTextFile = true;
@@ -781,6 +794,36 @@ static void testHandlers() {
 	host.buttonScript = "on mouseUp\r  visual effect iris open\r  put \"ok\" into msg\rend mouseUp";
 	r = e.send(host.button(), "mouseUp");
 	CHECK(r.ok && host.visualEffectCalls == 0);
+
+	/* select text/before/after forms compute offsets and select parts. */
+	host.fieldText = "alpha beta\rgamma delta";
+	host.selectRangeCalls = 0;
+	host.stackScript = "on selAll\r  select text of field 1\rend selAll";
+	r = e.send(host.stack(), "selAll");
+	CHECK(r.ok);
+	CHECK(host.selectRangeCalls == 1 && host.selectStart == 0 && host.selectEnd == 22);
+	host.stackScript = "on selBefore\r  select before text of field 1\rend selBefore";
+	r = e.send(host.stack(), "selBefore");
+	CHECK(r.ok);
+	CHECK(host.selectRangeCalls == 2 && host.selectStart == 0 && host.selectEnd == 0);
+	host.stackScript = "on selAfter\r  select after last char of field 1\rend selAfter";
+	r = e.send(host.stack(), "selAfter");
+	CHECK(r.ok);
+	CHECK(host.selectRangeCalls == 3 && host.selectStart == 22 && host.selectEnd == 22);
+	host.stackScript = "on selChunk\r  select char 3 to 7 of field 1\rend selChunk";
+	r = e.send(host.stack(), "selChunk");
+	CHECK(r.ok);
+	CHECK(host.selectRangeCalls == 4 && host.selectStart == 2 && host.selectEnd == 7);
+	host.stackScript = "on selBeforeChar\r  select before char 3 of field 1\rend selBeforeChar";
+	r = e.send(host.stack(), "selBeforeChar");
+	CHECK(r.ok);
+	CHECK(host.selectRangeCalls == 5 && host.selectStart == 2 && host.selectEnd == 2);
+	host.selectPartCalls = 0;
+	host.current = 0;
+	host.stackScript = "on selBtn\r  select button 1\rend selBtn";
+	r = e.send(host.stack(), "selBtn");
+	CHECK(r.ok && host.selectPartCalls == 1 && host.selectedPartObject.kind == ObjectRef::Kind::Button);
+	host.stackScript.clear();
 
 	/* export/import paint pass the file and copy the host result. */
 	host.exportPaintResult.clear();

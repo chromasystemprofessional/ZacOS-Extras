@@ -390,6 +390,12 @@ public:
 	virtual void selectionChanged(const ObjectRef &part, int lineFrom, int lineTo) {
 		(void)part; (void)lineFrom; (void)lineTo;
 	}
+	/* Select text offsets in a field (empty part clears/commits the editor). */
+	virtual void selectFieldRange(const ObjectRef &part, int start, int end) {
+		(void)part; (void)start; (void)end;
+	}
+	/* Select a button or field as an object. */
+	virtual void selectPart(const ObjectRef &part) { (void)part; }
 	/* The Picture command: display `file` in a window named after the
 	 * file's short name. Returns an error message, or empty on success. */
 	virtual std::string showPicture(const std::string &file, const std::string &source,

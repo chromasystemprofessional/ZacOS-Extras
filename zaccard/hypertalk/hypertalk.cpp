@@ -3048,32 +3048,84 @@ struct Engine::Impl {
 				e.m_selectionPart = ObjectRef();
 				e.m_selectionText.clear();
 				e.m_selectionChunk.clear();
+				e.m_selectionLine = 0;
 				host.selectionChanged(ObjectRef(), 0, 0);
+				host.selectFieldRange(ObjectRef(), 0, 0);
+				return Flow::Normal;
+			}
+			const bool before = c.accept("before");
+			const bool after = !before && c.accept("after");
+			bool textOnly = false;
+			if ((before || after) && c.is("text") && c.is("of", 1)) {
+				c.pos += 2;
+				textOnly = true;
+			} else if (!before && !after && c.is("text") && c.is("of", 1)) {
+				c.pos += 2;
+				textOnly = true;
+			}
+			Container k = container(c, f);
+			endOfCommand(c, name);
+			if (k.kind != Container::Part) return Flow::Normal;
+			if (!textOnly && !before && !after && k.chunks.empty()) {
+				/* select [button | field] selects the object itself. */
+				e.m_selectionPart = ObjectRef();
+				e.m_selectionText.clear();
+				e.m_selectionChunk.clear();
+				e.m_selectionLine = 0;
+				host.selectionChanged(ObjectRef(), 0, 0);
+				host.selectPart(k.part);
 				return Flow::Normal;
 			}
 			/* "select char 1 to 25 of line 3 of card field id 6": the
 			 * Select command records a text selection; the selectedLine,
 			 * selectedText, selectedChunk and selectedField functions read
 			 * it (handbook pages 740-752). */
-			Container k = container(c, f);
-			endOfCommand(c, name);
-			if (k.kind != Container::Part) return Flow::Normal;
 			const std::string whole = containerBase(k, f);
-			int line = 1, lineTo = 1;
-			for (const ChunkSpec &spec : k.chunks) {
-				if (spec.type == ChunkType::Line) {
-					resolveChunk(spec, whole, line, lineTo);
-					break;
+			size_t startOffset = 0, endOffset = whole.size();
+			if (!textOnly && !k.chunks.empty()) {
+				std::string current = whole;
+				size_t absolute = 0;
+				bool valid = true;
+				for (const ChunkSpec &spec : k.chunks) {
+					int from = 1, to = 1;
+					resolveChunk(spec, current, from, to);
+					const std::vector<std::pair<size_t, size_t>> ranges =
+						chunkRanges(current, spec.type, delimiter());
+					if (from < 1 || size_t(from) > ranges.size()) { valid = false; break; }
+					if (to < from) to = from;
+					if (size_t(to) > ranges.size()) to = int(ranges.size());
+					const size_t localStart = ranges[size_t(from - 1)].first;
+					const size_t localEnd = ranges[size_t(to - 1)].second;
+					startOffset = absolute + localStart;
+					endOffset = absolute + localEnd;
+					absolute = startOffset;
+					current = current.substr(localStart, localEnd - localStart);
 				}
+				if (!valid) { startOffset = 0; endOffset = 0; }
 			}
+			if (before || after) {
+				const size_t point = before ? startOffset : endOffset;
+				startOffset = endOffset = point;
+			}
+			const auto lineAt = [&](size_t offset) {
+				int line = 1;
+				for (size_t i = 0; i < offset && i < whole.size(); i++) {
+					if (whole[i] == '\r') line++;
+				}
+				return line;
+			};
+			const int line = lineAt(startOffset);
+			const int lineTo = endOffset > startOffset ? lineAt(endOffset - 1) : line;
 			e.m_selectionPart = k.part;
 			e.m_selectionLine = line;
-			e.m_selectionText = containerValue(k, f);
+			e.m_selectionText = (before || after) ? std::string()
+				: (textOnly ? whole : whole.substr(startOffset, endOffset - startOffset));
 			const std::string fieldExpr = std::string(k.part.backgroundPart ? "bkgnd field" : "card field")
 				+ " id " + std::to_string(k.part.partId);
 			e.m_selectionChunk = std::string("line ") + std::to_string(line)
 				+ (lineTo > line ? " to " + std::to_string(lineTo) : "") + " of " + fieldExpr;
 			host.selectionChanged(e.m_selectionPart, line, lineTo);
+			host.selectFieldRange(k.part, int(startOffset), int(endOffset));
 			return Flow::Normal;
 		}
 		if ((name == "start" || name == "stop") && c.accept("using")) {

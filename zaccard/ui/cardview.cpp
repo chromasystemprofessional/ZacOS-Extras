@@ -1326,6 +1326,25 @@ void CardView::typeIntoEditor(const std::string &text) {
 	m_editor->setFocus();
 }
 
+void CardView::selectFieldRange(bool background, int partId, int start, int end) {
+	const Layer *layer = background ? static_cast<const Layer *>(m_window->stack().background(m_window->card().backgroundId))
+		: static_cast<const Layer *>(&m_window->card());
+	const Part *part = layer ? layer->part(partId) : nullptr;
+	if (!part || part->isButton || part->lockText) return;
+	if (!m_editor || m_editBackground != background || m_editPart != partId) {
+		beginFieldEdit(*part, background, false);
+	}
+	if (!m_editor) return;
+	const int length = m_editor->toPlainText().size();
+	start = std::clamp(start, 0, length);
+	end = std::clamp(end, start, length);
+	QTextCursor cursor(m_editor->document());
+	cursor.setPosition(start);
+	if (end > start) cursor.setPosition(end, QTextCursor::KeepAnchor);
+	m_editor->setTextCursor(cursor);
+	m_editor->setFocus();
+}
+
 void CardView::beginFieldEdit(const Part &part, bool background, bool selectAll) {
 	finishFieldEdit(true);
 	m_editPart = part.id;
