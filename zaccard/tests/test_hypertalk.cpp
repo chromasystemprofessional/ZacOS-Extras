@@ -1098,6 +1098,146 @@ static void testLibraryStacks() {
 	CHECK_EQ(host.msg, "one two");
 }
 
+static void testConvertCommand() {
+	MockHost host;
+	Engine e(host);
+	host.engine = &e;
+	auto run = [&](const std::string &body) {
+		host.msg.clear();
+		host.fieldText.clear();
+		host.buttonScript = "on mouseUp\r" + body + "\rend mouseUp";
+		Result r = e.send(host.button(), "mouseUp");
+		if (!r.ok) return std::string("ERROR: ") + r.error;
+		return host.msg;
+	};
+
+	/* dateItems to every output format (Oct 17 1989 was a Tuesday). */
+	CHECK_EQ(run("put \"1989,10,17,17,15,15,3\" into d\rconvert d to long date\rput d into msg"),
+		"Tuesday, October 17, 1989");
+	CHECK_EQ(run("put \"1989,10,17,17,15,15,3\" into d\rconvert d to abbreviated date\rput d into msg"),
+		"Tue, Oct 17, 1989");
+	CHECK_EQ(run("put \"1989,10,17,17,15,15,3\" into d\rconvert d to abbrev date\rput d into msg"),
+		"Tue, Oct 17, 1989");
+	CHECK_EQ(run("put \"1989,10,17,17,15,15,3\" into d\rconvert d to abbr date\rput d into msg"),
+		"Tue, Oct 17, 1989");
+	CHECK_EQ(run("put \"1989,10,17,17,15,15,3\" into d\rconvert d to short date\rput d into msg"),
+		"10/17/89");
+	CHECK_EQ(run("put \"1989,10,17,17,15,15,3\" into d\rconvert d to long time\rput d into msg"),
+		"5:15:15 PM");
+	CHECK_EQ(run("put \"1989,10,17,17,15,15,3\" into d\rconvert d to short time\rput d into msg"),
+		"5:15 PM");
+	CHECK_EQ(run("put \"1989,10,17,17,15,15,3\" into d\rconvert d to abbreviated time\rput d into msg"),
+		"5:15 PM");
+	CHECK_EQ(run("put \"1989,10,17,17,15,15,3\" into d\rconvert d to long date and short time\rput d into msg"),
+		"Tuesday, October 17, 1989 5:15 PM");
+	CHECK_EQ(run("put \"1989,10,17,17,15,15,3\" into d\rconvert d to dateItems\rput d into msg"),
+		"1989,10,17,17,15,15,3");
+	CHECK_EQ(run("put \"4/9/93\" into d\rconvert d to long date\rput d into msg"),
+		"Friday, April 9, 1993");
+
+	/* Midnight and noon use 12 AM and 12 PM. */
+	CHECK_EQ(run("convert \"2000,1,1,0,5,0,7\" to long time\rput it into msg"), "12:05:00 AM");
+	CHECK_EQ(run("convert \"2000,1,1,12,5,0,7\" to short time\rput it into msg"), "12:05 PM");
+
+	/* Parsing named, numeric, combined, time-only and partial dateItems. */
+	CHECK_EQ(run("convert \"Friday, April 9, 1993\" to dateItems\rput it into msg"),
+		"1993,4,9,0,0,0,6");
+	CHECK_EQ(run("convert \"Fri, Apr 9, 1993\" to short date\rput it into msg"), "4/9/93");
+	CHECK_EQ(run("convert \"April 9, 1993\" to dateItems\rput it into msg"),
+		"1993,4,9,0,0,0,6");
+	CHECK_EQ(run("convert \"4-9-1993\" to short date\rput it into msg"), "4/9/93");
+	CHECK_EQ(run("convert \"4/9/93 5:15 PM\" to dateItems\rput it into msg"),
+		"1993,4,9,17,15,0,6");
+	CHECK_EQ(run("convert \"4/9/93 5:15:09 PM\" to long time\rput it into msg"), "5:15:09 PM");
+	CHECK_EQ(run("convert \"5:15 PM\" to dateItems\rput it into msg"),
+		"1904,1,1,17,15,0,6");
+	CHECK_EQ(run("convert \"1993,4,9\" to dateItems\rput it into msg"),
+		"1993,4,9,0,0,0,6");
+	CHECK_EQ(run("convert \"1993,4,9\" to long date\rput it into msg"),
+		"Friday, April 9, 1993");
+	CHECK_EQ(run(
+		"put \"1993\" into y\r"
+		"put \"4\" into m\r"
+		"put \"9\" into d\r"
+		"convert (y & \",\" & m & \",\" & d) to seconds\r"
+		"convert it to short date\r"
+		"put it into msg"), "4/9/93");
+	CHECK_EQ(run("convert (the long date) to seconds\rput (it is a number) into msg"), "true");
+
+	/* Explicit source formats. */
+	CHECK_EQ(run("convert \"4/9/93\" from short date to dateItems\rput it into msg"),
+		"1993,4,9,0,0,0,6");
+	CHECK_EQ(run("convert \"4/9/93 5:15 PM\" from date and time to dateItems\rput it into msg"),
+		"1993,4,9,17,15,0,6");
+	CHECK_EQ(run("convert \"Friday, April 9, 1993 5:15:00 PM\" from long date and long time to dateItems\rput it into msg"),
+		"1993,4,9,17,15,0,6");
+	CHECK_EQ(run("convert \"19:05\" from time to long time\rput it into msg"), "7:05:00 PM");
+
+	/* seconds round-trips through the Mac epoch. */
+	CHECK_EQ(run(
+		"put \"1989,10,17,12,15,15,3\" into d\r"
+		"convert d to seconds\r"
+		"put d into s\r"
+		"convert s from seconds to dateItems\r"
+		"put s into msg"),
+		"1989,10,17,12,15,15,3");
+	CHECK_EQ(run(
+		"put \"1989,10,17,12,15,15,3\" into d\r"
+		"convert d to seconds\r"
+		"convert d to dateItems\r"
+		"put d into msg"),
+		"1989,10,17,12,15,15,3");
+
+	/* Literal input goes to It; container input changes the container and
+	 * leaves It alone. A chunk of a container is changed in place. */
+	CHECK_EQ(run("convert \"4/9/93\" to long date\rput it & \"|\" & the result into msg"),
+		"Friday, April 9, 1993|");
+	CHECK_EQ(run(
+		"put \"keep\" into it\r"
+		"put \"4/9/93\" into d\r"
+		"convert d to long date\r"
+		"put it & \"|\" & d into msg"),
+		"keep|Friday, April 9, 1993");
+	CHECK_EQ(run(
+		"put \"a\" & return & \"4/9/93\" into data\r"
+		"convert line 2 of data to long date\r"
+		"put data into msg"),
+		"a\rFriday, April 9, 1993");
+	CHECK_EQ(run(
+		"put \"4/9/93\" into field 1\r"
+		"convert field 1 to long date\r"
+		"put field 1 into msg"),
+		"Friday, April 9, 1993");
+
+	/* Invalid input sets the result and leaves the container alone. */
+	CHECK_EQ(run(
+		"put \"keep\" into d\r"
+		"convert d to dateItems\r"
+		"put d & \"|\" & the result into msg"),
+		"keep|Invalid date");
+	CHECK_EQ(run("convert \"2/30/93\" to seconds\rput the result into msg"), "Invalid date");
+	CHECK_EQ(run("convert \"Wednesday, May 6, 1993\" to dateItems\rput the result into msg"),
+		"Invalid date");
+	CHECK_EQ(run("convert \"1993,4,9,0,0,0,7\" to long date\rput the result into msg"),
+		"Invalid date");
+	CHECK_EQ(run("convert \"4/9/93\" from long date to seconds\rput the result into msg"),
+		"Invalid date");
+	CHECK_EQ(run("convert \"Friday, April 9, 1993\" from short date to seconds\rput the result into msg"),
+		"Invalid date");
+	CHECK_EQ(run(
+		"convert \"bad\" to seconds\r"
+		"convert \"4/9/93\" to short date\r"
+		"put the result into msg"), "");
+
+	/* The message box recognizes convert as a built-in command. */
+	Result r = e.runMessageBox("convert \"4/9/93\" to dateItems");
+	CHECK(r.ok);
+	CHECK_EQ(e.evaluate("the result").value, "");
+	r = e.runMessageBox("convert \"bogus\" to dateItems");
+	CHECK(r.ok);
+	CHECK_EQ(e.evaluate("the result").value, "Invalid date");
+}
+
 int main() {
 	testTokens();
 	testCompile();
@@ -1113,6 +1253,7 @@ int main() {
 	testMouseClickAndPicture();
 	testTextWindowVisibleHelper();
 	testLibraryStacks();
+	testConvertCommand();
 	if (failures) {
 		fprintf(stderr, "%d failure(s)\n", failures);
 		return 1;

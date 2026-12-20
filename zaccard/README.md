@@ -286,6 +286,11 @@ at a local copy (test `zaccard-render`).
     files with `open file`/`read from file`/`close file`, and explains that
     standalone classic Mac applications (such as Farallon MediaTracks
     tutorials) cannot run in ZacCard.
+  - `convert` changes dates and times between `seconds`, `dateItems`,
+    short/long/abbreviated dates and times, and date+time pairs, with an
+    optional `from` format. Container and chunk input is written back in
+    place; literal input goes to `it`; an impossible date sets `the result`
+    to `Invalid date`.
 
 - AddColor color databases (`HCcd`/`HCbg`): colored buttons, fields and
   rectangles are drawn under the black-and-white card and saved back to the
@@ -314,7 +319,7 @@ at a local copy (test `zaccard-render`).
   XCMD is not loaded.
 - No script debugger, tracing or variable watcher (scripts are edited and
   checked in the Info boxes). The remaining HyperTalk commands are
-  `edit`, `drag`, `type`, `dial`, `flash`, `palette`, `convert`, `export`,
+  `edit`, `drag`, `type`, `dial`, `flash`, `palette`, `export`,
   `import`, `debug` and `write`; `start`/`stop using` are accepted, as are
   unsupported visual effects and screen locking. `choose` switches ZacCard's
   tool. `doMenu` drives a stack's own menu and the common built-in card

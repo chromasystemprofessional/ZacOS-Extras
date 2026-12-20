@@ -608,12 +608,420 @@ bool chunkTypeWord(const std::string &w, ChunkType &type, bool plural) {
 	return false;
 }
 
+/* ---- dates and times for convert ---- */
+
+enum class DateStyle { Auto, Short, Long, Abbr };
+enum class TimeStyle { Auto, Short, Long };
+
+struct DateTimeValue {
+	int year = 1904, month = 1, day = 1;
+	int hour = 0, minute = 0, second = 0;
+};
+
+struct FormatSpec {
+	bool hasDate = false, hasTime = false;
+	bool seconds = false, dateItems = false;
+	DateStyle dateStyle = DateStyle::Short;
+	TimeStyle timeStyle = TimeStyle::Short;
+	/* Bare `from date` accepts any of HyperCard's textual date forms. */
+	bool dateAutoInput = false;
+};
+
+constexpr double kMacEpochOffset = 2082844800.0; /* Jan 1 1904 to Jan 1 1970 */
+
+bool isLeapYear(int year) {
+	return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+}
+
+int daysInMonth(int year, int month) {
+	static const int days[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+	if (month < 1 || month > 12) return 0;
+	return month == 2 && isLeapYear(year) ? 29 : days[month - 1];
+}
+
+/* 0 = Sunday ... 6 = Saturday; works for every Gregorian year. */
+int weekdayOf(const DateTimeValue &v) {
+	static const int shift[] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
+	int y = v.year;
+	if (v.month < 3) y--;
+	const int w = (y + y / 4 - y / 100 + y / 400 + shift[v.month - 1] + v.day) % 7;
+	return w < 0 ? w + 7 : w;
+}
+
+bool validDateTime(const DateTimeValue &v, bool textFormat) {
+	if (v.year < (textFormat ? 1000 : 1) || v.year > 9999) return false;
+	if (v.month < 1 || v.month > 12) return false;
+	if (v.day < 1 || v.day > daysInMonth(v.year, v.month)) return false;
+	if (v.hour < 0 || v.hour > 23) return false;
+	if (v.minute < 0 || v.minute > 59) return false;
+	if (v.second < 0 || v.second > 59) return false;
+	return true;
+}
+
+std::string trimWhitespace(std::string s) {
+	size_t a = 0, b = s.size();
+	while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) a++;
+	while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r'
+			|| s[b - 1] == '\n')) b--;
+	return s.substr(a, b - a);
+}
+
+bool parseDigits(const std::string &s, int &out) {
+	if (s.empty() || s.size() > 9) return false;
+	long value = 0;
+	for (char c : s) {
+		if (c < '0' || c > '9') return false;
+		value = value * 10 + (c - '0');
+	}
+	out = int(value);
+	return true;
+}
+
+int expandTwoDigitYear(int year) {
+	/* Macintosh dates run 1904-2040, so 00-40 are 2000-2040 and 41-99
+	 * stay in the 1900s. */
+	return year <= 40 ? 2000 + year : 1900 + year;
+}
+
+const char *const kMonthNames[] = { "January", "February", "March", "April", "May", "June",
+	"July", "August", "September", "October", "November", "December" };
+const char *const kMonthAbbr[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+	"Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+const char *const kWeekdayNames[] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday",
+	"Friday", "Saturday" };
+const char *const kWeekdayAbbr[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+
+int monthFromName(const std::string &word) {
+	const std::string w = lower(word);
+	for (int i = 0; i < 12; i++) {
+		if (w == lower(kMonthNames[i]) || w == lower(kMonthAbbr[i]))
+			return i + 1;
+	}
+	if (w == "sept") return 9;
+	return 0;
+}
+
+int weekdayFromName(const std::string &word) {
+	const std::string w = lower(word);
+	for (int i = 0; i < 7; i++) {
+		if (w == lower(kWeekdayNames[i]) || w == lower(kWeekdayAbbr[i]))
+			return i;
+	}
+	if (w == "tues") return 2;
+	if (w == "thur" || w == "thurs") return 4;
+	return -1;
+}
+
+/* [weekday,] monthName day[,] year, with abbreviations accepted. */
+bool parseNamedDate(const std::string &raw, DateTimeValue &out) {
+	std::string spaced;
+	for (char c : raw) {
+		if (c == ',' || c == ' ' || c == '\t') {
+			if (!spaced.empty() && spaced.back() != ' ') spaced += ' ';
+		} else {
+			spaced += c;
+		}
+	}
+	spaced = trimWhitespace(spaced);
+	std::vector<std::string> tokens;
+	size_t start = 0;
+	for (size_t i = 0; i <= spaced.size(); i++) {
+		if (i == spaced.size() || spaced[i] == ' ') {
+			if (i > start) tokens.push_back(spaced.substr(start, i - start));
+			start = i + 1;
+		}
+	}
+	if (tokens.size() < 3 || tokens.size() > 4) return false;
+	size_t at = 0;
+	int expectedWeekday = -1;
+	if (tokens.size() == 4) {
+		expectedWeekday = weekdayFromName(tokens[0]);
+		if (expectedWeekday < 0) return false;
+		at = 1;
+	}
+	const int month = monthFromName(tokens[at]);
+	if (!month) return false;
+	int day = 0, yearNumber = 0;
+	if (!parseDigits(tokens[at + 1], day)) return false;
+	if (!parseDigits(tokens[at + 2], yearNumber)) return false;
+	const size_t yearDigits = tokens[at + 2].size();
+	if (yearDigits != 2 && yearDigits != 4) return false;
+	const int year = yearDigits == 2 ? expandTwoDigitYear(yearNumber) : yearNumber;
+	DateTimeValue v;
+	v.year = year;
+	v.month = month;
+	v.day = day;
+	if (!validDateTime(v, true)) return false;
+	if (expectedWeekday >= 0 && weekdayOf(v) != expectedWeekday) return false;
+	out = v;
+	return true;
+}
+
+/* month/day/year or month-day-year. */
+bool parseNumericDate(const std::string &raw, DateTimeValue &out) {
+	const std::string s = trimWhitespace(raw);
+	char sep = 0;
+	if (s.find('/') != std::string::npos) sep = '/';
+	else if (s.find('-') != std::string::npos) sep = '-';
+	else return false;
+	std::vector<std::string> parts;
+	size_t start = 0;
+	for (size_t i = 0; i <= s.size(); i++) {
+		if (i == s.size() || s[i] == sep) {
+			parts.push_back(trimWhitespace(s.substr(start, i - start)));
+			start = i + 1;
+		}
+	}
+	if (parts.size() != 3) return false;
+	int month = 0, day = 0, yearNumber = 0;
+	if (!parseDigits(parts[0], month) || !parseDigits(parts[1], day)
+			|| !parseDigits(parts[2], yearNumber)) return false;
+	if (parts[0].size() > 2 || parts[1].size() > 2) return false;
+	const size_t yearDigits = parts[2].size();
+	if (yearDigits != 2 && yearDigits != 4) return false;
+	DateTimeValue v;
+	v.year = yearDigits == 2 ? expandTwoDigitYear(yearNumber) : yearNumber;
+	v.month = month;
+	v.day = day;
+	if (!validDateTime(v, true)) return false;
+	out = v;
+	return true;
+}
+
+/* hour:minute[:second] [am|pm] (a.m./p.m. accepted too). */
+bool parseTimeText(const std::string &raw, DateTimeValue &out) {
+	std::string s = trimWhitespace(raw);
+	std::string l = lower(s);
+	int ampm = -1;
+	auto stripSuffix = [&](const char *suffix) {
+		const size_t n = std::strlen(suffix);
+		if (l.size() < n || l.compare(l.size() - n, n, suffix) != 0) return false;
+		s.resize(s.size() - n);
+		return true;
+	};
+	if (stripSuffix("a.m.")) ampm = 0;
+	else if (stripSuffix("p.m.")) ampm = 1;
+	else if (stripSuffix("am")) ampm = 0;
+	else if (stripSuffix("pm")) ampm = 1;
+	s = trimWhitespace(s);
+	if (s.empty()) return false;
+	std::vector<std::string> parts;
+	size_t start = 0;
+	for (size_t i = 0; i <= s.size(); i++) {
+		if (i == s.size() || s[i] == ':') {
+			parts.push_back(trimWhitespace(s.substr(start, i - start)));
+			start = i + 1;
+		}
+	}
+	if (parts.size() != 2 && parts.size() != 3) return false;
+	int hour = 0, minute = 0, second = 0;
+	if (!parseDigits(parts[0], hour) || !parseDigits(parts[1], minute)) return false;
+	if (parts.size() == 3 && !parseDigits(parts[2], second)) return false;
+	if (minute > 59 || second > 59) return false;
+	if (ampm >= 0) {
+		if (hour < 1 || hour > 12) return false;
+		if (ampm == 0) hour = hour == 12 ? 0 : hour;
+		else hour = hour == 12 ? 12 : hour + 12;
+	} else if (hour < 0 || hour > 23) {
+		return false;
+	}
+	DateTimeValue v; /* time alone belongs to Jan 1, 1904 */
+	v.hour = hour;
+	v.minute = minute;
+	v.second = second;
+	out = v;
+	return true;
+}
+
+/* year,month,day[,hour,minute,second[,dayOfWeek]]; 1 = Sunday. */
+bool parseDateItems(const std::string &raw, DateTimeValue &out) {
+	std::vector<std::string> parts;
+	size_t start = 0;
+	for (size_t i = 0; i <= raw.size(); i++) {
+		if (i == raw.size() || raw[i] == ',') {
+			parts.push_back(trimWhitespace(raw.substr(start, i - start)));
+			start = i + 1;
+		}
+	}
+	if (parts.size() < 3 || parts.size() > 7) return false;
+	std::vector<int> values;
+	for (const std::string &part : parts) {
+		double number = 0;
+		if (!toNumber(part, number) || !std::isfinite(number) || number != std::floor(number)
+				|| number < 0 || number > 100000) return false;
+		values.push_back(int(number));
+	}
+	DateTimeValue v;
+	v.year = values[0];
+	v.month = values[1];
+	v.day = values[2];
+	if (values.size() > 3) v.hour = values[3];
+	if (values.size() > 4) v.minute = values[4];
+	if (values.size() > 5) v.second = values[5];
+	if (!validDateTime(v, false)) return false;
+	if (values.size() == 7) {
+		if (values[6] < 1 || values[6] > 7) return false;
+		if (values[6] != weekdayOf(v) + 1) return false;
+	}
+	out = v;
+	return true;
+}
+
+bool fromUnixSeconds(long long seconds, DateTimeValue &out) {
+	time_t t = time_t(seconds);
+	struct tm tm;
+	if (!localtime_r(&t, &tm)) return false;
+	DateTimeValue v;
+	v.year = tm.tm_year + 1900;
+	v.month = tm.tm_mon + 1;
+	v.day = tm.tm_mday;
+	v.hour = tm.tm_hour;
+	v.minute = tm.tm_min;
+	v.second = tm.tm_sec;
+	if (!validDateTime(v, false)) return false;
+	out = v;
+	return true;
+}
+
+bool toUnixSeconds(const DateTimeValue &v, long long &out) {
+	struct tm tm = {};
+	tm.tm_year = v.year - 1900;
+	tm.tm_mon = v.month - 1;
+	tm.tm_mday = v.day;
+	tm.tm_hour = v.hour;
+	tm.tm_min = v.minute;
+	tm.tm_sec = v.second;
+	tm.tm_isdst = -1;
+	const time_t t = mktime(&tm);
+	struct tm checkTM = {};
+	if (!localtime_r(&t, &checkTM)) return false;
+	if (checkTM.tm_year != v.year - 1900 || checkTM.tm_mon != v.month - 1
+			|| checkTM.tm_mday != v.day || checkTM.tm_hour != v.hour
+			|| checkTM.tm_min != v.minute || checkTM.tm_sec != v.second) return false;
+	out = (long long)t;
+	return true;
+}
+
+bool parseSeconds(const std::string &raw, DateTimeValue &out) {
+	double n = 0;
+	if (!toNumber(raw, n) || !std::isfinite(n) || n < -1e12 || n > 1e12) return false;
+	const double unixSeconds = std::floor(n) - kMacEpochOffset;
+	if (unixSeconds < -6.3e10 || unixSeconds > 2.6e11) return false;
+	return fromUnixSeconds((long long)unixSeconds, out);
+}
+
+bool parseDateByStyle(const std::string &text, const FormatSpec &spec, DateTimeValue &out) {
+	if (spec.dateAutoInput) return parseNamedDate(text, out) || parseNumericDate(text, out);
+	if (spec.dateStyle == DateStyle::Short) return parseNumericDate(text, out);
+	return parseNamedDate(text, out);
+}
+
+bool parseCombinedText(const std::string &raw, const FormatSpec &spec, DateTimeValue &out) {
+	for (size_t i = 0; i < raw.size(); i++) {
+		if (raw[i] != ' ' && raw[i] != '\t') continue;
+		const std::string left = trimWhitespace(raw.substr(0, i));
+		std::string right = trimWhitespace(raw.substr(i + 1));
+		if (left.empty() || right.empty()) continue;
+		if (right[0] == ',') right = trimWhitespace(right.substr(1));
+		DateTimeValue date, time;
+		if (!parseDateByStyle(left, spec, date)) continue;
+		if (!parseTimeText(right, time)) continue;
+		date.hour = time.hour;
+		date.minute = time.minute;
+		date.second = time.second;
+		out = date;
+		return true;
+	}
+	return false;
+}
+
+bool parseAutoDateTime(const std::string &raw, DateTimeValue &out) {
+	const std::string s = trimWhitespace(raw);
+	if (s.empty()) return false;
+	if (s.find(',') != std::string::npos && parseDateItems(s, out)) return true;
+	FormatSpec combined;
+	combined.hasDate = combined.hasTime = true;
+	combined.dateAutoInput = true;
+	if (parseCombinedText(s, combined, out)) return true;
+	if (parseNamedDate(s, out) || parseNumericDate(s, out)) return true;
+	if (parseTimeText(s, out)) return true;
+	return parseSeconds(s, out);
+}
+
+bool parseSourceDateTime(const std::string &text, const FormatSpec &fmt, DateTimeValue &out) {
+	if (fmt.seconds) return parseSeconds(text, out);
+	if (fmt.dateItems) return parseDateItems(text, out);
+	if (fmt.hasDate && fmt.hasTime) return parseCombinedText(text, fmt, out);
+	if (fmt.hasDate) return parseDateByStyle(text, fmt, out);
+	if (fmt.hasTime) return parseTimeText(text, out);
+	return false;
+}
+
+std::string formatShortDateValue(const DateTimeValue &v) {
+	char buf[32];
+	snprintf(buf, sizeof buf, "%d/%d/%02d", v.month, v.day, v.year % 100);
+	return buf;
+}
+
+std::string formatDateValue(const DateTimeValue &v, DateStyle style) {
+	const int wd = weekdayOf(v);
+	if (style == DateStyle::Long) {
+		return std::string(kWeekdayNames[wd]) + ", " + kMonthNames[v.month - 1] + " "
+			+ std::to_string(v.day) + ", " + std::to_string(v.year);
+	}
+	if (style == DateStyle::Abbr) {
+		return std::string(kWeekdayAbbr[wd]) + ", " + kMonthAbbr[v.month - 1] + " "
+			+ std::to_string(v.day) + ", " + std::to_string(v.year);
+	}
+	return formatShortDateValue(v);
+}
+
+std::string formatTimeValue(const DateTimeValue &v, TimeStyle style) {
+	const int hour = v.hour % 12 == 0 ? 12 : v.hour % 12;
+	char buf[32];
+	if (style == TimeStyle::Long) {
+		snprintf(buf, sizeof buf, "%d:%02d:%02d %s", hour, v.minute, v.second,
+			v.hour < 12 ? "AM" : "PM");
+	} else {
+		snprintf(buf, sizeof buf, "%d:%02d %s", hour, v.minute, v.hour < 12 ? "AM" : "PM");
+	}
+	return buf;
+}
+
+std::string formatDateItemsValue(const DateTimeValue &v) {
+	return std::to_string(v.year) + "," + std::to_string(v.month) + ","
+		+ std::to_string(v.day) + "," + std::to_string(v.hour) + ","
+		+ std::to_string(v.minute) + "," + std::to_string(v.second) + ","
+		+ std::to_string(weekdayOf(v) + 1);
+}
+
+bool formatDateTime(const DateTimeValue &v, const FormatSpec &fmt, std::string &out) {
+	if (fmt.seconds) {
+		long long unixSeconds = 0;
+		if (!toUnixSeconds(v, unixSeconds)) return false;
+		out = formatNumber(double(unixSeconds) + kMacEpochOffset);
+		return true;
+	}
+	if (fmt.dateItems) {
+		out = formatDateItemsValue(v);
+		return true;
+	}
+	if (!fmt.hasDate && !fmt.hasTime) return false;
+	out.clear();
+	if (fmt.hasDate) out += formatDateValue(v, fmt.dateStyle);
+	if (fmt.hasTime) {
+		if (!out.empty()) out += " ";
+		out += formatTimeValue(v, fmt.timeStyle);
+	}
+	return true;
+}
+
 /* Commands HyperCard had that ZacCard doesn't do yet: an honest error,
  * not "Can't understand". */
 const std::set<std::string> kUnsupportedCommands = {
 	"print", "create", "delete", "edit",
 	"drag", "type", "select", "dial", "play", "flash",
-	"palette", "convert", "export", "import", "debug", "start",
+	"palette", "export", "import", "debug", "start",
 	"stop", "enterinfield", "returninfield", "tabkey", "arrowkey", "enterkey", "returnkey",
 	"functionkey", "commandkeydown", "controlkey", "write", "request", "reply",
 };
@@ -623,7 +1031,7 @@ const std::set<std::string> kBuiltinCommands = {
 	"visual", "wait", "show", "hide", "set", "send", "push", "pop", "lock", "unlock", "do",
 	"global", "exit", "pass", "return", "next", "save", "mark", "unmark",
 	"help", "reset", "close", "sort", "find", "choose", "create", "delete", "domenu",
-	"enable", "disable", "click", "picture", "open", "read",
+	"enable", "disable", "click", "picture", "open", "read", "convert",
 	"addcolor", "addcolorpalette", "addcolormode", "addcolorclose",
 	"opencolortools",
 };
@@ -2510,6 +2918,10 @@ struct Engine::Impl {
 			waitCommand(c, f);
 			return Flow::Normal;
 		}
+		if (name == "convert") {
+			convertCommand(c, f);
+			return Flow::Normal;
+		}
 		if (name == "show" || name == "hide") {
 			const bool show = name == "show";
 			if (isMessageBox(c)) {
@@ -2766,6 +3178,149 @@ struct Engine::Impl {
 			again.take();
 			(void)messageArguments(again, f);
 		}
+	}
+
+	/* `${first} [and second]` date/time formats after from or to. */
+	void mergeFormatSpec(FormatSpec &spec, const FormatSpec &part) {
+		if (part.seconds || part.dateItems) {
+			if (spec.hasDate || spec.hasTime || spec.seconds || spec.dateItems) {
+				fail("Can't combine those date and time formats.");
+			}
+			spec.seconds = part.seconds;
+			spec.dateItems = part.dateItems;
+			return;
+		}
+		if (part.hasDate) {
+			if (spec.hasDate || spec.seconds || spec.dateItems) {
+				fail("Can't combine those date and time formats.");
+			}
+			spec.hasDate = true;
+			spec.dateStyle = part.dateStyle;
+			spec.dateAutoInput = part.dateAutoInput;
+		}
+		if (part.hasTime) {
+			if (spec.hasTime || spec.seconds || spec.dateItems) {
+				fail("Can't combine those date and time formats.");
+			}
+			spec.hasTime = true;
+			spec.timeStyle = part.timeStyle;
+		}
+	}
+
+	FormatSpec parseOneFormat(Cursor &c, bool forInput) {
+		FormatSpec spec;
+		std::string adjective;
+		if (c.isAny({ "long", "short", "abbr", "abbrev", "abbreviated" })) {
+			adjective = c.take().lower;
+		}
+		const Token *next = c.peek();
+		if (!next) fail("Expected a date or time format here.");
+		if (next->kind == Token::String) {
+			if (!adjective.empty()) {
+				fail("Expected a date or time after " + quoted(adjective) + ".");
+			}
+			const std::string text = next->text;
+			c.pos++;
+			Cursor sub{ tokenize(text) };
+			if (sub.atEnd()) fail("Expected a date or time format here.");
+			FormatSpec inner = parseFormat(sub, forInput);
+			if (!sub.atEnd()) {
+				fail("Can't understand " + quoted(sub.peek()->text) + " in a date format.");
+			}
+			return inner;
+		}
+		const Token &word = c.take();
+		if (word.kind != Token::Word) fail("Expected a date or time format here.");
+		const std::string type = word.lower;
+		if (type == "date" || type == "time") {
+			if (adjective.empty()) {
+				if (type == "date") {
+					spec.hasDate = true;
+					spec.dateStyle = DateStyle::Short;
+					if (forInput) spec.dateAutoInput = true;
+				} else {
+					spec.hasTime = true;
+					spec.timeStyle = TimeStyle::Short;
+				}
+				return spec;
+			}
+			if (adjective != "long" && adjective != "short" && adjective != "abbr"
+					&& adjective != "abbrev" && adjective != "abbreviated") {
+				fail("Unknown date or time format " + quoted(adjective + " " + type) + ".");
+			}
+			if (type == "date") {
+				spec.hasDate = true;
+				spec.dateStyle = adjective == "long" ? DateStyle::Long
+					: adjective == "short" ? DateStyle::Short : DateStyle::Abbr;
+			} else {
+				spec.hasTime = true;
+				spec.timeStyle = adjective == "long" ? TimeStyle::Long : TimeStyle::Short;
+			}
+			return spec;
+		}
+		if (!adjective.empty()) {
+			fail("Unknown date or time format " + quoted(adjective + " " + word.text) + ".");
+		}
+		if (type == "dateitems") {
+			spec.dateItems = true;
+			return spec;
+		}
+		if (type == "seconds" || type == "secs") {
+			spec.seconds = true;
+			return spec;
+		}
+		fail("Unknown date or time format " + quoted(word.text) + ".");
+	}
+
+	FormatSpec parseFormat(Cursor &c, bool forInput) {
+		FormatSpec spec;
+		mergeFormatSpec(spec, parseOneFormat(c, forInput));
+		while (c.accept("and")) {
+			mergeFormatSpec(spec, parseOneFormat(c, forInput));
+		}
+		return spec;
+	}
+
+	void convertCommand(Cursor &c, Frame &f) {
+		const size_t start = c.pos;
+		Container target;
+		bool intoContainer = false;
+		try {
+			Container trial = container(c, f);
+			if (c.is("from") || c.is("to")) {
+				target = trial;
+				intoContainer = true;
+			} else {
+				c.pos = start;
+			}
+		} catch (const ScriptError &) {
+			c.pos = start;
+		}
+		const std::string input = intoContainer ? containerValue(target, f) : expression(c, f);
+		FormatSpec from;
+		bool hasFrom = false;
+		if (c.accept("from")) {
+			from = parseFormat(c, true);
+			hasFrom = true;
+		}
+		c.expect("to", "Can't understand arguments of command convert.");
+		const FormatSpec to = parseFormat(c, false);
+		endOfCommand(c, "convert");
+		DateTimeValue value;
+		const bool parsed = hasFrom ? parseSourceDateTime(input, from, value)
+			: parseAutoDateTime(input, value);
+		if (!parsed) {
+			e.m_result = "Invalid date";
+			return;
+		}
+		std::string output;
+		if (!formatDateTime(value, to, output)) {
+			e.m_result = "Invalid date";
+			return;
+		}
+		if (intoContainer) store(target, f, output, 0);
+		else setVariable(f, "it", output);
+		e.m_result = "";
 	}
 
 	void goCommand(Cursor &c, Frame &f) {
