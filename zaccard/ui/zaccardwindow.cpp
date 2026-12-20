@@ -2418,6 +2418,13 @@ void ZacCardWindow::selectPart(const ObjectRef &part) {
 	refresh();
 }
 
+bool ZacCardWindow::preserveSelectionOnEmpty(const ObjectRef &part) {
+	Part *found = findPart(part);
+	if (!found) return false;
+	if (found->isButton) return found->style == PartStyle::Popup;
+	return found->autoSelect && found->lockText;
+}
+
 bool ZacCardWindow::selectPartLine(const ObjectRef &part, int lineFrom, int lineTo) {
 	if (part.stackWindow != 0 && part.stackWindow != m_windowId) {
 		for (ZacCardWindow *w : s_windows) {
@@ -3016,11 +3023,18 @@ bool ZacCardWindow::property(const ObjectRef &o, const std::string &rawName, std
 		else if (name == "enabled") return flag(p->enabled);
 		else if (name == "autohilite") return flag(p->autoHilite);
 		else if (name == "showname") return flag(p->showName);
+		else if (name == "autoselect") return flag(p->autoSelect);
 		else if (name == "locktext") return flag(p->lockText);
 		else if (name == "sharedtext") return flag(p->sharedText);
+		else if (name == "sharedhilite") return flag(p->sharedHilite);
 		else if (name == "dontwrap") return flag(p->dontWrap);
+		else if (name == "dontsearch") return flag(p->dontSearch);
 		else if (name == "showlines") return flag(p->showLines);
 		else if (name == "widemargins") return flag(p->wideMargins);
+		else if (name == "multiplelines") return flag(p->multipleLines);
+		else if (name == "fixedlineheight") return flag(p->fixedLineHeight);
+		else if (name == "autotab") return flag(p->autoTab);
+		else if (name == "titlewidth") value = std::to_string(p->titleWidth);
 		else if (name == "style") value = partStyleName(p->style, p->isButton);
 		else if (name == "icon") value = std::to_string(p->iconId);
 		else if (name == "family") value = std::to_string(p->family);
@@ -3239,7 +3253,10 @@ bool ZacCardWindow::setProperty(const ObjectRef &o, const std::string &rawName, 
 	std::vector<int> n;
 	if (name == "visible" || name == "hilite" || name == "highlight" || name == "hilight"
 			|| name == "highlite" || name == "enabled" || name == "showname" || name == "autohilite"
-			|| name == "locktext" || name == "dontwrap" || name == "showlines") {
+			|| name == "autoselect" || name == "locktext" || name == "sharedtext"
+			|| name == "sharedhilite" || name == "dontwrap" || name == "dontsearch"
+			|| name == "showlines" || name == "widemargins" || name == "multiplelines"
+			|| name == "fixedlineheight" || name == "autotab") {
 		if (!parseBool(value, b)) {
 			error = "Expected true or false here.";
 			return false;
@@ -3248,11 +3265,19 @@ bool ZacCardWindow::setProperty(const ObjectRef &o, const std::string &rawName, 
 			p->visible = b;
 			if (!b && m_view) m_view->closeFieldEditor(o.backgroundPart, p->id);
 		} else if (name == "enabled") p->enabled = b;
-		else if (name == "showname") p->showName = b;
+		else if (name == "showname") { p->showName = b; if (!p->isButton) p->autoSelect = b; }
+		else if (name == "autoselect") { p->autoSelect = b; p->showName = b; }
 		else if (name == "autohilite") p->autoHilite = b;
 		else if (name == "locktext") p->lockText = b;
+		else if (name == "sharedtext") p->sharedText = b;
+		else if (name == "sharedhilite") p->sharedHilite = b;
 		else if (name == "dontwrap") p->dontWrap = b;
+		else if (name == "dontsearch") p->dontSearch = b;
 		else if (name == "showlines") p->showLines = b;
+		else if (name == "widemargins") p->wideMargins = b;
+		else if (name == "multiplelines") p->multipleLines = b;
+		else if (name == "fixedlineheight") p->fixedLineHeight = b;
+		else if (name == "autotab") p->autoTab = b;
 		else {
 			Card &context = cardForRef(o);
 			setPartHilite(context, *p, o.backgroundPart, b);
@@ -3333,6 +3358,10 @@ bool ZacCardWindow::setProperty(const ObjectRef &o, const std::string &rawName, 
 		if (l.find("shadow") != std::string::npos) p->textStyle |= StyleShadow;
 		if (l.find("condense") != std::string::npos) p->textStyle |= StyleCondense;
 		if (l.find("extend") != std::string::npos) p->textStyle |= StyleExtend;
+	} else if (name == "titlewidth") {
+		double v = 0;
+		if (!toNumber(value, v)) { error = "Expected a number here."; return false; }
+		p->titleWidth = std::max(0, int(v));
 	} else if (name == "family") {
 		double v = 0;
 		if (!toNumber(value, v) || v != std::floor(v) || v < 0 || v > 15) {

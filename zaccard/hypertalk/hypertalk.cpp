@@ -1995,6 +1995,19 @@ struct Engine::Impl {
 			}
 		}
 		if (c.peek(1) && c.peek(1)->kind == Token::Op && c.peek(1)->text == "(") {
+			if (w == "selectedline" || w == "selectedlines" || w == "selectedtext"
+					|| w == "selectedchunk" || w == "selectedfield") {
+				const size_t start = c.pos;
+				c.pos += 2;
+				const std::string prop = w == "selectedlines" ? "selectedline" : w;
+				if (c.accept(")")) return globalProperty(prop, "", f);
+				ObjectRef ref;
+				if (objectReference(c, f, ref, false) && c.accept(")")) {
+					std::string value;
+					if (host.property(ref, prop, value)) return value;
+				}
+				c.pos = start;
+			}
 			if (w == "selectedbutton") {
 				/* selectedButton(card family 1) / (background family 2)
 				 * names a family object; the numeric form defaults to a
@@ -3274,6 +3287,9 @@ struct Engine::Impl {
 		if (name == "select") {
 			if (c.accept("empty")) {
 				endOfCommand(c, name);
+				if (e.m_selectionPart.valid() && host.preserveSelectionOnEmpty(e.m_selectionPart)) {
+					return Flow::Normal;
+				}
 				e.m_selectionPart = ObjectRef();
 				e.m_selectionText.clear();
 				e.m_selectionChunk.clear();

@@ -892,6 +892,19 @@ int main(int argc, char **argv) {
 	CHECK(w->runMessageBox("the selectedLine of bg field \"Title\"").value
 		== "line 1 of bkgnd field id 1");
 	CHECK(w->runMessageBox("the selectedText of bg field \"Title\"").value == "First card");
+	CHECK(w->runMessageBox("selectedText(bg field \"Title\")").value == "First card");
+	/* select empty leaves a list field's highlighted line alone. */
+	CHECK(w->runMessageBox("set the autoSelect of bg field \"Title\" to true").ok);
+	CHECK(w->runMessageBox("the autoSelect of bg field \"Title\"").value == "true");
+	CHECK(w->runMessageBox("select line 1 of bg field \"Title\"").ok);
+	CHECK(w->runMessageBox("select empty").ok);
+	CHECK(w->runMessageBox("the selectedLine of bg field \"Title\"").value
+		== "line 1 of bkgnd field id 1");
+	CHECK(w->runMessageBox("set the autoSelect of bg field \"Title\" to false").ok);
+	CHECK(w->runMessageBox("the autoSelect of bg field \"Title\"").value == "false");
+	CHECK(w->runMessageBox("select line 1 of bg field \"Title\"").ok);
+	CHECK(w->runMessageBox("select empty").ok);
+	CHECK(w->runMessageBox("the selectedLine of bg field \"Title\"").value.empty());
 	/* Popup buttons select menu lines and report the chosen line. */
 	{
 		StackOptions pop;
@@ -1507,6 +1520,24 @@ int main(int argc, char **argv) {
 			CHECK(cw->runMessageBox("addColor colorCard").ok);
 			frame = cw->renderer().render(cw->currentCard(), cw->renderState());
 			CHECK((frame.pixel(260, 90) & 0xFFFFFF) != 0x00FF00);
+			CHECK(cw->runMessageBox("addColor colorPict,cd,\"Tiny\",\"150,30\",o").ok);
+			frame = cw->renderer().render(cw->currentCard(), cw->renderState());
+			CHECK((frame.pixel(150, 30) & 0xFFFFFF) == 0xFF0000);
+			CHECK(cw->runMessageBox("addColor colorPictFile,cd,\"RedFile.pict\",\"170,30,174,34\",o").ok);
+			frame = cw->renderer().render(cw->currentCard(), cw->renderState());
+			CHECK((frame.pixel(171, 31) & 0xFFFFFF) == 0xFF0000);
+			CHECK(cw->runMessageBox("addColor colorCard").ok);
+			frame = cw->renderer().render(cw->currentCard(), cw->renderState());
+			CHECK((frame.pixel(150, 30) & 0xFFFFFF) != 0xFF0000);
+			CHECK((frame.pixel(171, 31) & 0xFFFFFF) != 0xFF0000);
+
+			/* disable ignores other AddColor commands until enable. */
+			CHECK(cw->runMessageBox("addColor disable").ok);
+			CHECK(cw->runMessageBox("addColor addRect,cd,\"350,10,360,20\",\"65535,0,0\",0,-1").ok);
+			CHECK(cw->runMessageBox("addColor enable").ok);
+			CHECK(cw->runMessageBox("addColor colorCard").ok);
+			frame = cw->renderer().render(cw->currentCard(), cw->renderState());
+			CHECK((frame.pixel(355, 15) & 0xFFFFFF) != 0xFF0000);
 
 			/* disableObject hides an overlay and getObjectClicked skips it. */
 			CHECK(cw->runMessageBox("addColor addRect,cd,\"200,150,220,170\",\"65535,0,0\",0,-1").ok);

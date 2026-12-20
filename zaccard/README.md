@@ -309,9 +309,13 @@ at a local copy (test `zaccard-render`).
     and chunk forms place the field editor's cursor or selected range, and
     `select button`/`select field` selects an object; `select line` on a
     pop-up button chooses its menu line, and `select empty` clears the
-    field selection. `the selectedText`, `the selectedLine`,
-    `the selectedChunk` and `the selectedField` read it, including their
-    explicit `of button`/`of field` forms. `the clickLine` and its relatives name
+    field selection (preserving list-field and pop-up highlights).
+    `the selectedText`, `the selectedLine`, `the selectedChunk` and
+    `the selectedField` read it, including their explicit `of button`/
+    `of field` and function forms. Part properties include `autoSelect`,
+    `multipleLines`, `fixedLineHeight`, `sharedText`, `sharedHilite`,
+    `wideMargins`, `dontSearch`, `autoTab` and `titleWidth`.
+    `the clickLine` and its relatives name
     the line under the press; `the clickLoc` is the last click; `click at`
     opens an unlocked field's editor, selects the word under a locked field
     point (`the selection` returns it), or clicks a button.

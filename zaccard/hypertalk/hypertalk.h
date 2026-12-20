@@ -446,6 +446,11 @@ public:
 	}
 	/* Select a button or field as an object. */
 	virtual void selectPart(const ObjectRef &part) { (void)part; }
+	/* `select empty` leaves list-field and pop-up-button highlights intact. */
+	virtual bool preserveSelectionOnEmpty(const ObjectRef &part) {
+		(void)part;
+		return false;
+	}
 	/* `select line N of popupButton`: set its selected menu line. */
 	virtual bool selectPartLine(const ObjectRef &part, int lineFrom, int lineTo) {
 		(void)part; (void)lineFrom; (void)lineTo;

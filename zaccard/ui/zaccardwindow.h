@@ -274,6 +274,7 @@ public:
 		int lineTo) override;
 	void selectFieldRange(const zaccard::hypertalk::ObjectRef &part, int start, int end) override;
 	void selectPart(const zaccard::hypertalk::ObjectRef &part) override;
+	bool preserveSelectionOnEmpty(const zaccard::hypertalk::ObjectRef &part) override;
 	bool selectPartLine(const zaccard::hypertalk::ObjectRef &part, int lineFrom, int lineTo) override;
 	bool deletePart(const zaccard::hypertalk::ObjectRef &part, std::string &error) override;
 	void playSound(const std::string &name) override;
