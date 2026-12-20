@@ -253,7 +253,10 @@ at a local copy (test `zaccard-render`).
     the Bucket use the stack's 8×8 patterns (with an internal fallback for
     stacks without a pattern table); `multiple` leaves nested copies
     `multiSpace` pixels apart, `dragSpeed` throttles scripted drags, and
-    the 32 brushes select distinct original stamps. The Patterns palette
+    the 32 brushes select HyperCard's 16×16 stamps in palette order (four
+    sizes each of squares, circles, `/` and `\` diagonals, vertical and
+    horizontal lines, plus dotted diagonals, dotted rules, scattered dots
+    and the 2×2 dot; brush 8 is the default 4×4 round). The Patterns palette
     (Shift-Tab or `show window "Patterns"`) displays the stack's 40 patterns
     and selects `the pattern`; double-clicking a swatch opens an 8x8 editor
     (with Clear/Invert) and writes the pattern back to the stack. The Paint
@@ -421,13 +424,11 @@ at a local copy (test `zaccard-render`).
 
 ## Known gaps
 
-- Painting covers all 32 brush IDs with original stamps; Apple's exact
-  brush sprites are not copied. The native Patterns palette (Shift-Tab,
-  `show window "Patterns"`) shows the stack's 40 patterns, selects `the
-  pattern`, and double-clicking a swatch opens an 8x8 pattern editor
-  (Clear/Invert) whose changes are saved with the stack. Paint text supports
-  typing/flush-left/multi-line editing; the full quick-draw caret/mouse
-  selection editing UI is simplified.
+- The native Patterns palette (Shift-Tab, `show window "Patterns"`) shows
+  the stack's 40 patterns, selects `the pattern`, and double-clicking a
+  swatch opens an 8x8 pattern editor (Clear/Invert) whose changes are saved
+  with the stack. Paint text supports typing/flush-left/multi-line editing;
+  the full quick-draw caret/mouse selection editing UI is simplified.
 - `open` can open stacks, PICT files and text documents (in a native viewer)
   and read text files. It cannot launch classic Macintosh applications or
   documents with an arbitrary classic Mac application; self-running Farallon

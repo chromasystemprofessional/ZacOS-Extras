@@ -1558,7 +1558,8 @@ int main(int argc, char **argv) {
 				CHECK(painted->image[size_t(125) * 320 + 15] == 1);
 				CHECK(painted->image[size_t(125) * 320 + 20] == 1);
 			}
-			/* Brush IDs choose distinct stamps. */
+			/* Brush IDs choose distinct HyperCard stamps: brush 1 is the
+			 * 16x16 square and the default brush 8 is the 4x4 round dot. */
 			CHECK(paint->runMessageBox("reset paint").ok);
 			CHECK(paint->runMessageBox("choose brush tool").ok);
 			CHECK(paint->runMessageBox("set the brush to 1").ok);
@@ -1572,10 +1573,81 @@ int main(int argc, char **argv) {
 					if (!painted->image[size_t(y) * 320 + size_t(x)]) continue;
 					if (x < 115) one++; else eight++;
 				}
-				CHECK(one == 1);
-				CHECK(eight > 1);
+				CHECK(one == 256);
+				CHECK(eight == 12);
 			}
 			delete paint;
+			QApplication::processEvents();
+		}
+	}
+
+	/* All 32 HyperCard brush sprites: exact pixel counts and geometry for
+	 * squares, circles, diagonal/straight lines, dotted shapes and dots. */
+	{
+		ZacCardWindow *brushes = ZacCardWindow::createBlank(320, 200);
+		CHECK(brushes != nullptr);
+		if (brushes) {
+			int bitmapId = 0;
+			const int counts[32] = {
+				256, 144, 64, 16, 208, 112, 52, 12,
+				30, 20, 12, 6, 30, 20, 12, 6,
+				32, 24, 8, 4, 32, 24, 8, 4,
+				8, 5, 3, 1, 6, 6, 9, 4
+			};
+			CHECK(brushes->runMessageBox("reset paint").ok);
+			CHECK(brushes->runMessageBox("choose brush tool").ok);
+			std::array<QPoint, 32> centers{};
+			for (int n = 1; n <= 32; n++) {
+				const int column = (n - 1) / 4;
+				const int row = (n - 1) % 4;
+				const QPoint center(16 + column * 36, 16 + row * 36);
+				centers[size_t(n - 1)] = center;
+				CHECK(brushes->runMessageBox("set the brush to " + std::to_string(n)).ok);
+				CHECK(brushes->runMessageBox("click at " + std::to_string(center.x())
+					+ "," + std::to_string(center.y())).ok);
+				if (!bitmapId) bitmapId = brushes->stack().cards[0].bitmapId;
+				auto it = brushes->stack().bitmaps.find(bitmapId);
+				CHECK(it != brushes->stack().bitmaps.end());
+				int painted = 0;
+				if (it != brushes->stack().bitmaps.end()) {
+					for (int y = center.y() - 8; y < center.y() + 8; y++) {
+						for (int x = center.x() - 8; x < center.x() + 8; x++) {
+							if (it->second.image[size_t(y) * 320 + size_t(x)]) painted++;
+						}
+					}
+				}
+				CHECK(painted == counts[n - 1]);
+			}
+			auto pixel = [&](int brush, int dx, int dy) {
+				auto it = brushes->stack().bitmaps.find(bitmapId);
+				if (it == brushes->stack().bitmaps.end()) return false;
+				const QPoint center = centers[size_t(brush - 1)];
+				const int x = center.x() + dx, y = center.y() + dy;
+				if (x < 0 || y < 0 || x >= 320 || y >= 200) return false;
+				return it->second.image[size_t(y) * 320 + size_t(x)] != 0;
+			};
+			CHECK(pixel(1, -8, -8) && pixel(1, 7, 7));
+			CHECK(!pixel(8, -2, -2) && pixel(8, -1, -2)
+				&& pixel(8, -2, -1) && pixel(8, 1, 0));
+			CHECK(pixel(9, 6, -7) && pixel(9, -8, 7)
+				&& !pixel(9, -8, -7) && !pixel(9, 7, 7));
+			CHECK(pixel(13, -8, -7) && pixel(13, 6, 7)
+				&& !pixel(13, 7, -7) && !pixel(13, -8, 7));
+			CHECK(pixel(17, -1, -8) && pixel(17, 0, 7)
+				&& !pixel(17, -2, 0) && !pixel(17, 1, 0));
+			CHECK(pixel(21, -8, 0) && pixel(21, 7, 1)
+				&& !pixel(21, 0, -1) && !pixel(21, 0, 2));
+			CHECK(pixel(25, 7, -7) && pixel(25, -7, 7)
+				&& !pixel(25, 6, -6) && !pixel(25, -6, 6));
+			CHECK(pixel(29, 0, -8) && pixel(29, 0, -5) && pixel(29, 0, 7)
+				&& !pixel(29, 0, -7));
+			CHECK(pixel(30, -8, 0) && pixel(30, -5, 0) && pixel(30, 7, 0)
+				&& !pixel(30, -7, 0));
+			CHECK(pixel(31, -1, -6) && pixel(31, 3, 5)
+				&& !pixel(31, -6, -6) && !pixel(31, 2, 5));
+			CHECK(pixel(32, -1, -1) && pixel(32, 0, 0)
+				&& !pixel(32, -2, -1) && !pixel(32, 1, 0));
+			delete brushes;
 			QApplication::processEvents();
 		}
 	}

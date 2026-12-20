@@ -160,68 +160,76 @@ int partNextId(const Layer &layer) {
 	return id;
 }
 
-/* 32 original brush stamps for `the brush` (1..32). */
+/* HyperCard's 32 brush shapes for `the brush` (1..32), arranged in the
+ * 8-column by 4-row Brush Shape palette. Each stamp is a 16x16 cell
+ * centered on the cursor hotspot (8,8): offsets run from -8..+7. */
 const std::vector<QPoint> &brushOffsets(int brush) {
 	static const std::array<std::vector<QPoint>, 32> shapes = [] {
 		std::array<std::vector<QPoint>, 32> out;
-		auto square = [](std::vector<QPoint> &v, int w, int h) {
-			const int ox = (w - 1) / 2, oy = (h - 1) / 2;
-			for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) v.push_back({ x - ox, y - oy });
-		};
-		auto round = [](std::vector<QPoint> &v, double d) {
-			const double r = std::max(0.5, d / 2.0);
-			const int ri = int(std::ceil(r));
-			for (int y = -ri; y <= ri; y++) for (int x = -ri; x <= ri; x++) {
-				if (double(x * x + y * y) <= r * r) v.push_back({ x, y });
+		auto cell = [](std::vector<QPoint> &v, int x0, int y0, int w, int h) {
+			for (int y = y0; y < y0 + h; y++) for (int x = x0; x < x0 + w; x++) {
+				v.push_back({ x, y });
 			}
 		};
-		auto stroke = [](std::vector<QPoint> &v, int x0, int y0, int x1, int y1, int thick = 1) {
-			const int dx = std::abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
-			const int dy = -std::abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
-			int x = x0, y = y0, err = dx + dy;
-			for (;;) {
-				const int r = thick / 2;
-				for (int oy = -r; oy <= r; oy++) for (int ox = -r; ox <= r; ox++) {
-					v.push_back({ x + ox, y + oy });
-				}
-				if (x == x1 && y == y1) break;
-				const int e2 = 2 * err;
-				if (e2 >= dy) { err += dy; x += sx; }
-				if (e2 <= dx) { err += dx; y += sy; }
+		/* 1-4: solid squares (16, 12, 8 and 4 pixels across). */
+		for (int i = 0, w = 16; i < 4; i++, w -= 4) {
+			cell(out[size_t(i)], -w / 2, -w / 2, w, w);
+		}
+		/* 5-8: solid circles (16, 12, 8 and 4 pixels across). The row
+		 * widths are the 1-bit round stamps; brush 8 is the default dot. */
+		auto roundRows = [&](int index, int top, std::initializer_list<int> widths) {
+			int y = top;
+			for (int width : widths) {
+				cell(out[size_t(index)], -width / 2, y, width, 1);
+				y++;
 			}
 		};
-		square(out[0], 1, 1);
-		square(out[1], 2, 2);
-		square(out[2], 3, 3);
-		square(out[3], 4, 4);
-		round(out[4], 2.0);
-		round(out[5], 3.0);
-		round(out[6], 4.0);
-		round(out[7], 5.0);
-		square(out[8], 5, 1);
-		square(out[9], 7, 1);
-		square(out[10], 9, 1);
-		square(out[11], 11, 1);
-		square(out[12], 1, 5);
-		square(out[13], 1, 7);
-		square(out[14], 1, 9);
-		square(out[15], 1, 11);
-		stroke(out[16], -2, 2, 2, -2, 1);
-		stroke(out[17], -3, 3, 3, -3, 1);
-		stroke(out[18], -4, 4, 4, -4, 1);
-		stroke(out[19], -4, 4, 4, -4, 2);
-		stroke(out[20], -2, -2, 2, 2, 1);
-		stroke(out[21], -3, -3, 3, 3, 1);
-		stroke(out[22], -4, -4, 4, 4, 1);
-		stroke(out[23], -4, -4, 4, 4, 2);
-		square(out[24], 5, 5);
-		square(out[25], 7, 7);
-		stroke(out[26], -4, 0, 4, 0, 1);
-		stroke(out[27], 0, -4, 0, 4, 1);
-		stroke(out[28], -4, 0, 4, 0, 3);
-		stroke(out[29], 0, -4, 0, 4, 3);
-		out[30] = { { -3, -2 }, { 2, -2 }, { -3, 2 }, { 2, 2 }, { 0, 0 } };
-		out[31] = { { -4, -3 }, { -1, -4 }, { 2, -2 }, { 4, 1 }, { 1, 4 }, { -2, 2 }, { 0, 0 }, { -3, 3 } };
+		roundRows(4, -8, { 6, 10, 12, 14, 14, 16, 16, 16, 16, 16, 16, 14, 14, 12, 10, 6 });
+		roundRows(5, -6, { 4, 8, 10, 10, 12, 12, 12, 12, 10, 10, 8, 4 });
+		roundRows(6, -4, { 4, 6, 8, 8, 8, 8, 6, 4 });
+		roundRows(7, -2, { 2, 4, 4, 2 });
+		/* 9-12 and 13-16: two-pixel-wide diagonal strokes, first "/" and
+		 * then its mirror "\". */
+		const struct { int top, bottom; bool evenWidth; } diagonals[] = {
+			{ -7, 7, true }, { -5, 4, false }, { -3, 2, false }, { -1, 1, true }
+		};
+		for (int i = 0; i < 4; i++) {
+			const auto &d = diagonals[i];
+			auto &slash = out[size_t(8 + i)];
+			auto &backslash = out[size_t(12 + i)];
+			for (int y = d.top; y <= d.bottom; y++) {
+				const int x0 = -y - 1, x1 = -y;
+				slash.push_back({ x0, y });
+				slash.push_back({ x1, y });
+				auto mirror = [&](int x) { return d.evenWidth ? -1 - x : -x; };
+				backslash.push_back({ mirror(x0), y });
+				backslash.push_back({ mirror(x1), y });
+			}
+		}
+		/* 17-20: vertical strokes; 21-24: horizontal strokes. */
+		cell(out[16], -1, -8, 2, 16);
+		cell(out[17], -1, -6, 2, 12);
+		cell(out[18], 0, -4, 1, 8);
+		cell(out[19], 0, -1, 1, 4);
+		cell(out[20], -8, 0, 16, 2);
+		cell(out[21], -6, 0, 12, 2);
+		cell(out[22], -4, 0, 8, 1);
+		cell(out[23], -2, 0, 4, 1);
+		/* 25-28: dotted "/" diagonals; 29-30: dotted vertical and
+		 * horizontal rules; 31: scattered dots; 32: 2x2 dot. */
+		for (int i = 0; i < 4; i++) {
+			const int radius = i == 0 ? 7 : i == 1 ? 4 : i == 2 ? 2 : 0;
+			for (int y = -radius; y <= radius; y += 2) {
+				out[size_t(24 + i)].push_back({ -y, y });
+			}
+		}
+		for (int y = -8; y <= 7; y += 3) out[28].push_back({ 0, y });
+		for (int x = -8; x <= 7; x += 3) out[29].push_back({ x, 0 });
+		out[30] = {
+			{ -1, -6 }, { -5, -4 }, { 5, -4 }, { 1, -2 }, { -6, 0 },
+			{ -1, 2 }, { 5, 2 }, { -4, 5 }, { 3, 5 }
+		};
+		cell(out[31], -1, -1, 2, 2);
 		return out;
 	}();
 	return shapes[size_t(std::clamp(brush, 1, 32) - 1)];
