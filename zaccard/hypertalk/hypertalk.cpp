@@ -3564,6 +3564,10 @@ struct Engine::Impl {
 		}
 		if (name == "do") {
 			const std::string text = expression(c, f);
+			if (c.accept("as")) {
+				if (c.atEnd()) fail("Expected a scripting language after \"as\".");
+				(void)c.take();
+			}
 			endOfCommand(c, name);
 			const Script script = compile("on do\r" + text + "\rend do");
 			if (!script.error.empty()) fail(script.error);
