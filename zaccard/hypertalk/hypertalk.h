@@ -276,6 +276,8 @@ public:
 	virtual void typeText(const std::string &text, bool commandKey) {
 		(void)text; (void)commandKey;
 	}
+	/* HyperCard's `flash n` screen inversion command. */
+	virtual void flash(int times) { (void)times; }
 	/* `answer file`: the path, when one was chosen. */
 	virtual bool answerFile(const std::string &prompt, const std::string &filter,
 		std::string &path) {

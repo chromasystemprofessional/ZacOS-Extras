@@ -2,6 +2,7 @@
 
 #include "zaccardwindow.h"
 
+#include <QApplication>
 #include <QCursor>
 #include <QInputDialog>
 #include <QKeyEvent>
@@ -213,6 +214,23 @@ void CardView::refresh() {
 	if (underMouse()) updateCursor(mapFromGlobal(QCursor::pos()));
 }
 
+void CardView::flash(int times) {
+	for (int i = 0; i < std::clamp(times, 1, 20); i++) {
+		for (int phase = 0; phase < 2; phase++) {
+			m_flashInverted = phase == 0;
+			update();
+			QApplication::processEvents(QEventLoop::AllEvents, 5);
+			QElapsedTimer timer;
+			timer.start();
+			while (timer.elapsed() < 35) {
+				QApplication::processEvents(QEventLoop::AllEvents, 5);
+			}
+		}
+	}
+	m_flashInverted = false;
+	update();
+}
+
 void CardView::paintEvent(QPaintEvent *) {
 	QPainter p(this);
 	p.drawImage(0, 0, m_image);
@@ -297,6 +315,11 @@ void CardView::paintEvent(QPaintEvent *) {
 			p.setPen(QPen(Qt::black, 1, Qt::DashLine));
 			for (size_t i = 1; i < outline.size(); i++) p.drawLine(outline[i - 1], outline[i]);
 		}
+	}
+	if (m_flashInverted) {
+		p.setCompositionMode(QPainter::CompositionMode_Difference);
+		p.fillRect(rect(), Qt::white);
+		p.setCompositionMode(QPainter::CompositionMode_SourceOver);
 	}
 }
 

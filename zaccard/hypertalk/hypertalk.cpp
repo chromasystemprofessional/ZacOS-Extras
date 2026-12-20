@@ -1020,7 +1020,7 @@ bool formatDateTime(const DateTimeValue &v, const FormatSpec &fmt, std::string &
  * not "Can't understand". */
 const std::set<std::string> kUnsupportedCommands = {
 	"print", "create", "delete",
-	"select", "dial", "play", "flash",
+	"select", "dial", "play",
 	"palette", "export", "import", "debug", "start",
 	"stop", "enterinfield", "returninfield", "tabkey", "arrowkey", "enterkey", "returnkey",
 	"functionkey", "commandkeydown", "controlkey", "request", "reply",
@@ -1031,7 +1031,7 @@ const std::set<std::string> kBuiltinCommands = {
 	"visual", "wait", "show", "hide", "set", "send", "push", "pop", "lock", "unlock", "do",
 	"global", "exit", "pass", "return", "next", "save", "mark", "unmark", "edit",
 	"help", "reset", "close", "sort", "find", "choose", "create", "delete", "domenu",
-	"enable", "disable", "click", "drag", "type", "picture", "open", "read", "write", "convert",
+	"enable", "disable", "click", "drag", "type", "flash", "picture", "open", "read", "write", "convert",
 	"addcolor", "addcolorpalette", "addcolormode", "addcolorclose",
 	"opencolortools",
 };
@@ -2587,6 +2587,14 @@ struct Engine::Impl {
 			}
 			c.pos = c.t.size();
 			host.playSound(sound);
+			return Flow::Normal;
+		}
+		if (name == "flash") {
+			double count = 1;
+			if (!c.atEnd()) count = number(expression(c, f));
+			endOfCommand(c, name);
+			host.flash(int(std::clamp(count, 1.0, 20.0)));
+			e.m_result = "";
 			return Flow::Normal;
 		}
 		if (name == "type") {

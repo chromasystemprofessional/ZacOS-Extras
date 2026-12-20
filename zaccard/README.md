@@ -258,6 +258,7 @@ at a local copy (test `zaccard-render`).
   - The Home stack's menu calls (`create menu`, `menuItem` check marks,
     enabled state, ⌘ keys, `put item after menu` and `the menumessage of
     menuItem`) reach the window's menu bar.
+  - `flash n` inverts the card window and restores it n times.
   - `drag from x,y to x,y [with shiftKey, optionKey or commandKey]` performs
     the drag with the current tool (painting, moving parts or selecting);
     the actual pointer does not move. `type text` inserts at the active
@@ -330,7 +331,7 @@ at a local copy (test `zaccard-render`).
 - No script debugger, tracing or variable watcher (scripts are edited and
   checked in the Info boxes); `edit script of object` opens the object's
   Info box for its script. The remaining HyperTalk commands are
-  `dial`, `flash`, `palette`, `export`, `import` and `debug`;
+  `dial`, `palette`, `export`, `import` and `debug`;
   `start`/`stop using` are accepted, as are
   unsupported visual effects and screen locking. `choose` switches ZacCard's
   tool. `doMenu` drives a stack's own menu and the common built-in card

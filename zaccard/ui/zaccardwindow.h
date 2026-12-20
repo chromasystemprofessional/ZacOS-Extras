@@ -235,6 +235,7 @@ public:
 	bool closeTextFile(const std::string &name, std::string &error) override;
 	void editScript(const zaccard::hypertalk::ObjectRef &object) override;
 	void typeText(const std::string &text, bool commandKey) override;
+	void flash(int times) override;
 	std::string openDocument(const std::string &name, const std::string &withApp,
 		bool stackOnly) override;
 	void mousePosition(int &h, int &v) override;

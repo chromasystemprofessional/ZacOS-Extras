@@ -1324,6 +1324,10 @@ void ZacCardWindow::clickPosition(int &h, int &v) {
 	v = m_clickAt.y();
 }
 
+void ZacCardWindow::flash(int times) {
+	if (m_view) m_view->flash(times);
+}
+
 void ZacCardWindow::typeText(const std::string &text, bool commandKey) {
 	if (commandKey) {
 		if (text.empty()) return;

@@ -1198,6 +1198,7 @@ int main(int argc, char **argv) {
 		CHECK(inspectDialog("edit script of this stack") == "Stack Info");
 		CHECK(inspectDialog("edit script of bg fld \"Title\"") == "Title Info");
 		CHECK(inspectDialog("edit script of bg btn \"Next\"") == "Next Info");
+		CHECK(w->runMessageBox("flash 1").ok);
 	}
 
 	CHECK(w->modified());

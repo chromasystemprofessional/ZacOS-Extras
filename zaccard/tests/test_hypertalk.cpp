@@ -76,6 +76,7 @@ struct MockHost : Host {
 	int typeCalls = 0;
 	std::string typedText;
 	bool typedCommandKey = false;
+	int flashCalls = 0, flashTimes = 0;
 	unsigned long clicks = 0;
 	bool clickOnPump = false;
 	std::string soundName;
@@ -334,6 +335,10 @@ struct MockHost : Host {
 		typeCalls++;
 		typedText = text;
 		typedCommandKey = commandKey;
+	}
+	void flash(int times) override {
+		flashCalls++;
+		flashTimes = times;
 	}
 	bool openTextFile(const std::string &name, std::string &error) override {
 		openedTextFile = true;
@@ -681,6 +686,15 @@ static void testHandlers() {
 	r = e.send(host.button(), "mouseUp");
 	CHECK(r.ok);
 	CHECK_EQ(host.msg, "No such card.");
+
+	/* flash takes an optional count, clamped to a sane range. */
+	host.flashCalls = 0;
+	host.buttonScript = "on mouseUp\r  flash 3\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.flashCalls == 1 && host.flashTimes == 3);
+	host.buttonScript = "on mouseUp\r  flash 0\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.flashCalls == 2 && host.flashTimes == 1);
 
 	/* type passes text and the optional commandKey flag. */
 	host.typeCalls = 0;

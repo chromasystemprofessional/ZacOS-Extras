@@ -27,6 +27,7 @@ public:
 	void commitFieldEdit() { finishFieldEdit(true); }
 	bool beginFieldEditAt(QPoint pos);
 	void typeIntoEditor(const std::string &text);
+	void flash(int times);
 	void closeFieldEditor(bool background, int partId);
 	bool hasPixelSelection() const { return m_hasSelection; }
 	/* The pixel clipboard is shared by every stack window. */
@@ -96,6 +97,7 @@ private:
 
 	ZacCardWindow *m_window;
 	QImage m_image;
+	bool m_flashInverted = false;
 	bool m_xcmdClick = false;
 	std::string m_xcmdWindow;
 	std::string m_xcmdFocusWindow;
