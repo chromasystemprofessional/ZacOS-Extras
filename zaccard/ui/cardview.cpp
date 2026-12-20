@@ -612,6 +612,13 @@ void CardView::paintEvent(QPaintEvent *) {
 		p.setPen(QPen(Qt::black, 1, Qt::DashLine));
 		p.drawRect(r);
 	}
+	if (const QRect selected = m_window->addColorSelectionRect(); !selected.isEmpty()) {
+		p.setBrush(Qt::NoBrush);
+		p.setPen(QPen(Qt::white, 1, Qt::DotLine));
+		p.drawRect(selected.adjusted(-1, -1, 1, 1));
+		p.setPen(QPen(Qt::black, 1, Qt::DashLine));
+		p.drawRect(selected);
+	}
 	if (m_hasSelection || m_selecting) {
 		p.setBrush(Qt::NoBrush);
 		const auto outline = [&] {
@@ -2173,6 +2180,10 @@ void CardView::mouseDoubleClickEvent(QMouseEvent *e) {
 		return;
 	}
 	if (tool == Tool::Browse) {
+		if (m_window->addColorActive()) {
+			m_window->addColorDoubleClick(pos);
+			return;
+		}
 		mousePressEvent(e);
 		return;
 	}

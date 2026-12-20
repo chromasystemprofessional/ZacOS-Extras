@@ -11,6 +11,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
+#include <QColorDialog>
 #include <QCloseEvent>
 #include <QCursor>
 #include <QDebug>
@@ -846,6 +847,9 @@ void ZacCardWindow::buildMenus() {
 	color->addAction("Close Color Tools", this, [this] {
 		if (m_addColorPalette) m_addColorPalette->hide();
 		m_addColorActive = false;
+		m_addColorTarget = ObjectRef();
+		m_addColorObject = {};
+		updateAddColorPalette();
 	});
 	QAction *overlay = color->addAction("Color Overlay");
 	overlay->setCheckable(true);
@@ -894,6 +898,9 @@ void ZacCardWindow::undo() {
 		m_current = std::max(0, int(m_stack->cards.size()) - 1);
 	}
 	m_renderer.clearCache();
+	m_addColorTarget = ObjectRef();
+	m_addColorObject = {};
+	updateAddColorPalette();
 	m_state.selectedPart = 0;
 	m_state.fieldScroll.clear();
 	touch();
@@ -916,6 +923,9 @@ void ZacCardWindow::redo() {
 		m_current = std::max(0, int(m_stack->cards.size()) - 1);
 	}
 	m_renderer.clearCache();
+	m_addColorTarget = ObjectRef();
+	m_addColorObject = {};
+	updateAddColorPalette();
 	m_state.selectedPart = 0;
 	m_state.fieldScroll.clear();
 	touch();
@@ -1817,6 +1827,9 @@ void ZacCardWindow::goToCard(int index, bool remember, bool closePrevious) {
 		if (m_history.size() > 100) m_history.erase(m_history.begin());
 	}
 	m_current = index;
+	m_addColorTarget = ObjectRef();
+	m_addColorObject = {};
+	updateAddColorPalette();
 	m_state.pressedPart = 0;
 	m_state.selectedPart = 0;
 	m_state.selectedFieldPart = 0;
@@ -4445,58 +4458,176 @@ void ZacCardWindow::installColorTools(bool install) {
 	home->refresh();
 }
 
+std::vector<ColorObject> *ZacCardWindow::addColorObjects(bool background, int layerId) {
+	if (background) return &m_stack->colorBackgrounds[layerId];
+	return &m_stack->colorCards[layerId];
+}
+
+ColorObject *ZacCardWindow::selectedAddColorObject() {
+	if (!m_addColorObject.active) return nullptr;
+	const bool bg = m_addColorObject.background;
+	const int currentLayer = bg ? background().id : card().id;
+	if (m_addColorObject.layerId != currentLayer) return nullptr;
+	auto &map = bg ? m_stack->colorBackgrounds : m_stack->colorCards;
+	auto it = map.find(m_addColorObject.layerId);
+	if (it == map.end()) return nullptr;
+	if (m_addColorObject.index < 0 || m_addColorObject.index >= int(it->second.size())) return nullptr;
+	return &it->second[size_t(m_addColorObject.index)];
+}
+
+void ZacCardWindow::clearAddColorSelection() {
+	m_addColorTarget = ObjectRef();
+	m_addColorObject = {};
+	updateAddColorPalette();
+}
+
+void ZacCardWindow::updateAddColorPalette() {
+	if (!m_addColorPalette) return;
+	for (int mode = 1; mode <= 4; mode++) {
+		if (auto *button = m_addColorPalette->findChild<QPushButton *>(
+				QString("addColorMode%1").arg(mode))) {
+			QSignalBlocker block(button);
+			button->setChecked(m_addColorMode == mode);
+		}
+	}
+	const Part *selectedPart = m_addColorTarget.valid() ? findPart(m_addColorTarget) : nullptr;
+	ColorObject *selectedObject = selectedAddColorObject();
+	std::string description;
+	if (selectedPart) {
+		description = std::string(selectedPart->isButton ? "Button" : "Field")
+			+ " \"" + selectedPart->name + "\"";
+	} else if (selectedObject) {
+		switch (selectedObject->type) {
+		case ColorObject::Type::Button: description = "Button color overlay"; break;
+		case ColorObject::Type::Field: description = "Field color overlay"; break;
+		case ColorObject::Type::Rectangle: description = "Color rectangle"; break;
+		case ColorObject::Type::Picture:
+			description = "Picture \"" + selectedObject->picture + "\"";
+			break;
+		}
+	}
+	std::string hint;
+	switch (m_addColorMode) {
+	case 1: hint = "Click a button, then choose a color."; break;
+	case 2: hint = "Click a field, then choose a color."; break;
+	case 3: hint = "Click a picture overlay, then choose a color. Double-click the Pict button to place a picture."; break;
+	case 4: hint = "Click a color rectangle, then choose a color. Double-click the Rect button to create one."; break;
+	default: hint = "Choose a color overlay."; break;
+	}
+	if (m_addColorHint) m_addColorHint->setText(toQString(hint));
+	if (m_addColorStatus) {
+		m_addColorStatus->setText(description.empty() ? "No color overlay selected."
+			: toQString("Selected: " + description));
+	}
+	const bool hasSelection = selectedPart != nullptr || selectedObject != nullptr;
+	for (const char *name : { "addColorDelete", "addColorFront", "addColorBack",
+			"addColorForward", "addColorBackward", "addColorItemInfo" }) {
+		if (auto *button = m_addColorPalette->findChild<QPushButton *>(name)) {
+			button->setEnabled(hasSelection);
+		}
+	}
+}
+
 void ZacCardWindow::addColorClick(QPoint at) {
 	if (!m_addColorActive) return;
 	sendMessage(thisCard(), "AddColorClick",
 		{ std::to_string(at.x()), std::to_string(at.y()) }, true);
 	/* Keep our own target too: if the stack's AddColorClick handler is
-	 * missing or does not select anything, the swatch still has an object. */
-	bool background = false;
-	const Part *part = m_view ? m_view->partAt(at, background) : nullptr;
-	if (!part) return;
-	if (m_addColorMode == 1 && !part->isButton) return;
-	if (m_addColorMode == 2 && part->isButton) return;
-	m_addColorTarget = partRef(*part, background);
+	 * missing or does not select anything, the palette still has an object. */
+	m_addColorTarget = ObjectRef();
+	m_addColorObject = {};
+	if (m_addColorMode == 1 || m_addColorMode == 2) {
+		bool background = false;
+		const Part *part = m_view ? m_view->partAt(at, background) : nullptr;
+		if (part && ((m_addColorMode == 1 && part->isButton)
+				|| (m_addColorMode == 2 && !part->isButton))) {
+			m_addColorTarget = partRef(*part, background);
+		}
+	} else if (m_addColorMode == 3 || m_addColorMode == 4) {
+		const auto pickIn = [&](bool bg, int layerId) {
+			const auto &map = bg ? m_stack->colorBackgrounds : m_stack->colorCards;
+			auto it = map.find(layerId);
+			if (it == map.end()) return false;
+			const std::vector<ColorObject> &objects = it->second;
+			for (int i = int(objects.size()) - 1; i >= 0; i--) {
+				const ColorObject &object = objects[size_t(i)];
+				if (object.hidden) continue;
+				const bool matches = m_addColorMode == 4
+					? object.type == ColorObject::Type::Rectangle
+					: object.type == ColorObject::Type::Picture;
+				if (!matches) continue;
+				QRect r(object.rect.left, object.rect.top,
+					object.rect.width(), object.rect.height());
+				if (object.type == ColorObject::Type::Picture && r.isEmpty()) {
+					const QImage image = resolveColorPicture(object);
+					r = QRect(object.rect.left, object.rect.top,
+						image.width(), image.height());
+				}
+				if (!r.contains(at)) continue;
+				m_addColorObject = { true, bg, layerId, i };
+				return true;
+			}
+			return false;
+		};
+		/* Color Tools checks the background first, then the card (unless
+		 * editing the background), so a card overlay wins over a background one. */
+		pickIn(true, background().id);
+		if (!m_state.editBackground) pickIn(false, card().id);
+	}
+	updateAddColorPalette();
 	refresh();
 }
 
-void ZacCardWindow::showAddColorPalette() {
-	if (m_addColorPalette) {
-		m_addColorPalette->show();
-		m_addColorPalette->raise();
-		m_addColorActive = true;
-		setTool(Tool::Browse);
-		return;
+QRect ZacCardWindow::addColorSelectionRect() {
+	if (!m_addColorActive) return {};
+	if (m_addColorTarget.valid()) {
+		if (const Part *part = findPart(m_addColorTarget)) {
+			return QRect(part->rect.left, part->rect.top,
+				part->rect.width(), part->rect.height());
+		}
+		return {};
 	}
-	setTool(Tool::Browse);
-	m_state.color = true;
-	m_addColorMode = 1;
-	m_addColorTarget = ObjectRef();
-	auto *panel = new QWidget(this, Qt::Tool | Qt::FramelessWindowHint
-		| Qt::WindowStaysOnTopHint);
-	panel->setWindowTitle("AddColor");
-	auto *layout = new QVBoxLayout(panel);
-	layout->setContentsMargins(5, 5, 5, 5);
-	layout->setSpacing(3);
-	auto *hint = new QLabel("Click a button or field, then choose a color.", panel);
-	layout->addWidget(hint);
-	auto *modes = new QHBoxLayout;
-	const auto sendMode = [this](int mode) {
-		m_addColorMode = mode;
-		sendMessage(thisCard(), "AddColorMode", { std::to_string(mode) }, true);
-	};
-	const auto applyColor = [this](const QColor &color) {
-		if (!m_addColorTarget.valid()) return;
+	if (ColorObject *object = selectedAddColorObject()) {
+		if (object->type == ColorObject::Type::Button || object->type == ColorObject::Type::Field) {
+			const bool bg = m_addColorObject.background;
+			const Layer *layer = bg ? static_cast<const Layer *>(m_stack->background(m_addColorObject.layerId))
+				: (m_stack->cardIndexById(m_addColorObject.layerId) >= 0
+					? static_cast<const Layer *>(&m_stack->cards[size_t(m_stack->cardIndexById(m_addColorObject.layerId))])
+					: nullptr);
+			if (!layer) return {};
+			for (const Part &part : layer->parts) {
+				if (part.id == object->id) {
+					return QRect(part.rect.left, part.rect.top,
+						part.rect.width(), part.rect.height());
+				}
+			}
+			return {};
+		}
+		QRect r(object->rect.left, object->rect.top,
+			object->rect.width(), object->rect.height());
+		if (object->type == ColorObject::Type::Picture && r.isEmpty()) {
+			const QImage image = resolveColorPicture(*object);
+			r = QRect(object->rect.left, object->rect.top, image.width(), image.height());
+		}
+		return r;
+	}
+	return {};
+}
+
+void ZacCardWindow::applyAddColorPaletteColor(const QColor &color) {
+	m_addColorCurrent = color;
+	const ColorRGB rgb{ uint16_t(color.red() * 257), uint16_t(color.green() * 257),
+		uint16_t(color.blue() * 257) };
+	if (m_addColorTarget.valid()) {
 		const Part *part = findPart(m_addColorTarget);
 		if (!part) return;
-		ColorRGB rgb{ uint16_t(color.red() * 257), uint16_t(color.green() * 257),
-			uint16_t(color.blue() * 257) };
 		std::vector<ColorObject> &objects = m_addColorTarget.backgroundPart
 			? m_stack->colorBackgrounds[m_addColorTarget.layerId]
 			: m_stack->colorCards[m_addColorTarget.layerId];
 		const ColorObject::Type type = part->isButton ? ColorObject::Type::Button
 			: ColorObject::Type::Field;
 		bool found = false;
+		beginUndo("Color Object");
 		for (ColorObject &object : objects) {
 			if (object.type == type && object.id == part->id) {
 				object.color = rgb;
@@ -4504,7 +4635,6 @@ void ZacCardWindow::showAddColorPalette() {
 				found = true;
 			}
 		}
-		beginUndo("Color Object");
 		if (!found) {
 			ColorObject object;
 			object.type = type;
@@ -4515,14 +4645,413 @@ void ZacCardWindow::showAddColorPalette() {
 		m_colorDirty = true;
 		touch();
 		refresh();
+		updateAddColorPalette();
+		return;
+	}
+	if (ColorObject *object = selectedAddColorObject()) {
+		if (object->type == ColorObject::Type::Rectangle
+				|| object->type == ColorObject::Type::Button
+				|| object->type == ColorObject::Type::Field) {
+			beginUndo("Color Object");
+			object->color = rgb;
+			object->hidden = false;
+			m_colorDirty = true;
+			touch();
+			refresh();
+		}
+		updateAddColorPalette();
+	}
+}
+
+void ZacCardWindow::newAddColorRectangle() {
+	const bool bg = m_state.editBackground;
+	const int layerId = bg ? background().id : card().id;
+	beginUndo("Color Rectangle");
+	std::vector<ColorObject> &objects = *addColorObjects(bg, layerId);
+	ColorObject object;
+	object.type = ColorObject::Type::Rectangle;
+	const int width = 60, height = 40;
+	const int left = std::max(0, (m_stack->width - width) / 2);
+	const int top = std::max(0, (m_stack->height - height) / 2);
+	object.rect = Rect{ top, left, top + height, left + width };
+	object.color = ColorRGB{ uint16_t(m_addColorCurrent.red() * 257),
+		uint16_t(m_addColorCurrent.green() * 257),
+		uint16_t(m_addColorCurrent.blue() * 257) };
+	objects.push_back(object);
+	m_addColorTarget = ObjectRef();
+	m_addColorObject = { true, bg, layerId, int(objects.size()) - 1 };
+	m_colorDirty = true;
+	touch();
+	refresh();
+	updateAddColorPalette();
+}
+
+bool ZacCardWindow::placeAddColorPicture(const std::string &name, bool file) {
+	if (name.empty()) return false;
+	ColorObject object;
+	object.type = ColorObject::Type::Picture;
+	object.picture = name;
+	object.pictureFile = file;
+	const QImage image = resolveColorPicture(object);
+	if (image.isNull()) return false;
+	const int width = image.width(), height = image.height();
+	const int left = std::max(0, (m_stack->width - width) / 2);
+	const int top = std::max(0, (m_stack->height - height) / 2);
+	object.rect = Rect{ top, left, top + height, left + width };
+	const bool bg = m_state.editBackground;
+	const int layerId = bg ? background().id : card().id;
+	beginUndo("Place Color Picture");
+	std::vector<ColorObject> &objects = *addColorObjects(bg, layerId);
+	objects.push_back(object);
+	m_addColorTarget = ObjectRef();
+	m_addColorObject = { true, bg, layerId, int(objects.size()) - 1 };
+	m_colorDirty = true;
+	touch();
+	refresh();
+	updateAddColorPalette();
+	return true;
+}
+
+void ZacCardWindow::placeAddColorPictureDialog() {
+	QDialog dialog(this);
+	dialog.setWindowTitle("Select a Picture to Place");
+	auto *layout = new QVBoxLayout(&dialog);
+	layout->addWidget(new QLabel("PICT resources in this stack:", &dialog));
+	auto *list = new QListWidget(&dialog);
+	list->setObjectName("addColorPictureList");
+	list->setMinimumSize(280, 180);
+	for (const Resource &res : m_stack->resources.all()) {
+		if (res.type != fourCC("PICT")) continue;
+		if (!res.name.empty() && res.name[0] == '\x95') continue; /* bullet names */
+		const std::string label = res.name.empty() ? std::to_string(res.id) : res.name;
+		auto *item = new QListWidgetItem(toQString(label), list);
+		item->setData(Qt::UserRole, toQString(label));
+	}
+	layout->addWidget(list, 1);
+	auto *buttons = new QHBoxLayout;
+	auto *place = new QPushButton("Place", &dialog);
+	place->setObjectName("addColorPlaceButton");
+	auto *fileButton = new QPushButton("PICT File…", &dialog);
+	fileButton->setObjectName("addColorPlaceFileButton");
+	auto *cancel = new QPushButton("Cancel", &dialog);
+	buttons->addWidget(place);
+	buttons->addWidget(fileButton);
+	buttons->addStretch(1);
+	buttons->addWidget(cancel);
+	layout->addLayout(buttons);
+	QObject::connect(place, &QPushButton::clicked, &dialog, [&] {
+		if (list->currentItem()) dialog.accept();
+	});
+	QObject::connect(list, &QListWidget::itemDoubleClicked, &dialog, [&] { dialog.accept(); });
+	QObject::connect(fileButton, &QPushButton::clicked, &dialog, [&] { dialog.done(2); });
+	QObject::connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
+	if (list->count() > 0) list->setCurrentRow(0);
+	const int result = dialog.exec();
+	if (result == QDialog::Accepted && list->currentItem()) {
+		placeAddColorPicture(fromQString(list->currentItem()->data(Qt::UserRole).toString()),
+			false);
+	} else if (result == 2) {
+		const QString path = QFileDialog::getOpenFileName(this, "Place PICT File",
+			QFileInfo(m_path).absolutePath(), "PICT files (*.pict *.PICT *.pct);;All files (*)");
+		if (path.isEmpty()) return;
+		const QString name = QFileInfo(path).fileName();
+		if (resolveMacFile(name).isEmpty()) placeAddColorPicture(fromQString(path), true);
+		else placeAddColorPicture(fromQString(name), true);
+	}
+}
+
+void ZacCardWindow::deleteAddColorSelection() {
+	if (m_addColorTarget.valid()) {
+		const Part *part = findPart(m_addColorTarget);
+		if (!part) return;
+		const bool bg = m_addColorTarget.backgroundPart;
+		const int layerId = m_addColorTarget.layerId;
+		std::vector<ColorObject> &objects = *addColorObjects(bg, layerId);
+		const ColorObject::Type type = part->isButton ? ColorObject::Type::Button
+			: ColorObject::Type::Field;
+		const int partId = part->id;
+		const bool present = std::any_of(objects.begin(), objects.end(),
+			[type, partId](const ColorObject &object) {
+				return object.type == type && object.id == partId;
+			});
+		if (!present) return;
+		beginUndo("Remove Color Object");
+		objects.erase(std::remove_if(objects.begin(), objects.end(),
+			[type, partId](const ColorObject &object) {
+				return object.type == type && object.id == partId;
+			}), objects.end());
+		m_colorDirty = true;
+		touch();
+		refresh();
+		updateAddColorPalette();
+		return;
+	}
+	ColorObject *object = selectedAddColorObject();
+	if (!object) return;
+	const bool bg = m_addColorObject.background;
+	const int layerId = m_addColorObject.layerId;
+	const int index = m_addColorObject.index;
+	beginUndo("Remove Color Object");
+	std::vector<ColorObject> &objects = *addColorObjects(bg, layerId);
+	if (index >= 0 && index < int(objects.size())) {
+		objects.erase(objects.begin() + index);
+	}
+	m_addColorObject = {};
+	m_colorDirty = true;
+	touch();
+	refresh();
+	updateAddColorPalette();
+}
+
+void ZacCardWindow::moveAddColorSelection(const std::string &selector) {
+	std::string layerName;
+	int index = 0;
+	if (selectedAddColorObject()) {
+		layerName = m_addColorObject.background ? "bg" : "cd";
+		index = m_addColorObject.index + 1;
+	} else if (m_addColorTarget.valid()) {
+		const Part *part = findPart(m_addColorTarget);
+		if (!part) return;
+		layerName = m_addColorTarget.backgroundPart ? "bg" : "cd";
+		const std::string found = addColor(part->isButton ? "getButtonIndex" : "getFieldIndex",
+			{ layerName, std::to_string(part->id) });
+		index = std::atoi(found.c_str());
+		if (index <= 0) return;
+	} else {
+		return;
+	}
+	const std::string result = addColor(selector, { layerName, std::to_string(index) });
+	if (m_addColorObject.active && !result.empty()) {
+		m_addColorObject.index = std::atoi(result.c_str()) - 1;
+	}
+	refresh();
+	updateAddColorPalette();
+}
+
+void ZacCardWindow::editAddColorSelectionInfo() {
+	const Part *part = m_addColorTarget.valid() ? findPart(m_addColorTarget) : nullptr;
+	ColorObject *selected = part ? nullptr : selectedAddColorObject();
+	if (!part && !selected) return;
+	const bool bg = part ? m_addColorTarget.backgroundPart
+		: (selected ? m_addColorObject.background : m_state.editBackground);
+	const int layerId = part ? m_addColorTarget.layerId
+		: (selected ? m_addColorObject.layerId : (bg ? background().id : card().id));
+	ColorObject current;
+	if (selected) {
+		current = *selected;
+	} else if (part) {
+		current.type = part->isButton ? ColorObject::Type::Button : ColorObject::Type::Field;
+		current.id = part->id;
+		const auto &map = bg ? m_stack->colorBackgrounds : m_stack->colorCards;
+		auto it = map.find(layerId);
+		if (it != map.end()) {
+			for (const ColorObject &object : it->second) {
+				if (object.type == current.type && object.id == current.id) {
+					current = object;
+					break;
+				}
+			}
+		}
+	}
+	QString title;
+	switch (current.type) {
+	case ColorObject::Type::Button: title = "Button Info"; break;
+	case ColorObject::Type::Field: title = "Field Info"; break;
+	case ColorObject::Type::Rectangle: title = "Rectangle Info"; break;
+	case ColorObject::Type::Picture: title = "Picture Info"; break;
+	}
+	QDialog dialog(this);
+	dialog.setWindowTitle(title);
+	auto *layout = new QVBoxLayout(&dialog);
+	auto *form = new QFormLayout;
+	layout->addLayout(form);
+	auto *red = new QSpinBox(&dialog);
+	auto *green = new QSpinBox(&dialog);
+	auto *blue = new QSpinBox(&dialog);
+	for (QSpinBox *spin : { red, green, blue }) {
+		spin->setRange(0, 65535);
+		spin->setSingleStep(256);
+	}
+	red->setValue(current.color.red);
+	green->setValue(current.color.green);
+	blue->setValue(current.color.blue);
+	form->addRow("Red", red);
+	form->addRow("Green", green);
+	form->addRow("Blue", blue);
+	QSpinBox *bevel = new QSpinBox(&dialog);
+	bevel->setRange(0, 6);
+	bevel->setValue(current.bevel);
+	if (current.type != ColorObject::Type::Picture) form->addRow("Bevel", bevel);
+	QSpinBox *x = nullptr, *y = nullptr, *w = nullptr, *h = nullptr;
+	QCheckBox *transparent = nullptr;
+	if (current.type == ColorObject::Type::Rectangle || current.type == ColorObject::Type::Picture) {
+		x = new QSpinBox(&dialog);
+		y = new QSpinBox(&dialog);
+		w = new QSpinBox(&dialog);
+		h = new QSpinBox(&dialog);
+		for (QSpinBox *spin : { x, y, w, h }) spin->setRange(-4000, 8000);
+		int width = current.rect.width(), height = current.rect.height();
+		if (current.type == ColorObject::Type::Picture && (width <= 0 || height <= 0)) {
+			ColorObject probe = current;
+			const QImage image = resolveColorPicture(probe);
+			if (!image.isNull()) {
+				width = image.width();
+				height = image.height();
+			}
+		}
+		x->setValue(current.rect.left);
+		y->setValue(current.rect.top);
+		w->setValue(std::max(0, width));
+		h->setValue(std::max(0, height));
+		form->addRow("X", x);
+		form->addRow("Y", y);
+		form->addRow("Width", w);
+		form->addRow("Height", h);
+		if (current.type == ColorObject::Type::Picture) {
+			transparent = new QCheckBox("Transparent", &dialog);
+			transparent->setChecked(current.transparent);
+			form->addRow(transparent);
+		}
+	}
+	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+	QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+	QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+	layout->addWidget(buttons);
+	if (dialog.exec() != QDialog::Accepted) return;
+	beginUndo("Change Color Object");
+	ColorObject *target = nullptr;
+	std::vector<ColorObject> *objects = addColorObjects(bg, layerId);
+	if (selected) {
+		if (m_addColorObject.index >= 0
+				&& m_addColorObject.index < int(objects->size())) {
+			target = &(*objects)[size_t(m_addColorObject.index)];
+		}
+	} else if (part) {
+		for (ColorObject &object : *objects) {
+			if (object.type == current.type && object.id == current.id) {
+				target = &object;
+				break;
+			}
+		}
+		if (!target) {
+			objects->push_back(current);
+			target = &objects->back();
+		}
+	}
+	if (target) {
+		target->color = ColorRGB{ uint16_t(red->value()), uint16_t(green->value()),
+			uint16_t(blue->value()) };
+		target->bevel = bevel->value();
+		target->hidden = false;
+		if (x && y && w && h) {
+			target->rect = Rect{ y->value(), x->value(),
+				y->value() + h->value(), x->value() + w->value() };
+		}
+		if (transparent) target->transparent = transparent->isChecked();
+		m_colorDirty = true;
+		touch();
+		refresh();
+		updateAddColorPalette();
+	}
+}
+
+void ZacCardWindow::addColorDoubleClick(QPoint at) {
+	if (!m_addColorActive) return;
+	addColorClick(at);
+	if (selectedAddColorObject() || m_addColorTarget.valid()) {
+		editAddColorSelectionInfo();
+		return;
+	}
+	if (m_addColorMode == 4) newAddColorRectangle();
+	else if (m_addColorMode == 3) placeAddColorPictureDialog();
+}
+
+void ZacCardWindow::showAddColorPalette() {
+	if (m_addColorPalette) {
+		m_addColorPalette->show();
+		m_addColorPalette->raise();
+		m_addColorActive = true;
+		setTool(Tool::Browse);
+		updateAddColorPalette();
+		return;
+	}
+	setTool(Tool::Browse);
+	m_state.color = true;
+	m_addColorMode = 1;
+	m_addColorTarget = ObjectRef();
+	m_addColorObject = {};
+	auto *panel = new QWidget(this, Qt::Tool | Qt::FramelessWindowHint
+		| Qt::WindowStaysOnTopHint);
+	panel->setWindowTitle("AddColor");
+	auto *layout = new QVBoxLayout(panel);
+	layout->setContentsMargins(5, 5, 5, 5);
+	layout->setSpacing(3);
+	auto *hint = new QLabel(panel);
+	hint->setWordWrap(true);
+	hint->setMaximumWidth(220);
+	m_addColorHint = hint;
+	layout->addWidget(hint);
+	auto *status = new QLabel("No color overlay selected.", panel);
+	status->setObjectName("addColorStatus");
+	status->setWordWrap(true);
+	status->setMaximumWidth(220);
+	m_addColorStatus = status;
+	layout->addWidget(status);
+	auto *modes = new QHBoxLayout;
+	const auto setMode = [this](int mode) {
+		const bool changed = m_addColorMode != mode;
+		m_addColorMode = mode;
+		if (changed) {
+			m_addColorTarget = ObjectRef();
+			m_addColorObject = {};
+		}
+		sendMessage(thisCard(), "AddColorMode", { std::to_string(mode) }, true);
+		updateAddColorPalette();
+	};
+	struct ModeButton : QPushButton {
+		using QPushButton::QPushButton;
+		std::function<void()> onDoubleClick;
+		void mouseDoubleClickEvent(QMouseEvent *event) override {
+			if (onDoubleClick) onDoubleClick();
+			else QPushButton::mouseDoubleClickEvent(event);
+		}
 	};
 	for (const auto &[label, mode] : std::vector<std::pair<const char *, int>>{
-			{ "Button", 1 }, { "Field", 2 }, { "Picture", 3 }, { "Rect", 4 } }) {
-		auto *button = new QPushButton(label, panel);
-		QObject::connect(button, &QPushButton::clicked, panel, [sendMode, mode] { sendMode(mode); });
+			{ "Button", 1 }, { "Field", 2 }, { "Pict", 3 }, { "Rect", 4 } }) {
+		auto *button = new ModeButton(label, panel);
+		button->setObjectName(QString("addColorMode%1").arg(mode));
+		button->setCheckable(true);
+		QObject::connect(button, &QPushButton::clicked, panel, [setMode, mode] { setMode(mode); });
+		if (mode == 3) button->onDoubleClick = [this] { placeAddColorPictureDialog(); };
+		if (mode == 4) button->onDoubleClick = [this] { newAddColorRectangle(); };
 		modes->addWidget(button);
 	}
 	layout->addLayout(modes);
+	auto *actions = new QGridLayout;
+	actions->setSpacing(2);
+	const auto addAction = [&](const char *text, const char *name,
+			std::function<void()> action) {
+		auto *button = new QPushButton(toQString(text), panel);
+		button->setObjectName(name);
+		QObject::connect(button, &QPushButton::clicked, panel, std::move(action));
+		return button;
+	};
+	actions->addWidget(addAction("New Rect", "addColorNewRect", [this] { newAddColorRectangle(); }), 0, 0);
+	actions->addWidget(addAction("Place Picture…", "addColorPlacePicture",
+		[this] { placeAddColorPictureDialog(); }), 0, 1);
+	actions->addWidget(addAction("Item Info…", "addColorItemInfo",
+		[this] { editAddColorSelectionInfo(); }), 1, 0);
+	actions->addWidget(addAction("Delete", "addColorDelete",
+		[this] { deleteAddColorSelection(); }), 1, 1);
+	actions->addWidget(addAction("Front", "addColorFront",
+		[this] { moveAddColorSelection("moveToFront"); }), 2, 0);
+	actions->addWidget(addAction("Back", "addColorBack",
+		[this] { moveAddColorSelection("moveToBack"); }), 2, 1);
+	actions->addWidget(addAction("Forward", "addColorForward",
+		[this] { moveAddColorSelection("moveForward"); }), 3, 0);
+	actions->addWidget(addAction("Backward", "addColorBackward",
+		[this] { moveAddColorSelection("moveBackward"); }), 3, 1);
+	layout->addLayout(actions);
 	auto *grid = new QGridLayout;
 	grid->setSpacing(0);
 	std::vector<QColor> colors;
@@ -4540,27 +5069,42 @@ void ZacCardWindow::showAddColorPalette() {
 	for (int i = 0; i < int(colors.size()); i++) {
 		const QColor color = colors[size_t(i)];
 		auto *swatch = new QPushButton(panel);
+		swatch->setObjectName(QString("addColorSwatch_%1").arg(color.name().mid(1)));
 		swatch->setFixedSize(13, 13);
 		swatch->setFlat(true);
 		swatch->setStyleSheet(QString("background:%1; border:0;").arg(color.name()));
-		QObject::connect(swatch, &QPushButton::clicked, panel, [this, color, applyColor] {
+		QObject::connect(swatch, &QPushButton::clicked, panel, [this, color] {
 			const int r = color.red() * 257, g = color.green() * 257, b = color.blue() * 257;
 			sendMessage(thisCard(), "AddColorColor",
 				{ std::to_string(r), std::to_string(g), std::to_string(b) }, true);
 			/* Also apply through the native database, so a stack with no
 			 * Color Tools handlers (or a handler that did not select an
-			 * object) still colors the button/field that was clicked. */
-			applyColor(color);
+			 * object) still colors the object that was clicked. */
+			applyAddColorPaletteColor(color);
 			refresh();
 		});
 		grid->addWidget(swatch, i / 16, i % 16);
 	}
 	layout->addLayout(grid);
+	auto *custom = new QPushButton("Custom Color…", panel);
+	custom->setObjectName("addColorCustom");
+	QObject::connect(custom, &QPushButton::clicked, panel, [this, panel] {
+		const QColor color = QColorDialog::getColor(m_addColorCurrent, panel, "Color");
+		if (!color.isValid()) return;
+		const int r = color.red() * 257, g = color.green() * 257, b = color.blue() * 257;
+		sendMessage(thisCard(), "AddColorColor",
+			{ std::to_string(r), std::to_string(g), std::to_string(b) }, true);
+		applyAddColorPaletteColor(color);
+		refresh();
+	});
+	layout->addWidget(custom);
 	auto *close = new QPushButton("Close Palette", panel);
 	QObject::connect(close, &QPushButton::clicked, panel, [this, panel] {
 		sendMessage(thisCard(), "AddColorClose", { "0", "0" }, true);
 		panel->hide();
 		m_addColorActive = false;
+		m_addColorTarget = ObjectRef();
+		m_addColorObject = {};
 	});
 	layout->addWidget(close);
 	panel->adjustSize();
@@ -4568,6 +5112,7 @@ void ZacCardWindow::showAddColorPalette() {
 	panel->show();
 	m_addColorPalette = panel;
 	m_addColorActive = true;
+	updateAddColorPalette();
 }
 
 namespace {
@@ -5599,12 +6144,23 @@ std::string ZacCardWindow::addColor(const std::string &rawSelector,
 		return {};
 	}
 	if (selector == "mode") {
-		if (!arg(0).empty()) m_addColorMode = std::atoi(arg(0).c_str());
+		if (!arg(0).empty()) {
+			const int mode = std::atoi(arg(0).c_str());
+			if (mode != m_addColorMode) {
+				m_addColorTarget = ObjectRef();
+				m_addColorObject = {};
+			}
+			m_addColorMode = mode;
+			updateAddColorPalette();
+		}
 		return {};
 	}
 	if (selector == "close") {
 		if (m_addColorPalette) m_addColorPalette->hide();
 		m_addColorActive = false;
+		m_addColorTarget = ObjectRef();
+		m_addColorObject = {};
+		updateAddColorPalette();
 		return {};
 	}
 
@@ -6479,6 +7035,7 @@ void ZacCardWindow::showWindow(const std::string &name) {
 		m_addColorPalette->show();
 		m_addColorPalette->raise();
 		m_addColorActive = true;
+		updateAddColorPalette();
 	} else if (m_xcmd && m_xcmd->running()) {
 		std::string helperError;
 		m_xcmd->showWindow(name, true, helperError);
@@ -6566,7 +7123,11 @@ void ZacCardWindow::closeWindow(const std::string &name) {
 		m_addColorPalette->hide();
 		m_addColorPalette->deleteLater();
 		m_addColorPalette = nullptr;
+		m_addColorHint = nullptr;
+		m_addColorStatus = nullptr;
 		m_addColorActive = false;
+		m_addColorTarget = ObjectRef();
+		m_addColorObject = {};
 	} else if (m_xcmd && m_xcmd->running()) {
 		std::string helperError;
 		m_xcmd->closeWindow(name, helperError);

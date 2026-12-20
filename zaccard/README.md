@@ -382,9 +382,15 @@ at a local copy (test `zaccard-render`).
   Temporary `colorButton`/`colorField`/`colorRect`/`colorPict`/`colorPictFile`
   previews display immediately and are cleared by a color redraw, which also
   accepts Color Tools transition effects and durations. `AddColorpalette`
-  opens a native 256-color palette with Button/Field/Picture/Rectangle modes;
-  the Color menu opens it in any stack, and Color Tools' Install button adds
-  a Color Tools button to Home plus the Home script marker.
+  opens a native 256-color palette with Button/Field/Pict/Rect modes; the
+  Color menu opens it in any stack, and Color Tools' Install button adds a
+  Color Tools button to Home plus the Home script marker. In the palette,
+  Pict and Rect modes select picture and rectangle overlays (with a dashed
+  selection outline on the card), swatches and Custom Color edit the
+  selected overlay, and New Rect, Place Picture…, Delete, Front/Back,
+  Forward/Backward and Item Info… drive the color database directly.
+  Double-clicking the Pict/Rect mode buttons or empty card creates or places
+  an overlay; double-clicking a selected overlay opens Item Info.
 
 ## Known gaps
 
@@ -398,11 +404,11 @@ at a local copy (test `zaccard-render`).
   an explanation instead.
 - Color Tools' Install button adds a Color Tools button to Home and the
   Home script marker, and every stack window has a Color menu with Open
-  Color Tools, Close Color Tools and overlay control. The native palette
-  can color a selected button or field directly; the full interactive Color
-  Editor and Color Paint/PICT editor UI is simplified, while the AddColor
-  scripting database, PICT display/previews and color-redraw transitions
-  work.
+  Color Tools, Close Color Tools and overlay control. The native Color
+  Editor palette selects and edits button/field/rectangle/picture overlays
+  and drives the color database; the Color Paint/PICT editor UI for painting
+  into PICT resources/files is simplified, while the AddColor scripting
+  database, PICT display/previews and color-redraw transitions work.
 - Native Message Watcher/Variable Watcher windows are implemented, but
   interactive breakpoint stepping/pausing is not: `debug checkpoint` is a
   no-op and the `debugger`, `messageWatcher`, `variableWatcher` and

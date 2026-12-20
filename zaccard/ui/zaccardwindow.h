@@ -12,6 +12,7 @@
 #include "stack.h"
 #include "xcmdclient.h"
 
+#include <QColor>
 #include <QMainWindow>
 #include <QPointer>
 #include <QTimer>
@@ -111,6 +112,8 @@ public:
 	/* AddColor: the worker in Color Tools catches card clicks. */
 	bool addColorActive() const { return m_addColorActive; }
 	void addColorClick(QPoint at);
+	void addColorDoubleClick(QPoint at);
+	QRect addColorSelectionRect();
 	void finishGroupSelection();
 	void showInfo(bool background, int partId);
 	void showCardInfo();
@@ -419,8 +422,28 @@ private:
 	void showSuperGrouper();
 	void showWindowManager();
 	void showAddColorPalette();
+	void updateAddColorPalette();
 	void installColorTools(bool install);
 	zaccard::hypertalk::ObjectRef m_addColorTarget;
+	struct AddColorObjectSelection {
+		bool active = false;
+		bool background = false;
+		int layerId = 0;
+		int index = -1;
+	} m_addColorObject;
+	QColor m_addColorCurrent = QColor(0, 0, 0);
+	QLabel *m_addColorHint = nullptr;
+	QLabel *m_addColorStatus = nullptr;
+	std::vector<zaccard::ColorObject> *addColorObjects(bool background, int layerId);
+	zaccard::ColorObject *selectedAddColorObject();
+	void clearAddColorSelection();
+	void applyAddColorPaletteColor(const QColor &color);
+	void newAddColorRectangle();
+	void placeAddColorPictureDialog();
+	bool placeAddColorPicture(const std::string &name, bool file);
+	void deleteAddColorSelection();
+	void moveAddColorSelection(const std::string &selector);
+	void editAddColorSelectionInfo();
 	std::map<int, std::vector<zaccard::ColorObject>> m_colorCardPreviews;
 	std::map<int, std::vector<zaccard::ColorObject>> m_colorBackgroundPreviews;
 	int m_addColorDepth = 8;

@@ -11,6 +11,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QLabel>
 #include <QListWidget>
 #include <QMouseEvent>
 #include <QPushButton>
@@ -1594,6 +1595,122 @@ int main(int argc, char **argv) {
 				CHECK(!(object.type == ColorObject::Type::Field && object.id == 1));
 			}
 			cw->close();
+			QApplication::processEvents();
+		}
+	}
+
+	/* Native Color Editor palette: modes 3/4 select overlays, swatches
+	 * edit them, and palette actions create, delete, layer and place. */
+	{
+		StackOptions options;
+		options.stackScript = "on openStack\rend openStack";
+		const Bytes raw = buildStack(options);
+		const QString stackPath = dir.path() + "/ColorEditor.stack";
+		QFile stackFile(stackPath);
+		CHECK(stackFile.open(QIODevice::WriteOnly));
+		stackFile.write(reinterpret_cast<const char *>(raw.data()), qint64(raw.size()));
+		stackFile.close();
+		ZacCardWindow *iw = ZacCardWindow::open(stackPath);
+		CHECK(iw != nullptr);
+		if (iw) {
+			const QByteArray tiny = makeRedPict();
+			iw->stack().resources.set(fourCC("PICT"), 502, "Dot",
+				Bytes(tiny.begin(), tiny.end()));
+			iw->stack().resources.set(fourCC("PICT"), 503, "Dot2",
+				Bytes(tiny.begin(), tiny.end()));
+			CHECK(iw->runMessageBox("addColor addRect,cd,\"100,100,140,130\",\"0,0,65535\",0,-1").ok);
+			CHECK(iw->runMessageBox("addColor addPict,cd,\"Dot\",\"200,100\",o,-1").ok);
+			CHECK(iw->runMessageBox("addColor colorCard").ok);
+			CHECK(iw->runMessageBox("addColor palette").ok);
+			QWidget *palette = nullptr;
+			for (QWidget *top : QApplication::topLevelWidgets()) {
+				if (top->windowTitle() == "AddColor") palette = top;
+			}
+			CHECK(palette != nullptr);
+			auto *status = palette ? palette->findChild<QLabel *>("addColorStatus") : nullptr;
+			CHECK(status != nullptr);
+			auto *rectMode = palette ? palette->findChild<QPushButton *>("addColorMode4") : nullptr;
+			CHECK(rectMode != nullptr);
+			if (rectMode) rectMode->click();
+			QApplication::processEvents();
+			CHECK(rectMode && rectMode->isChecked());
+			click(iw->cardView(), QPoint(120, 115));
+			CHECK(status && status->text().contains("rectangle", Qt::CaseInsensitive));
+			CHECK(iw->addColorSelectionRect() == QRect(100, 100, 40, 30));
+
+			/* A swatch edits the selected rectangle through the native database. */
+			auto *redSwatch = palette
+				? palette->findChild<QPushButton *>("addColorSwatch_ff0000") : nullptr;
+			CHECK(redSwatch != nullptr);
+			if (redSwatch) redSwatch->click();
+			CHECK(iw->runMessageBox("addColor getObjectColor,cd,1").ok);
+			CHECK(iw->runMessageBox("the result").value == "65535,0,0");
+			QImage frame = iw->renderer().render(iw->currentCard(), iw->renderState());
+			CHECK((frame.pixel(110, 110) & 0xFFFFFF) == 0xFF0000);
+
+			/* New Rect creates an overlay in the current color; Delete removes it. */
+			auto *newRect = palette ? palette->findChild<QPushButton *>("addColorNewRect") : nullptr;
+			CHECK(newRect != nullptr);
+			if (newRect) newRect->click();
+			CHECK(iw->runMessageBox("addColor getObjectType,cd,3").ok);
+			CHECK(iw->runMessageBox("the result").value == "rectType");
+			CHECK(iw->runMessageBox("addColor getObjectColor,cd,3").ok);
+			CHECK(iw->runMessageBox("the result").value == "65535,0,0");
+			auto *remove = palette ? palette->findChild<QPushButton *>("addColorDelete") : nullptr;
+			CHECK(remove != nullptr);
+			if (remove) remove->click();
+			CHECK(iw->runMessageBox("addColor getObjectType,cd,3").ok);
+			CHECK(iw->runMessageBox("the result").value.empty());
+
+			/* Front/Back move the selected overlay and keep the selection. */
+			click(iw->cardView(), QPoint(120, 115));
+			auto *front = palette ? palette->findChild<QPushButton *>("addColorFront") : nullptr;
+			CHECK(front != nullptr);
+			if (front) front->click();
+			CHECK(iw->runMessageBox("addColor getObjectClicked,cd,\"120,115\",\"rectType\"").ok);
+			CHECK(iw->runMessageBox("the result").value == "2,3");
+			auto *back = palette ? palette->findChild<QPushButton *>("addColorBack") : nullptr;
+			CHECK(back != nullptr);
+			if (back) back->click();
+			CHECK(iw->runMessageBox("addColor getObjectClicked,cd,\"120,115\",\"rectType\"").ok);
+			CHECK(iw->runMessageBox("the result").value == "1,3");
+
+			/* Mode 3 selects PICT overlays and shows their bounds. */
+			auto *pictMode = palette ? palette->findChild<QPushButton *>("addColorMode3") : nullptr;
+			CHECK(pictMode != nullptr);
+			if (pictMode) pictMode->click();
+			click(iw->cardView(), QPoint(200, 100));
+			CHECK(status && status->text().contains("Picture", Qt::CaseInsensitive));
+			CHECK(iw->addColorSelectionRect() == QRect(200, 100, 2, 2));
+
+			/* Place Picture places a PICT resource from the stack. */
+			bool dialogHandled = false;
+			QTimer::singleShot(0, [&] {
+				if (QWidget *modal = QApplication::activeModalWidget()) {
+					if (auto *list = modal->findChild<QListWidget *>("addColorPictureList")) {
+						for (int i = 0; i < list->count(); i++) {
+							if (list->item(i)->text() == "Dot2") list->setCurrentRow(i);
+						}
+					}
+					if (auto *place = modal->findChild<QPushButton *>("addColorPlaceButton")) {
+						place->click();
+					}
+					dialogHandled = true;
+				}
+			});
+			auto *placeButton = palette
+				? palette->findChild<QPushButton *>("addColorPlacePicture") : nullptr;
+			CHECK(placeButton != nullptr);
+			if (placeButton) placeButton->click();
+			CHECK(dialogHandled);
+			CHECK(iw->runMessageBox("addColor getObjectType,cd,3").ok);
+			CHECK(iw->runMessageBox("the result").value == "pictType");
+			CHECK(iw->runMessageBox("addColor getPictName,cd,3").ok);
+			CHECK(iw->runMessageBox("the result").value == "Dot2");
+
+			CHECK(iw->runMessageBox("addColor close").ok);
+			CHECK(!iw->addColorActive());
+			iw->close();
 			QApplication::processEvents();
 		}
 	}
