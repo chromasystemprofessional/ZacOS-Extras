@@ -5368,7 +5368,8 @@ void ZacCardWindow::showHelp() {
 		"Paint tools: draw on the card, or turn on Edit > Background.\n"
 		"File: New Stack, Open, Save, Print.\n"
 		"Edit: Undo, Cut/Copy/Paste, New/Delete Card, Text Style.\n"
-		"Go > Home opens the Home stack when it is nearby; Go > Message opens the Message Box.",
+		"Go > Home opens the Home stack when it is nearby; Go > Message opens the Message Box.\n\n"
+		"Dedicated to Bill Atkinson (1951–2025), creator of HyperCard.",
 		"OK", QString());
 }
 

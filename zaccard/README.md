@@ -5,6 +5,9 @@ target is HyperCard 2.4.1 behaviour. It is a ZacOS extra: Software installs
 it from the `zaccard-vVERSION` release, and removing it stops the program and
 removes the application, its desktop entry and its file type.
 
+Dedicated to Bill Atkinson (1951–2025), the creator of HyperCard and
+QuickDraw.
+
 ## Layout
 
 | Part | Path | Notes |
