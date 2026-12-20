@@ -35,6 +35,15 @@ struct RenderState {
 	bool editBackground = false;
 	/* AddColor's overlay is on; "AddColor remove" turns it off. */
 	bool color = true;
+	/* colorCard/colorBackground: whether card-level colors are shown, and
+	 * colorCardLayered's part ordering. */
+	bool colorCardVisible = true;
+	bool colorLayered = false;
+	/* Repeated-tick color picture files loaded by the window host. */
+	std::map<std::string, QImage> colorPictures;
+	/* Temporary overlays from colorButton/colorField/colorRect/colorPict. */
+	std::vector<ColorObject> colorCardPreviews;
+	std::vector<ColorObject> colorBackgroundPreviews;
 	/* A button being clicked (autoHilite): drawn hilited while inside. */
 	int pressedPart = 0;
 	bool pressedOnBackground = false;

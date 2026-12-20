@@ -360,12 +360,21 @@ at a local copy (test `zaccard-render`).
     place; literal input goes to `it`; an impossible date sets `the result`
     to `Invalid date`.
 
-- AddColor color databases (`HCcd`/`HCbg`): colored buttons, fields and
-  rectangles are drawn under the black-and-white card and saved back to the
-  stack's resource fork. The core AddColor selectors for adding, changing,
-  removing and layering color objects are implemented, and `AddColorpalette`
-  opens a native 256-color palette with Button/Field/Picture/Rectangle modes.
-  The Color menu opens it in any stack, and Color Tools' Install button adds
+- AddColor color databases (`HCcd`/`HCbg`): colored buttons, fields,
+  rectangles and PICT resources/files are drawn under the black-and-white
+  card in the documented `colorCard`/`colorCardLayered`/`colorBackground`
+  orders and saved back to the stack's resource fork. PICT files are looked
+  up beside the stack and scaled into their bounds, with transparent white
+  and opaque modes. The AddColor selectors cover adding, changing, removing,
+  hiding (`enableObject`/`disableObject`), layering/moving/sorting/compacting,
+  `getObjectClicked` with all five type filters, `getObjectBounds/Color/
+  Bevel/Type/PictName`, `getButtonIndex`/`getFieldIndex`, duplicate-picture
+  checks, `install` color depth and `depth`, and `enable`/`disable`/`remove`.
+  Temporary `colorButton`/`colorField`/`colorRect`/`colorPict`/`colorPictFile`
+  previews display immediately and are cleared by a color redraw, which also
+  accepts Color Tools transition effects and durations. `AddColorpalette`
+  opens a native 256-color palette with Button/Field/Picture/Rectangle modes;
+  the Color menu opens it in any stack, and Color Tools' Install button adds
   a Color Tools button to Home plus the Home script marker.
 
 ## Known gaps
@@ -381,10 +390,12 @@ at a local copy (test `zaccard-render`).
 - Color Tools' Install button adds a Color Tools button to Home and the
   Home script marker, and every stack window has a Color menu with Open
   Color Tools, Close Color Tools and overlay control. The native palette
-  can color a selected button or field directly. The rest of Apple's
-  Color Tools editor (picture editing, temporary previews, transitions)
-  and color PICT objects in the AddColor database are still missing.
-- The New Features stack's AddColor XCMD is not loaded.
+  can color a selected button or field directly; the full interactive Color
+  Editor and Color Paint/PICT editor UI is simplified, while the AddColor
+  scripting database, PICT display/previews and color-redraw transitions
+  work.
+- The New Features stack's AddColor XCMD resource isn't loaded; its
+  `addColor` commands are handled natively.
 - No script debugger, tracing or variable watcher (scripts are edited and
   checked in the Info boxes); `edit script of object` opens the object's
   Info box for its script. `palette` opens the native Super Grouper and
@@ -394,9 +405,9 @@ at a local copy (test `zaccard-render`).
   ZacCard's tool. `doMenu` drives a stack's own menu and the common built-in
   card commands.
 - `picture` decodes PICT v1/v2 bitmaps, indexed and direct-colour PixMaps;
-  AddColor rectangles, buttons and fields are drawn, but color PICT objects
-  in the AddColor database and animated/vector-only PICT nuances remain
-  missing. `open` cannot launch classic Mac applications.
+  AddColor pictures draw resources and files with scaling and transparency,
+  while animated/vector-only PICT nuances remain simplified. `open` cannot
+  launch classic Mac applications.
 - Saved pictures are written uncompressed, so an edited stack can be larger
   than HyperCard's own. Round-trip through ZacCard is tested; opening a
   saved stack in HyperCard 2.4.1 itself has not been checked here.

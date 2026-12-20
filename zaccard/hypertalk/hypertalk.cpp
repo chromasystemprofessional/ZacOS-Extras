@@ -3621,6 +3621,7 @@ struct Engine::Impl {
 				: name.substr(8);
 			std::vector<std::string> args;
 			if (c.accept(",")) args = handlerArguments(c, f);
+			else if (!plain && !c.atEnd()) args = handlerArguments(c, f);
 			endOfCommand(c, name);
 			e.m_result = host.addColor(selector, args);
 			return Flow::Normal;

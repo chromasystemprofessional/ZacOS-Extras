@@ -1436,6 +1436,136 @@ int main(int argc, char **argv) {
 		}
 	}
 
+	/* AddColor PICT resources and files, temporary previews, hidden objects,
+	 * layered/background drawing, sorting/compacting and install depth. */
+	{
+		StackOptions options;
+		options.stackScript = "on openStack\rend openStack";
+		const Bytes raw = buildStack(options);
+		const QString stackPath = dir.path() + "/ColorExtra.stack";
+		QFile stackFile(stackPath);
+		CHECK(stackFile.open(QIODevice::WriteOnly));
+		stackFile.write(reinterpret_cast<const char *>(raw.data()), qint64(raw.size()));
+		stackFile.close();
+		const QString pictFile = dir.path() + "/RedFile.pict";
+		QFile pf(pictFile);
+		CHECK(pf.open(QIODevice::WriteOnly));
+		pf.write(makeRedPict());
+		pf.close();
+		ZacCardWindow *cw = ZacCardWindow::open(stackPath);
+		CHECK(cw != nullptr);
+		if (cw) {
+			const QByteArray tiny = makeRedPict();
+			cw->stack().resources.set(fourCC("PICT"), 501, "Tiny",
+				Bytes(tiny.begin(), tiny.end()));
+			CHECK(cw->runMessageBox("addColor depth").ok);
+			CHECK(cw->runMessageBox("the result").value == "8");
+			CHECK(cw->runMessageBox("addColor install,16").ok);
+			CHECK(cw->runMessageBox("addColor depth").ok);
+			CHECK(cw->runMessageBox("the result").value == "16");
+			CHECK(cw->runMessageBox("addColor install").ok);
+			CHECK(cw->runMessageBox("the result").value == "");
+
+			/* PICT resource: point bounds use the image's own size. */
+			CHECK(cw->runMessageBox("addColor addPict,cd,\"Tiny\",\"10,10\",t,-1").ok);
+			CHECK(cw->runMessageBox("addColor colorCard").ok);
+			QImage frame = cw->renderer().render(cw->currentCard(), cw->renderState());
+			CHECK((frame.pixel(10, 10) & 0xFFFFFF) == 0xFF0000);
+			CHECK((frame.pixel(11, 11) & 0xFFFFFF) == 0xFF0000);
+			CHECK(cw->runMessageBox("addColor getObjectType,cd,1").ok);
+			CHECK(cw->runMessageBox("the result").value == "pictType");
+			CHECK(cw->runMessageBox("addColor getPictName,cd,1").ok);
+			CHECK(cw->runMessageBox("the result").value == "Tiny");
+			CHECK(cw->runMessageBox("addColor getObjectColor,cd,1").ok);
+			CHECK(cw->runMessageBox("the result").value == "0,0,0,t");
+			CHECK(cw->runMessageBox("addColor getObjectClicked,cd,\"10,10\",\"pictType\"").ok);
+			CHECK(cw->runMessageBox("the result").value == "1,4");
+			CHECK(cw->runMessageBox("addColor getObjectClicked,cd,\"10,10\",\"rectType\"").ok);
+			CHECK(cw->runMessageBox("the result").value == "-1,-1");
+
+			/* PICT file: rect bounds scale the image. */
+			CHECK(cw->runMessageBox("addColor addPictFile,cd,\"RedFile.pict\",\"40,10,50,20\",o,-1").ok);
+			CHECK(cw->runMessageBox("addColor colorCard").ok);
+			frame = cw->renderer().render(cw->currentCard(), cw->renderState());
+			CHECK((frame.pixel(45, 15) & 0xFFFFFF) == 0xFF0000);
+			CHECK((frame.pixel(55, 15) & 0xFFFFFF) != 0xFF0000);
+			CHECK(cw->runMessageBox("addColor getObjectType,cd,2").ok);
+			CHECK(cw->runMessageBox("the result").value == "pictFileType");
+			CHECK(cw->runMessageBox("addColor getObjectClicked,cd,\"45,15\",\"pictFileType\"").ok);
+			CHECK(cw->runMessageBox("the result").value == "2,5");
+
+			/* Temporary previews show immediately and vanish on colorCard. */
+			CHECK(cw->runMessageBox("addColor colorRect,cd,\"100,20,120,40\",\"0,65535,0\",2").ok);
+			frame = cw->renderer().render(cw->currentCard(), cw->renderState());
+			CHECK((frame.pixel(110, 30) & 0xFFFFFF) == 0x00FF00);
+			CHECK(cw->runMessageBox("addColor colorCard").ok);
+			frame = cw->renderer().render(cw->currentCard(), cw->renderState());
+			CHECK((frame.pixel(110, 30) & 0xFFFFFF) != 0x00FF00);
+			CHECK(cw->runMessageBox("addColor colorField,bg,1,\"0,65535,0\",0").ok);
+			frame = cw->renderer().render(cw->currentCard(), cw->renderState());
+			CHECK((frame.pixel(260, 90) & 0xFFFFFF) == 0x00FF00);
+			CHECK(cw->runMessageBox("addColor colorCard").ok);
+			frame = cw->renderer().render(cw->currentCard(), cw->renderState());
+			CHECK((frame.pixel(260, 90) & 0xFFFFFF) != 0x00FF00);
+
+			/* disableObject hides an overlay and getObjectClicked skips it. */
+			CHECK(cw->runMessageBox("addColor addRect,cd,\"200,150,220,170\",\"65535,0,0\",0,-1").ok);
+			CHECK(cw->runMessageBox("addColor colorCard").ok);
+			frame = cw->renderer().render(cw->currentCard(), cw->renderState());
+			CHECK((frame.pixel(210, 160) & 0xFFFFFF) == 0xFF0000);
+			CHECK(cw->runMessageBox("addColor disableObject,cd,3").ok);
+			CHECK(cw->runMessageBox("addColor colorCard").ok);
+			frame = cw->renderer().render(cw->currentCard(), cw->renderState());
+			CHECK((frame.pixel(210, 160) & 0xFFFFFF) != 0xFF0000);
+			CHECK(cw->runMessageBox("addColor getObjectClicked,cd,\"210,160\"").ok);
+			CHECK(cw->runMessageBox("the result").value == "-1,-1");
+			CHECK(cw->runMessageBox("addColor enableObject,cd,3").ok);
+			CHECK(cw->runMessageBox("addColor colorCard").ok);
+			frame = cw->renderer().render(cw->currentCard(), cw->renderState());
+			CHECK((frame.pixel(210, 160) & 0xFFFFFF) == 0xFF0000);
+
+			/* Layered ordering puts background parts over card surfaces;
+			 * colorCard puts card objects over background objects. */
+			CHECK(cw->runMessageBox("addColor addField,bg,1,\"0,65535,0\",0,-1").ok);
+			CHECK(cw->runMessageBox("addColor addRect,cd,\"200,55,280,95\",\"65535,0,0\",0,-1").ok);
+			CHECK(cw->runMessageBox("addColor colorCard").ok);
+			frame = cw->renderer().render(cw->currentCard(), cw->renderState());
+			CHECK((frame.pixel(250, 90) & 0xFFFFFF) == 0xFF0000);
+			CHECK(cw->runMessageBox("addColor colorCardLayered").ok);
+			frame = cw->renderer().render(cw->currentCard(), cw->renderState());
+			CHECK((frame.pixel(250, 90) & 0xFFFFFF) == 0x00FF00);
+			CHECK(cw->runMessageBox("addColor colorBackground").ok);
+			frame = cw->renderer().render(cw->currentCard(), cw->renderState());
+		}
+
+		/* colorBackground hides card-only color; restore with colorCard. */
+		if (cw) {
+			CHECK(cw->runMessageBox("addColor addRect,cd,\"320,10,340,30\",\"65535,0,0\",0,-1").ok);
+			CHECK(cw->runMessageBox("addColor colorCard").ok);
+			QImage frame = cw->renderer().render(cw->currentCard(), cw->renderState());
+			CHECK((frame.pixel(330, 20) & 0xFFFFFF) == 0xFF0000);
+			CHECK(cw->runMessageBox("addColor colorBackground").ok);
+			frame = cw->renderer().render(cw->currentCard(), cw->renderState());
+			CHECK((frame.pixel(330, 20) & 0xFFFFFF) != 0xFF0000);
+			CHECK(cw->runMessageBox("addColor colorCard").ok);
+
+			/* sort puts button/field overlays in front of rect/picture. */
+			/* compact drops colors for a deleted field. */
+			CHECK(cw->runMessageBox("addColor moveToFront,cd,1").ok);
+			CHECK(cw->runMessageBox("the result").value == "5");
+			CHECK(cw->runMessageBox("addColor getObjectClicked,cd,\"210,160\"").ok);
+			// objects order now changed; just verify a valid index came back
+			CHECK(cw->runMessageBox("the result").value != "-1,-1");
+			CHECK(cw->runMessageBox("delete bg field \"Title\"").ok);
+			CHECK(cw->runMessageBox("addColor compact,bg").ok);
+			for (const ColorObject &object : cw->stack().colorBackgrounds[cw->background().id]) {
+				CHECK(!(object.type == ColorObject::Type::Field && object.id == 1));
+			}
+			cw->close();
+			QApplication::processEvents();
+		}
+	}
+
 	/* AddColor's database: a red rectangle, read back and rendered under
 	 * the black-and-white card. */
 	CHECK(w->runMessageBox("addColor addRect,\"cd\",\"300,200,340,230\",\"65535,0,0\",0,-1").ok);

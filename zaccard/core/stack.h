@@ -157,6 +157,9 @@ struct ColorObject {
 	ColorRGB color;
 	bool transparent = false;
 	std::string picture; /* PICT resource or file name */
+	/* Runtime preference for a temporary color file preview; the database
+	 * itself decides resource-vs-file by looking for the resource. */
+	bool pictureFile = false;
 };
 
 struct ReportItem {

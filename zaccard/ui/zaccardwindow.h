@@ -391,6 +391,12 @@ private:
 	void showAddColorPalette();
 	void installColorTools(bool install);
 	zaccard::hypertalk::ObjectRef m_addColorTarget;
+	std::map<int, std::vector<zaccard::ColorObject>> m_colorCardPreviews;
+	std::map<int, std::vector<zaccard::ColorObject>> m_colorBackgroundPreviews;
+	int m_addColorDepth = 8;
+	bool m_addColorEnabled = true;
+	void syncColorState();
+	QImage resolveColorPicture(const zaccard::ColorObject &object, bool *isResource = nullptr) const;
 	struct PrintStyleState {
 		std::string margins = "0,0,0,0";
 		std::string textAlign = "left";

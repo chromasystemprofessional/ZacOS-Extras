@@ -335,11 +335,13 @@ void CardView::playVisualEffects(
 	for (const auto &effect : effects) {
 		QImage target = targetFor(effect.image);
 		if (target.size() != current.size()) target = target.scaled(current.size());
-		int duration = 150;
-		if (effect.speed == "very fast") duration = 45;
-		else if (effect.speed == "fast") duration = 90;
-		else if (effect.speed == "slow") duration = 220;
-		else if (effect.speed == "very slow") duration = 330;
+		int duration = effect.durationMs > 0 ? effect.durationMs : 150;
+		if (effect.durationMs <= 0) {
+			if (effect.speed == "very fast") duration = 45;
+			else if (effect.speed == "fast") duration = 90;
+			else if (effect.speed == "slow") duration = 220;
+			else if (effect.speed == "very slow") duration = 330;
+		}
 		if (effect.effect == "plain") {
 			current = target;
 			continue;

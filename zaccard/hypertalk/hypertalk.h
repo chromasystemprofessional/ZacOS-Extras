@@ -92,6 +92,7 @@ struct VisualEffect {
 	std::string effect;
 	std::string speed;
 	std::string image;
+	int durationMs = 0; /* explicit duration for Color Tools transitions */
 };
 
 /* Options for HyperTalk's `read from file` command. */

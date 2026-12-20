@@ -1728,7 +1728,68 @@ std::string ZacCardWindow::copyTemplate(const std::string &name, const std::stri
 	return {};
 }
 
+QImage ZacCardWindow::resolveColorPicture(const ColorObject &object, bool *isResource) const {
+	if (isResource) *isResource = false;
+	const auto resource = [&]() -> const Resource * {
+		if (object.picture.empty()) return nullptr;
+		const Resource *res = m_stack->resources.findNamed(fourCC("PICT"), object.picture);
+		if (!res) {
+			char *end = nullptr;
+			const long id = std::strtol(object.picture.c_str(), &end, 10);
+			if (end && *end == 0 && end != object.picture.c_str()) {
+				res = m_stack->resources.find(fourCC("PICT"), int(id));
+			}
+		}
+		return res;
+	};
+	const auto loadFile = [&]() -> QImage {
+		const QString path = resolveMacFile(toQString(object.picture));
+		if (path.isEmpty()) return {};
+		return loadPictureFile(path);
+	};
+	if (object.pictureFile) {
+		QImage file = loadFile();
+		if (!file.isNull()) return file;
+	}
+	if (const Resource *res = resource()) {
+		if (isResource) *isResource = true;
+		return decodePict(QByteArray(reinterpret_cast<const char *>(res->data.data()),
+			qsizetype(res->data.size())));
+	}
+	if (isResource) *isResource = false;
+	return loadFile();
+}
+
+void ZacCardWindow::syncColorState() {
+	if (m_stack->cards.empty() || m_stack->backgrounds.empty()) return;
+	const int cardId = card().id;
+	const int bgId = background().id;
+	auto cardIt = m_colorCardPreviews.find(cardId);
+	m_state.colorCardPreviews = cardIt == m_colorCardPreviews.end()
+		? std::vector<ColorObject>() : cardIt->second;
+	auto bgIt = m_colorBackgroundPreviews.find(bgId);
+	m_state.colorBackgroundPreviews = bgIt == m_colorBackgroundPreviews.end()
+		? std::vector<ColorObject>() : bgIt->second;
+	m_state.colorPictures.clear();
+	auto gather = [&](const std::vector<ColorObject> &objects) {
+		for (const ColorObject &object : objects) {
+			if (object.type != ColorObject::Type::Picture || object.picture.empty()) continue;
+			if (m_state.colorPictures.count(object.picture)) continue;
+			bool isResource = false;
+			QImage image = resolveColorPicture(object, &isResource);
+			if (!isResource && !image.isNull()) m_state.colorPictures[object.picture] = image;
+		}
+	};
+	if (auto it = m_stack->colorBackgrounds.find(bgId); it != m_stack->colorBackgrounds.end())
+		gather(it->second);
+	gather(m_state.colorBackgroundPreviews);
+	if (auto it = m_stack->colorCards.find(cardId); it != m_stack->colorCards.end())
+		gather(it->second);
+	gather(m_state.colorCardPreviews);
+}
+
 void ZacCardWindow::refresh() {
+	syncColorState();
 	m_view->refresh();
 }
 
@@ -4932,10 +4993,14 @@ bool ZacCardWindow::setWindowProperty(const std::string &window, const std::stri
 
 std::string ZacCardWindow::addColor(const std::string &rawSelector,
 		const std::vector<std::string> &args) {
-	const std::string selector = lowerAscii(rawSelector);
+	const std::string selector = lowerAscii(trimmedAscii(rawSelector));
 	const auto arg = [&](size_t i) { return i < args.size() ? args[i] : std::string(); };
+	if (!m_addColorEnabled && selector != "enable" && selector != "disable"
+			&& selector != "install" && selector != "remove" && selector != "depth") {
+		return {};
+	}
 	const auto isBackground = [](const std::string &layer) {
-		const std::string l = lowerAscii(layer);
+		const std::string l = lowerAscii(trimmedAscii(layer));
 		return l == "bg" || l == "bkgnd" || l == "background";
 	};
 	int layerId = 0;
@@ -4989,15 +5054,41 @@ std::string ZacCardWindow::addColor(const std::string &rawSelector,
 		return std::to_string(color.red) + "," + std::to_string(color.green) + ","
 			+ std::to_string(color.blue);
 	};
-	const auto typeText = [](ColorObject::Type type) -> std::string {
-		switch (type) {
-		case ColorObject::Type::Button: return "btn";
-		case ColorObject::Type::Field: return "fld";
-		case ColorObject::Type::Rectangle: return "rect";
-		default: return "pict";
+	const auto findPictResource = [&](const std::string &name) -> const Resource * {
+		if (name.empty()) return nullptr;
+		const Resource *res = m_stack->resources.findNamed(fourCC("PICT"), name);
+		if (!res) {
+			char *end = nullptr;
+			const long id = std::strtol(name.c_str(), &end, 10);
+			if (end && *end == 0 && end != name.c_str()) {
+				res = m_stack->resources.find(fourCC("PICT"), int(id));
+			}
 		}
+		return res;
 	};
-	const auto typeNumber = [](ColorObject::Type type) { return int(type); };
+	const auto isPictureFile = [&](const std::string &name) {
+		return findPictResource(name) == nullptr;
+	};
+	const auto objectTypeNumber = [&](const ColorObject &object) {
+		switch (object.type) {
+		case ColorObject::Type::Button: return 1;
+		case ColorObject::Type::Field: return 2;
+		case ColorObject::Type::Rectangle: return 3;
+		case ColorObject::Type::Picture:
+			return isPictureFile(object.picture) ? 5 : 4;
+		}
+		return 0;
+	};
+	const auto typeText = [&](const ColorObject &object) -> std::string {
+		switch (object.type) {
+		case ColorObject::Type::Button: return "buttonType";
+		case ColorObject::Type::Field: return "fieldType";
+		case ColorObject::Type::Rectangle: return "rectType";
+		case ColorObject::Type::Picture:
+			return isPictureFile(object.picture) ? "pictFileType" : "pictType";
+		}
+		return {};
+	};
 	const auto indexOf = [](const std::vector<ColorObject> &objects, int index) {
 		if (index < 1 || index > int(objects.size())) return -1;
 		return index - 1;
@@ -5014,44 +5105,189 @@ std::string ZacCardWindow::addColor(const std::string &rawSelector,
 		touch();
 		refresh();
 	};
+	const auto isPart = [](const ColorObject &object) {
+		return object.type == ColorObject::Type::Button || object.type == ColorObject::Type::Field;
+	};
+	const auto naturalPicture = [&](const std::string &name, bool asFile) -> QSize {
+		ColorObject probe;
+		probe.type = ColorObject::Type::Picture;
+		probe.picture = name;
+		probe.pictureFile = asFile;
+		const QImage image = resolveColorPicture(probe);
+		return image.isNull() ? QSize() : image.size();
+	};
+	const auto parsePictureBounds = [&](const std::string &text, const std::string &name,
+			bool asFile, Rect &rect) -> bool {
+		std::vector<int> values;
+		if (!parseInts(text, values)) return false;
+		if (values.size() >= 4) {
+			rect = Rect{ values[1], values[0], values[3], values[2] };
+			return true;
+		}
+		if (values.size() >= 2) {
+			const QSize size = naturalPicture(name, asFile);
+			rect = Rect{ values[1], values[0], values[1] + std::max(size.height(), 0),
+				values[0] + std::max(size.width(), 0) };
+			return true;
+		}
+		return false;
+	};
+	const auto previewsFor = [&](const std::string &layerName) -> std::vector<ColorObject> & {
+		if (isBackground(layerName)) {
+			layerId = background().id;
+			return m_colorBackgroundPreviews[layerId];
+		}
+		layerId = card().id;
+		return m_colorCardPreviews[layerId];
+	};
+	const auto parseEffect = [](const std::string &name) -> VisualEffect {
+		VisualEffect effect;
+		const std::string l = lowerAscii(name);
+		if (l == "fromleft") effect.effect = "wipe left";
+		else if (l == "fromright") effect.effect = "wipe right";
+		else if (l == "fromtop") effect.effect = "wipe down";
+		else if (l == "frombottom") effect.effect = "wipe up";
+		else if (l == "fromtopleft" || l == "frombottomright") effect.effect = "wipe left";
+		else if (l == "fromtopright" || l == "frombottomleft") effect.effect = "wipe right";
+		else if (l == "dissolve") effect.effect = "dissolve";
+		else if (l == "irisopen") effect.effect = "iris open";
+		else if (l == "irisclose") effect.effect = "iris close";
+		else if (l == "checkerboardopen" || l == "checkerboardclose"
+				|| l == "circlecheckeropen" || l == "circlecheckerclose") effect.effect = "checkerboard";
+		else if (l == "barndooropen") effect.effect = "barn door open";
+		else if (l == "barndoorclose") effect.effect = "barn door close";
+		else if (l == "combvertical" || l == "combhorizontal"
+				|| l == "venetianblindshorizontal" || l == "venetianblindsvertical") {
+			effect.effect = "venetian blinds";
+		} else if (l == "rectopen" || l == "rakehorizopen" || l == "rakevertopen") {
+			effect.effect = "iris open";
+		} else if (l == "rectclose" || l == "rakehorizclose" || l == "rakevertclose") {
+			effect.effect = "iris close";
+		} else if (l == "stamp" || l.empty()) {
+			effect.effect = "plain";
+		} else {
+			effect.effect = l;
+		}
+		return effect;
+	};
 
 	if (selector == "install") {
+		double depth = 8;
+		if (!arg(0).empty()) toNumber(arg(0), depth);
+		if (std::isfinite(depth)) m_addColorDepth = std::clamp(int(depth), 1, 32);
+		else m_addColorDepth = 8;
+		m_addColorEnabled = true;
 		m_state.color = true;
 		refresh();
 		return {};
 	}
 	if (selector == "remove") {
+		m_addColorEnabled = false;
 		m_state.color = false;
+		m_addColorActive = false;
+		m_state.colorCardPreviews.clear();
+		m_state.colorBackgroundPreviews.clear();
+		m_colorCardPreviews.clear();
+		m_colorBackgroundPreviews.clear();
 		refresh();
 		return {};
 	}
 	if (selector == "enable") {
+		m_addColorEnabled = true;
 		m_state.color = true;
 		refresh();
 		return {};
 	}
 	if (selector == "disable") {
+		m_addColorEnabled = false;
 		m_state.color = false;
 		refresh();
 		return {};
 	}
-	if (selector == "depth") return "8";
+	if (selector == "depth") return std::to_string(m_addColorDepth);
 	if (selector == "colorcard" || selector == "colorcardlayered" || selector == "colorbackground") {
+		const std::string effectName = arg(0);
+		int duration = 60;
+		if (!arg(1).empty()) {
+			double n = 0;
+			if (toNumber(arg(1), n)) duration = std::max(0, int(n));
+		}
+		const bool animate = !effectName.empty() && m_view
+			&& QGuiApplication::platformName() != "offscreen";
+		const QImage before = animate ? m_renderer.render(m_current, m_state) : QImage();
+		m_colorCardPreviews.erase(card().id);
+		m_colorBackgroundPreviews.erase(background().id);
+		m_state.colorCardPreviews.clear();
+		m_state.colorBackgroundPreviews.clear();
+		if (selector == "colorbackground") {
+			m_state.colorCardVisible = false;
+			m_state.colorLayered = false;
+		} else {
+			m_state.colorCardVisible = true;
+			m_state.colorLayered = selector == "colorcardlayered";
+		}
+		syncColorState();
+		if (animate && !before.isNull()) {
+			VisualEffect effect = parseEffect(effectName);
+			effect.durationMs = std::clamp(duration * 1000 / 60, 1, 5000);
+			const QImage after = m_renderer.render(m_current, m_state);
+			m_view->playVisualEffects({ effect }, before, after);
+		}
 		refresh();
 		return {};
 	}
-	if (selector == "compact" || selector == "sort") return {};
+	if (selector == "compact") {
+		const std::string layerName = arg(0);
+		std::vector<ColorObject> &objects = *layer(layerName);
+		const bool bg = isBackground(layerName);
+		const Layer *l = layerFor(layerId, bg);
+		if (!l) return {};
+		beginUndo("Compact Color Database");
+		const size_t before = objects.size();
+		objects.erase(std::remove_if(objects.begin(), objects.end(),
+			[l, &isPart](const ColorObject &object) {
+				if (!isPart(object)) return false;
+				const Part *part = l->part(object.id);
+				return !part || part->isButton != (object.type == ColorObject::Type::Button);
+			}), objects.end());
+		if (objects.size() != before) changed();
+		return {};
+	}
+	if (selector == "sort") {
+		std::vector<ColorObject> &objects = *layer(arg(0));
+		beginUndo("Sort Color Database");
+		std::stable_partition(objects.begin(), objects.end(),
+			[](const ColorObject &object) {
+				return object.type == ColorObject::Type::Rectangle
+					|| object.type == ColorObject::Type::Picture;
+			});
+		changed();
+		return {};
+	}
 	if (selector == "getbitscall") return {};
 	if (selector == "ispictureduplicate" || selector == "isduplicatepicture"
 			|| selector == "isduplicatepicturefile") {
-		return "false";
+		const std::string name = arg(0);
+		int refs = 0;
+		auto countIn = [&](const std::map<int, std::vector<ColorObject>> &db) {
+			for (const auto &[id, objects] : db) {
+				(void)id;
+				for (const ColorObject &object : objects) {
+					if (object.type == ColorObject::Type::Picture
+							&& lowerAscii(object.picture) == lowerAscii(name)) refs++;
+				}
+			}
+		};
+		countIn(m_stack->colorCards);
+		countIn(m_stack->colorBackgrounds);
+		return refs > 1 ? "true" : "false";
 	}
 	if (selector == "palette") {
 		showAddColorPalette();
 		return {};
 	}
 	if (selector == "mode") {
-		m_addColorMode = std::atoi(arg(0).c_str());
+		if (!arg(0).empty()) m_addColorMode = std::atoi(arg(0).c_str());
 		return {};
 	}
 	if (selector == "close") {
@@ -5077,13 +5313,27 @@ std::string ZacCardWindow::addColor(const std::string &rawSelector,
 		std::vector<ColorObject> &objects = *layer(arg(0));
 		const bool bg = isBackground(arg(0));
 		std::vector<int> point;
-		if (!parseInts(arg(1), point) || point.size() < 2) return "-1,0";
+		if (!parseInts(arg(1), point) || point.size() < 2) return "-1,-1";
+		std::string filter = lowerAscii(arg(2));
+		filter.erase(std::remove_if(filter.begin(), filter.end(), [](char c) {
+			return !std::isalnum(uint8_t(c));
+		}), filter.end());
+		int wanted = 0;
+		if (filter == "buttontype" || filter == "btn" || filter == "button") wanted = 1;
+		else if (filter == "fieldtype" || filter == "fld" || filter == "field") wanted = 2;
+		else if (filter == "recttype" || filter == "rect" || filter == "rectangle") wanted = 3;
+		else if (filter == "picttype" || filter == "pict") wanted = 4;
+		else if (filter == "pictfiletype" || filter == "pictfile") wanted = 5;
 		for (int i = int(objects.size()) - 1; i >= 0; i--) {
+			const ColorObject &object = objects[size_t(i)];
+			if (object.hidden) continue;
+			const int typeNum = objectTypeNumber(object);
+			if (wanted && typeNum != wanted) continue;
 			QRect rect;
-			if (!objectRect(objects[size_t(i)], bg, rect) || !rect.contains(point[0], point[1])) continue;
-			return std::to_string(i + 1) + "," + std::to_string(typeNumber(objects[size_t(i)].type));
+			if (!objectRect(object, bg, rect) || !rect.contains(point[0], point[1])) continue;
+			return std::to_string(i + 1) + "," + std::to_string(typeNum);
 		}
-		return "-1,0";
+		return "-1,-1";
 	}
 
 	if (selector == "getobjectbounds" || selector == "getobjectcolor" || selector == "getobjectbevel"
@@ -5092,10 +5342,18 @@ std::string ZacCardWindow::addColor(const std::string &rawSelector,
 		const int i = indexOf(objects, std::atoi(arg(1).c_str()));
 		if (i < 0) return {};
 		const ColorObject &object = objects[size_t(i)];
-		if (selector == "getobjectcolor") return colorText(object.color);
+		if (selector == "getobjectcolor") {
+			const std::string colors = colorText(object.color);
+			if (object.type == ColorObject::Type::Picture) {
+				return colors + "," + (object.transparent ? "t" : "o");
+			}
+			return colors;
+		}
 		if (selector == "getobjectbevel") return std::to_string(object.bevel);
-		if (selector == "getobjecttype") return typeText(object.type);
-		if (selector == "getpictname") return object.picture;
+		if (selector == "getobjecttype") return typeText(object);
+		if (selector == "getpictname") {
+			return object.type == ColorObject::Type::Picture ? object.picture : std::string();
+		}
 		QRect rect;
 		if (!objectRect(object, isBackground(arg(0)), rect)) return {};
 		return std::to_string(rect.left()) + "," + std::to_string(rect.top()) + ","
@@ -5133,7 +5391,10 @@ std::string ZacCardWindow::addColor(const std::string &rawSelector,
 		ColorObject object;
 		object.type = ColorObject::Type::Picture;
 		object.picture = arg(1);
-		parseRect(arg(2), object.rect);
+		object.pictureFile = selector == "addpictfile";
+		if (!parsePictureBounds(arg(2), object.picture, object.pictureFile, object.rect)) {
+			object.rect = Rect{};
+		}
 		object.transparent = lowerAscii(arg(3)) == "t";
 		beginUndo("Color Picture");
 		int index = arg(4).empty() ? -1 : std::atoi(arg(4).c_str());
@@ -5144,8 +5405,29 @@ std::string ZacCardWindow::addColor(const std::string &rawSelector,
 
 	if (selector == "colorrect" || selector == "colorbutton" || selector == "colorfield"
 			|| selector == "colorpict" || selector == "colorpictfile") {
-		/* These are temporary previews.  Persistent add* calls are what Color
-		 * Tools stores, and colorCard redraws from the database. */
+		std::vector<ColorObject> &previews = previewsFor(arg(0));
+		ColorObject object;
+		if (selector == "colorbutton" || selector == "colorfield") {
+			object.type = selector == "colorbutton" ? ColorObject::Type::Button : ColorObject::Type::Field;
+			object.id = std::atoi(arg(1).c_str());
+			parseColor(arg(2), object.color);
+			object.bevel = std::atoi(arg(3).c_str());
+		} else if (selector == "colorrect") {
+			object.type = ColorObject::Type::Rectangle;
+			parseRect(arg(1), object.rect);
+			parseColor(arg(2), object.color);
+			object.bevel = std::atoi(arg(3).c_str());
+		} else {
+			object.type = ColorObject::Type::Picture;
+			object.picture = arg(1);
+			object.pictureFile = selector == "colorpictfile";
+			if (!parsePictureBounds(arg(2), object.picture, object.pictureFile, object.rect)) {
+				object.rect = Rect{};
+			}
+			object.transparent = lowerAscii(arg(3)) == "t";
+		}
+		previews.push_back(std::move(object));
+		refresh();
 		return {};
 	}
 
@@ -5177,9 +5459,19 @@ std::string ZacCardWindow::addColor(const std::string &rawSelector,
 		ColorObject &object = objects[size_t(i)];
 		beginUndo("Change Color Object");
 		if (selector == "changeobjectcolor") parseColor(arg(2), object.color);
-		else if (selector == "changeobjectbounds") parseRect(arg(2), object.rect);
+		else if (selector == "changeobjectbounds") parsePictureBounds(arg(2),
+			object.picture, object.pictureFile, object.rect);
 		else if (selector == "changeobjectbevel") object.bevel = std::atoi(arg(2).c_str());
 		else object.transparent = lowerAscii(arg(2)) == "t";
+		changed();
+		return {};
+	}
+
+	if (selector == "enableobject" || selector == "disableobject") {
+		std::vector<ColorObject> &objects = *layer(arg(0));
+		const int i = indexOf(objects, std::atoi(arg(1).c_str()));
+		if (i < 0) return {};
+		objects[size_t(i)].hidden = selector == "disableobject";
 		changed();
 		return {};
 	}
@@ -5192,12 +5484,22 @@ std::string ZacCardWindow::addColor(const std::string &rawSelector,
 		beginUndo("Move Color Object");
 		ColorObject object = objects[size_t(i)];
 		objects.erase(objects.begin() + i);
-		if (selector == "movetofront") objects.push_back(object);
-		else if (selector == "movetoback") objects.insert(objects.begin(), object);
-		else if (selector == "moveforward") objects.insert(objects.begin() + std::min(i + 1, int(objects.size())), object);
-		else objects.insert(objects.begin() + std::max(i - 1, 0), object);
+		int newIndex = 0;
+		if (selector == "movetofront") {
+			objects.push_back(object);
+			newIndex = int(objects.size()) - 1;
+		} else if (selector == "movetoback") {
+			objects.insert(objects.begin(), object);
+			newIndex = 0;
+		} else if (selector == "moveforward") {
+			newIndex = std::min(i + 1, int(objects.size()));
+			objects.insert(objects.begin() + newIndex, object);
+		} else {
+			newIndex = std::max(i - 1, 0);
+			objects.insert(objects.begin() + newIndex, object);
+		}
 		changed();
-		return {};
+		return std::to_string(newIndex + 1);
 	}
 
 	return {};
