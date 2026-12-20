@@ -1324,6 +1324,65 @@ void ZacCardWindow::clickPosition(int &h, int &v) {
 	v = m_clickAt.y();
 }
 
+static bool paintOrSelectionTool(Tool tool) {
+	return tool != Tool::Browse && tool != Tool::Button && tool != Tool::Field;
+}
+
+std::string ZacCardWindow::exportPaint(const std::string &fileName) {
+	if (!paintOrSelectionTool(tool())) {
+		return "Choose a paint tool before exporting paint.";
+	}
+	const QString path = resolveTextFile(toQString(fileName), true);
+	if (path.isEmpty()) return "Can't create that file.";
+	QImage image;
+	if (m_state.editBackground) {
+		Stack copy = *m_stack;
+		Card &backgroundCard = copy.cards[size_t(m_current)];
+		backgroundCard.parts.clear();
+		backgroundCard.contents.clear();
+		backgroundCard.bitmapId = 0;
+		backgroundCard.showPict = false;
+		CardRenderer renderer(copy);
+		image = renderer.render(m_current, m_state);
+	} else {
+		image = m_renderer.render(m_current, m_state);
+	}
+	Bytes out(512 + 72 * 720, 0);
+	out[3] = 2; /* MacPaint 2.0 */
+	const int width = std::min(576, image.width());
+	const int height = std::min(720, image.height());
+	for (int y = 0; y < height; y++) {
+		for (int x = 0; x < width; x++) {
+			if (qGray(image.pixel(x, y)) < 128) {
+				out[size_t(512 + y * 72 + x / 8)] |= uint8_t(0x80 >> (x & 7));
+			}
+		}
+	}
+	QSaveFile file(path);
+	if (!file.open(QIODevice::WriteOnly)
+			|| file.write(reinterpret_cast<const char *>(out.data()), qint64(out.size()))
+				!= qint64(out.size())
+			|| !file.commit()) {
+		return "Error writing to file \"" + fileName + "\".";
+	}
+	return {};
+}
+
+std::string ZacCardWindow::importPaint(const std::string &fileName) {
+	if (!paintOrSelectionTool(tool())) {
+		return "Choose a paint tool before importing paint.";
+	}
+	const QString path = resolveTextFile(toQString(fileName), false);
+	if (path.isEmpty()) return "File not found.";
+	QFile file(path);
+	if (!file.open(QIODevice::ReadOnly)) return "Can't open that file.";
+	QString error;
+	if (!m_view || !m_view->importMacPaint(file.readAll(), error)) {
+		return fromQString(error.isEmpty() ? QString("Bad data in MacPaint file.") : error);
+	}
+	return {};
+}
+
 void ZacCardWindow::dial(const std::string &number, bool modem,
 		const std::string &modemCommands) {
 	(void)modemCommands;

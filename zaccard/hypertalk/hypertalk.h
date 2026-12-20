@@ -283,6 +283,15 @@ public:
 			const std::string &modemCommands) {
 		(void)number; (void)modem; (void)modemCommands;
 	}
+	/* MacPaint picture import/export; returns the HyperTalk result. */
+	virtual std::string exportPaint(const std::string &fileName) {
+		(void)fileName;
+		return "ZacCard can't export paint yet.";
+	}
+	virtual std::string importPaint(const std::string &fileName) {
+		(void)fileName;
+		return "ZacCard can't import paint yet.";
+	}
 	/* `answer file`: the path, when one was chosen. */
 	virtual bool answerFile(const std::string &prompt, const std::string &filter,
 		std::string &path) {

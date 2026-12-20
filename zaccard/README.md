@@ -261,6 +261,11 @@ at a local copy (test `zaccard-render`).
   - `flash n` inverts the card window and restores it n times.
     `dial` synthesizes DTMF touch tones for phone numbers (modem dialing is
     accepted without a serial backend).
+  - `export paint to file name` writes the current card (or background
+    while Background editing is chosen) as a MacPaint document;
+    `import paint from file name` loads a MacPaint picture onto the current
+    card or background bitmap as the current selection. Both require a
+    paint or selection tool.
   - `drag from x,y to x,y [with shiftKey, optionKey or commandKey]` performs
     the drag with the current tool (painting, moving parts or selecting);
     the actual pointer does not move. `type text` inserts at the active
@@ -333,8 +338,8 @@ at a local copy (test `zaccard-render`).
 - No script debugger, tracing or variable watcher (scripts are edited and
   checked in the Info boxes); `edit script of object` opens the object's
   Info box for its script. The remaining HyperTalk commands are
-  `palette`, `export` and `import`; `debug checkpoint` is accepted
-  as a no-op without a debugger, `start`/`stop using` are accepted, as are
+  `palette`; `debug checkpoint` is accepted as a no-op without a debugger,
+  `start`/`stop using` are accepted, as are
   unsupported visual effects and screen locking. `choose` switches ZacCard's
   tool. `doMenu` drives a stack's own menu and the common built-in card
   commands.

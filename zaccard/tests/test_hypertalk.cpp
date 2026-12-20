@@ -80,6 +80,9 @@ struct MockHost : Host {
 	int dialCalls = 0;
 	std::string dialNumber, dialModemCommands;
 	bool dialModem = false;
+	int exportPaintCalls = 0, importPaintCalls = 0;
+	std::string exportPaintFile, importPaintFile;
+	std::string exportPaintResult, importPaintResult;
 	unsigned long clicks = 0;
 	bool clickOnPump = false;
 	std::string soundName;
@@ -349,6 +352,16 @@ struct MockHost : Host {
 		dialNumber = number;
 		dialModem = modem;
 		dialModemCommands = modemCommands;
+	}
+	std::string exportPaint(const std::string &fileName) override {
+		exportPaintCalls++;
+		exportPaintFile = fileName;
+		return exportPaintResult;
+	}
+	std::string importPaint(const std::string &fileName) override {
+		importPaintCalls++;
+		importPaintFile = fileName;
+		return importPaintResult;
 	}
 	bool openTextFile(const std::string &name, std::string &error) override {
 		openedTextFile = true;
@@ -696,6 +709,19 @@ static void testHandlers() {
 	r = e.send(host.button(), "mouseUp");
 	CHECK(r.ok);
 	CHECK_EQ(host.msg, "No such card.");
+
+	/* export/import paint pass the file and copy the host result. */
+	host.exportPaintResult.clear();
+	host.buttonScript = "on mouseUp\r  export paint to file \"out.pntg\"\r  put the result into msg\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.exportPaintCalls == 1 && host.exportPaintFile == "out.pntg");
+	CHECK_EQ(host.msg, "");
+	host.importPaintResult = "Bad data in MacPaint file.";
+	host.buttonScript = "on mouseUp\r  import paint from file \"in.pntg\"\r  put the result into msg\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.importPaintCalls == 1 && host.importPaintFile == "in.pntg");
+	CHECK_EQ(host.msg, "Bad data in MacPaint file.");
+	host.importPaintResult.clear();
 
 	/* dial passes its number and optional modem command string. */
 	host.dialCalls = 0;

@@ -5,6 +5,7 @@
 
 #include "cardrenderer.h"
 
+#include <QByteArray>
 #include <QElapsedTimer>
 #include <QImage>
 #include <QTimer>
@@ -28,6 +29,7 @@ public:
 	bool beginFieldEditAt(QPoint pos);
 	void typeIntoEditor(const std::string &text);
 	void flash(int times);
+	bool importMacPaint(const QByteArray &data, QString &error);
 	void closeFieldEditor(bool background, int partId);
 	bool hasPixelSelection() const { return m_hasSelection; }
 	/* The pixel clipboard is shared by every stack window. */

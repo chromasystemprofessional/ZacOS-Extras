@@ -1021,7 +1021,7 @@ bool formatDateTime(const DateTimeValue &v, const FormatSpec &fmt, std::string &
 const std::set<std::string> kUnsupportedCommands = {
 	"print", "create", "delete",
 	"select", "play",
-	"palette", "export", "import", "start",
+	"palette", "start",
 	"stop", "enterinfield", "returninfield", "tabkey", "arrowkey", "enterkey", "returnkey",
 	"functionkey", "commandkeydown", "controlkey", "request", "reply",
 };
@@ -1032,6 +1032,7 @@ const std::set<std::string> kBuiltinCommands = {
 	"global", "exit", "pass", "return", "next", "save", "mark", "unmark", "edit", "debug",
 	"help", "reset", "close", "sort", "find", "choose", "create", "delete", "domenu",
 	"enable", "disable", "click", "drag", "type", "flash", "dial", "picture", "open", "read", "write", "convert",
+	"export", "import",
 	"addcolor", "addcolorpalette", "addcolormode", "addcolorclose",
 	"opencolortools",
 };
@@ -2587,6 +2588,17 @@ struct Engine::Impl {
 			}
 			c.pos = c.t.size();
 			host.playSound(sound);
+			return Flow::Normal;
+		}
+		if (name == "export" || name == "import") {
+			const bool exporting = name == "export";
+			c.expect("paint", "Can't understand arguments of command " + name + ".");
+			c.expect(exporting ? "to" : "from",
+				"Can't understand arguments of command " + name + ".");
+			c.expect("file", "Can't understand arguments of command " + name + ".");
+			const std::string path = expression(c, f);
+			endOfCommand(c, name);
+			e.m_result = exporting ? host.exportPaint(path) : host.importPaint(path);
 			return Flow::Normal;
 		}
 		if (name == "dial") {

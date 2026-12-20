@@ -214,6 +214,64 @@ void CardView::refresh() {
 	if (underMouse()) updateCursor(mapFromGlobal(QCursor::pos()));
 }
 
+bool CardView::importMacPaint(const QByteArray &data, QString &error) {
+	constexpr int kHeader = 512, kWidth = 576, kHeight = 720, kRowBytes = 72;
+	constexpr int kImageBytes = kHeight * kRowBytes;
+	if (data.size() < kHeader + kImageBytes) {
+		error = "Bad data in MacPaint file.";
+		return false;
+	}
+	const auto *bytes = reinterpret_cast<const uint8_t *>(data.constData());
+	const uint32_t version = (uint32_t(bytes[0]) << 24) | (uint32_t(bytes[1]) << 16)
+		| (uint32_t(bytes[2]) << 8) | uint32_t(bytes[3]);
+	if (version > 2) {
+		error = "Bad data in MacPaint file.";
+		return false;
+	}
+	Stack &stack = m_window->stack();
+	const int w = stack.width, h = stack.height;
+	if (w <= 0 || h <= 0) {
+		error = "Can't import paint into an empty card.";
+		return false;
+	}
+	const int cw = std::min(w, kWidth), ch = std::min(h, kHeight);
+	m_window->beginUndo("Import Paint");
+	MaskedBitmap *bitmap = paintBitmap();
+	if (!bitmap) {
+		error = "Not enough memory to import paint.";
+		return false;
+	}
+	for (int y = 0; y < ch; y++) {
+		for (int x = 0; x < cw; x++) {
+			const size_t to = size_t(y) * size_t(w) + size_t(x);
+			const uint8_t byte = bytes[kHeader + y * kRowBytes + x / 8];
+			const bool black = (byte & (0x80 >> (x & 7))) != 0;
+			bitmap->image[to] = black ? 1 : 0;
+			bitmap->mask[to] = 1;
+		}
+	}
+	m_selectionMask.assign(size_t(w) * size_t(h), 0);
+	for (int y = 0; y < ch; y++) {
+		for (int x = 0; x < cw; x++) m_selectionMask[size_t(y) * size_t(w) + size_t(x)] = 1;
+	}
+	m_selectionOutline = { QPoint(0, 0), QPoint(cw - 1, 0), QPoint(cw - 1, ch - 1),
+		QPoint(0, ch - 1) };
+	m_selectionRect = QRect(0, 0, cw, ch);
+	m_hasSelection = true;
+	m_selecting = false;
+	m_movingSelection = false;
+	m_selectionTool = Tool::Select;
+	m_selectionCard = m_window->card().id;
+	m_selBackground = m_window->renderState().editBackground;
+	m_selStart = QPoint(0, 0);
+	m_selCurrent = QPoint(cw - 1, ch - 1);
+	m_window->renderer().invalidatePicture(editLayer().bitmapId);
+	m_window->touch();
+	refresh();
+	error.clear();
+	return true;
+}
+
 void CardView::flash(int times) {
 	for (int i = 0; i < std::clamp(times, 1, 20); i++) {
 		for (int phase = 0; phase < 2; phase++) {

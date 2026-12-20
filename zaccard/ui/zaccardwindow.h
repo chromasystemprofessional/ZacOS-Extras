@@ -238,6 +238,8 @@ public:
 	void flash(int times) override;
 	void dial(const std::string &number, bool modem,
 		const std::string &modemCommands) override;
+	std::string exportPaint(const std::string &fileName) override;
+	std::string importPaint(const std::string &fileName) override;
 	std::string openDocument(const std::string &name, const std::string &withApp,
 		bool stackOnly) override;
 	void mousePosition(int &h, int &v) override;

@@ -1034,6 +1034,23 @@ int main(int argc, char **argv) {
 			CHECK(scripted->second.image[40 * 320 + 50] == 1);
 			CHECK(scripted->second.image[40 * 320 + 80] == 1);
 		}
+		/* export paint writes a MacPaint document of the card. */
+		const QString paintPath = dir.path() + "/Exported.paint";
+		CHECK(blank->runMessageBox("export paint to file \"" + paintPath.toStdString() + "\"").ok);
+		QFile exportedPaint(paintPath);
+		CHECK(exportedPaint.open(QIODevice::ReadOnly));
+		const QByteArray paintBytes = exportedPaint.readAll();
+		CHECK(paintBytes.size() == 512 + 72 * 720);
+		if (paintBytes.size() == 512 + 72 * 720) {
+			CHECK((unsigned char)paintBytes[3] == 2);
+			auto paintBit = [&](int x, int y) {
+				return ((unsigned char)paintBytes[512 + y * 72 + x / 8]
+					& (0x80 >> (x & 7))) != 0;
+			};
+			CHECK(paintBit(20, 20));
+			CHECK(paintBit(50, 40));
+			CHECK(!paintBit(100, 150));
+		}
 		ZacCardWindow::setTool(Tool::Browse);
 
 		/* Drag out a button, undo and redo it, move it, and delete it. */
@@ -1156,6 +1173,31 @@ int main(int argc, char **argv) {
 			const PartContent *content = partText(blank->stack(), blank->stack().cards[0], field, true);
 			CHECK(content && content->text == "Hello more");
 		}
+		/* import paint loads a MacPaint document as the current selection. */
+		const QString importPath = dir.path() + "/Imported.paint";
+		QByteArray importBytes(512 + 72 * 720, '\0');
+		importBytes[3] = 2;
+		importBytes[512 + 10 * 72 + 10 / 8] = char(0x80 >> (10 & 7));
+		QFile importFile(importPath);
+		CHECK(importFile.open(QIODevice::WriteOnly));
+		importFile.write(importBytes);
+		importFile.close();
+		CHECK(blank->runMessageBox("choose pencil tool").ok);
+		CHECK(blank->runMessageBox("import paint from file \"" + importPath.toStdString() + "\"").ok);
+		CHECK(blank->runMessageBox("the result").value.empty());
+		CHECK(view2->hasPixelSelection());
+		{
+			const int importedBitmap = blank->card().bitmapId;
+			auto imported = blank->stack().bitmaps.find(importedBitmap);
+			CHECK(imported != blank->stack().bitmaps.end());
+			if (imported != blank->stack().bitmaps.end()) {
+				CHECK(imported->second.image[10 * 320 + 10] == 1);
+				CHECK(imported->second.image[20 * 320 + 20] == 0);
+			}
+		}
+		CHECK(blank->runMessageBox("choose browse tool").ok);
+		CHECK(blank->runMessageBox("import paint from file \"" + importPath.toStdString() + "\"").ok);
+		CHECK(blank->runMessageBox("the result").value == "Choose a paint tool before importing paint.");
 		CHECK(blank->saveTo(dir.path() + "/Edited"));
 		delete blank;
 		QApplication::processEvents();
