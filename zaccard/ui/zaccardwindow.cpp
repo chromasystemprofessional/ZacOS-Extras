@@ -2013,6 +2013,8 @@ bool ZacCardWindow::setProperty(const ObjectRef &o, const std::string &rawName, 
 		error = "No such part.";
 		return false;
 	}
+	const bool hiliteChange = name == "hilite" || name == "highlight"
+		|| name == "hilight" || name == "highlite";
 	if (name != "text" && name != "contents") {
 		beginUndo(QString("Set ") + QString::fromStdString(rawName));
 	}
@@ -2142,6 +2144,9 @@ bool ZacCardWindow::setProperty(const ObjectRef &o, const std::string &rawName, 
 	}
 	touch();
 	refresh();
+	/* HyperCard drew button hilites as the script set them; History of
+	 * Psychology's Flashy Madness strobes the radio list without waiting. */
+	if (hiliteChange && m_view) m_view->repaint();
 	return true;
 }
 

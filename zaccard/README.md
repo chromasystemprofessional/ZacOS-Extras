@@ -109,15 +109,17 @@ when the same picture name and style are shown again), handles scripted
 field's `scroll` in pixels, keeps arithmetic outside unquoted object names
 (so `the scroll of bg fld 1 + 26` is field 1 plus 26), accepts
 `go to card ... of stack ... in a new window`, splits menu messages on
-returns as well as commas, and supports `keyDown`, `open`, and `snd `
-playback, shares `push card`/`pop card` across stack windows so Help's Back
-button returns to the previous card, resolves `start using stack` library
-stacks so their stack scripts, XCMDs and `snd ` resources join the message
-path and resource search (including Farallon's FPlay sound command, played
-through ZacCard's native `snd ` decoder with standard, extended and MACE
-3:1/6:1 compressed resources), and keeps a background window's old card
-from receiving `closeCard` when navigation moves it to another card
-(preserving Pyramids' Home state across Slideshow/Video).
+returns as well as commas, repaints button hilites as scripts set them (so
+History of Psychology's Flashy Madness strobes visibly), and supports
+`keyDown`, `open`, and `snd ` playback, shares `push card`/`pop card` across
+stack windows so Help's Back button returns to the previous card, resolves
+`start using stack` library stacks so their stack scripts, XCMDs and `snd `
+resources join the message path and resource search (including Farallon's
+FPlay sound command, played through ZacCard's native `snd ` decoder with
+standard, extended, MACE 3:1/6:1 and SoundEdit 4:1/8:1 compressed
+resources), and keeps a background window's old card from receiving
+`closeCard` when navigation moves it to another card (preserving Pyramids'
+Home state across Slideshow/Video).
 
 ## Format research
 
@@ -269,9 +271,9 @@ at a local copy (test `zaccard-render`).
   - `push recent card` keeps the current card, and the commands original
     stacks use while opening — `choose`, and `start`/`stop using` — are
     accepted; unsupported visual effects and screen locking are no-ops.
-  - `play` decodes `snd ` resources (format 1 and 2, standard and extended
-    sound headers) and plays them through SDL's audio output; `play stop`
-    flushes the queue.
+  - `play` decodes `snd ` resources (format 1 and 2, standard, extended,
+    MACE 3:1/6:1 and SoundEdit 4:1/8:1 compressed headers) and plays them
+    through SDL's audio output; `play stop` flushes the queue.
   - `open` opens stacks, displays PICT files as picture windows, reads text
     files with `open file`/`read from file`/`close file`, and explains that
     standalone classic Mac applications (such as Farallon MediaTracks
