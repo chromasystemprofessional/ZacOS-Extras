@@ -288,7 +288,9 @@ at a local copy (test `zaccard-render`).
 - HyperTalk:
   - Expressions, chunks, `the` properties and functions.
   - `if`/`repeat`, globals, `pass`, `send`, `do`, user handlers and functions.
-  - `go`, `answer` (including `answer file`), `ask`, `put`, `get`,
+  - `go`, `answer` (including `answer file`, `answer folder` and
+    `answer program`), `ask` (including `ask password` with HyperCard's
+    Atkinson hash and `ask password clear`), `put`, `get`,
     `add`/`subtract`/`multiply`/`divide`, `show`/`hide`, `set` (common part
     properties), `wait`, `beep`, `push`/`pop`, `find`, `sort`,
     `save`, `mark`/`unmark`, `help`, `reset` (painting and printing),

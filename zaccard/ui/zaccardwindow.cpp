@@ -4110,6 +4110,35 @@ bool ZacCardWindow::answerFile(const std::string &prompt, const std::string &fil
 	return true;
 }
 
+bool ZacCardWindow::answerFolder(const std::string &prompt, std::string &path) {
+	const QString title = prompt.empty() ? QString("Choose Folder") : toQString(prompt);
+	const QString selected = QFileDialog::getExistingDirectory(this, title,
+		QFileInfo(m_path).absolutePath());
+	if (selected.isEmpty()) return false;
+	path = fromQString(QString(selected).replace('/', ':'));
+	return true;
+}
+
+bool ZacCardWindow::answerProgram(const std::string &prompt, const std::string &processType,
+		std::string &path) {
+	const QString title = prompt.empty() ? QString("Choose Program") : toQString(prompt);
+	const QString filter = processType == "APPL" ? "Applications (*)" : QString();
+	const QString selected = QFileDialog::getOpenFileName(this, title,
+		QFileInfo(m_path).absolutePath(), filter);
+	if (selected.isEmpty()) return false;
+	path = fromQString(QString(selected).replace('/', ':'));
+	return true;
+}
+
+bool ZacCardWindow::askPassword(const std::string &prompt, const std::string &initial,
+		std::string &reply) {
+	bool ok = false;
+	const QString text = QInputDialog::getText(this, "Password", toQString(prompt),
+		QLineEdit::Password, toQString(initial), &ok);
+	reply = fromQString(text);
+	return ok;
+}
+
 QString ZacCardWindow::resolveTextFile(const QString &name, bool create) const {
 	const QString wanted = name.trimmed();
 	if (wanted.isEmpty()) return {};

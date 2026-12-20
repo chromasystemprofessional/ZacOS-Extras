@@ -2372,6 +2372,43 @@ int main(int argc, char **argv) {
 		}
 	}
 
+	/* ask password shows a hidden-entry dialog and hashes the reply. */
+	{
+		StackOptions options;
+		options.stackScript = "on openStack\rend openStack";
+		options.firstCardScript =
+			"on askIt\r"
+			"  ask password \"Enter:\"\r"
+			"  put it into msg\r"
+			"end askIt";
+		const Bytes raw = buildStack(options);
+		const QString path = dir.path() + "/AskPassword.stack";
+		QFile file(path);
+		CHECK(file.open(QIODevice::WriteOnly));
+		file.write(reinterpret_cast<const char *>(raw.data()), qint64(raw.size()));
+		file.close();
+		ZacCardWindow *aw = ZacCardWindow::open(path);
+		CHECK(aw != nullptr);
+		if (aw) {
+			bool dialogSeen = false;
+			QTimer::singleShot(0, [&] {
+				QWidget *modal = QApplication::activeModalWidget();
+				dialogSeen = modal != nullptr;
+				if (modal) {
+					if (auto *edit = modal->findChild<QLineEdit *>()) edit->setText("Secret");
+					if (auto *dialog = qobject_cast<QDialog *>(modal)) dialog->accept();
+				}
+			});
+			const hypertalk::Result r = aw->sendMessage(aw->thisCard(), "askIt", {}, true);
+			QApplication::processEvents();
+			CHECK(r.ok);
+			CHECK(dialogSeen);
+			CHECK(aw->messageBox() == "1309466871");
+			aw->close();
+			QApplication::processEvents();
+		}
+	}
+
 	/* Protect Stack passwords and Private Access: the dialog sets a
 	 * password, the saved stack is encrypted, and opening prompts for the
 	 * password (or accepts it directly). */

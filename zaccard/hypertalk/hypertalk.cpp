@@ -581,6 +581,25 @@ struct Container {
 	std::vector<ChunkSpec> chunks; /* outermost last */
 };
 
+uint32_t askPasswordHash(const std::string &password) {
+	const std::string data = lower(password);
+	if (data.empty()) return 0x42696C6Cu; /* 'Bill' */
+	uint32_t hash = 0;
+	uint32_t seed = uint32_t(uint8_t(data[0]) + data.size());
+	for (char raw : data) {
+		const uint8_t byte = uint8_t(raw);
+		for (int mask = 0x80; mask != 0; mask >>= 1) {
+			uint64_t next = uint64_t(seed) * 0x41A7u;
+			while (next >= 0x80000000u) {
+				next = (next & 0x7FFFFFFFu) + (next >> 31);
+			}
+			seed = next == 0x7FFFFFFFu ? 0u : uint32_t(next);
+			if (byte & mask) hash += seed;
+		}
+	}
+	return hash;
+}
+
 std::mt19937 &rng() {
 	static std::mt19937 r(unsigned(time(nullptr)));
 	return r;
@@ -2619,8 +2638,28 @@ struct Engine::Impl {
 				e.m_result = chosen ? "" : "Cancel";
 				return Flow::Normal;
 			}
-			if (c.isAny({ "folder", "program" })) {
-				fail("ZacCard can't do \"answer " + c.peek()->text + "\" yet.");
+			if (c.accept("folder")) {
+				const std::string prompt = c.atEnd() ? std::string() : expression(c, f);
+				endOfCommand(c, name);
+				std::string path;
+				const bool chosen = host.answerFolder(prompt, path);
+				setVariable(f, "it", chosen ? path : std::string());
+				e.m_result = chosen ? "" : "Cancel";
+				return Flow::Normal;
+			}
+			if (c.accept("program")) {
+				const std::string prompt = c.atEnd() ? std::string() : expression(c, f);
+				std::string processType;
+				if (c.accept("of")) {
+					c.accept("type");
+					processType = expression(c, f);
+				}
+				endOfCommand(c, name);
+				std::string path;
+				const bool chosen = host.answerProgram(prompt, processType, path);
+				setVariable(f, "it", chosen ? path : std::string());
+				e.m_result = chosen ? "" : "Cancel";
+				return Flow::Normal;
 			}
 			const std::string prompt = expression(c, f);
 			std::vector<std::string> buttons;
@@ -2646,8 +2685,21 @@ struct Engine::Impl {
 				e.m_result = chosen ? "" : "Cancel";
 				return Flow::Normal;
 			}
-			if (c.is("password")) {
-				fail("ZacCard can't do \"ask password\" yet.");
+			if (c.accept("password")) {
+				const bool clear = c.accept("clear");
+				const std::string prompt = c.atEnd() ? std::string() : expression(c, f);
+				std::string initial;
+				if (c.accept("with")) initial = expression(c, f);
+				endOfCommand(c, name);
+				std::string reply;
+				const bool ok = host.askPassword(prompt, initial, reply);
+				if (ok) {
+					setVariable(f, "it", clear ? reply : std::to_string(askPasswordHash(reply)));
+				} else {
+					setVariable(f, "it", "");
+				}
+				e.m_result = ok ? "" : "Cancel";
+				return Flow::Normal;
 			}
 			const std::string prompt = expression(c, f);
 			std::string initial;

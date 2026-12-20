@@ -79,6 +79,12 @@ struct MockHost : Host {
 	bool typedCommandKey = false;
 	int flashCalls = 0, flashTimes = 0;
 	int forthCalls = 0;
+	int askPasswordCalls = 0;
+	bool askPasswordCancel = false;
+	std::string askPasswordPrompt, askPasswordInitial;
+	int answerFolderCalls = 0, answerProgramCalls = 0;
+	std::string answerFolderPrompt, answerFolderPath = ":Vol:Folder";
+	std::string answerProgramPrompt, answerProgramType, answerProgramPath = ":Apps:App";
 	int debugBreakCalls = 0;
 	std::vector<DebugAction> debugActions;
 	std::vector<std::string> debugReasons, debugScripts, debugHandlers;
@@ -328,6 +334,31 @@ struct MockHost : Host {
 	}
 	bool ask(const std::string &, const std::string &initial, std::string &reply) override {
 		reply = initial + "!";
+		return true;
+	}
+	bool askPassword(const std::string &prompt, const std::string &initial,
+			std::string &reply) override {
+		askPasswordCalls++;
+		askPasswordPrompt = prompt;
+		askPasswordInitial = initial;
+		if (askPasswordCancel) return false;
+		reply = "Secret";
+		return true;
+	}
+	bool answerFolder(const std::string &prompt, std::string &path) override {
+		answerFolderCalls++;
+		answerFolderPrompt = prompt;
+		if (answerFolderPath.empty()) return false;
+		path = answerFolderPath;
+		return true;
+	}
+	bool answerProgram(const std::string &prompt, const std::string &processType,
+			std::string &path) override {
+		answerProgramCalls++;
+		answerProgramPrompt = prompt;
+		answerProgramType = processType;
+		if (answerProgramPath.empty()) return false;
+		path = answerProgramPath;
 		return true;
 	}
 	void beep() override { beeps++; }
@@ -865,6 +896,36 @@ static void testHandlers() {
 	e.send(host.button(), "mouseUp");
 	CHECK(host.answerButtons.size() == 2);
 	CHECK_EQ(host.msg, "No");
+
+	/* ask password hashes the reply with HyperCard's Atkinson hash;
+	 * clear returns it directly, and cancel leaves it empty with result Cancel. */
+	host.askPasswordCalls = 0;
+	host.askPasswordCancel = false;
+	host.buttonScript = "on mouseUp\r  ask password \"Enter:\" with \"x\"\r  put it into msg\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.askPasswordCalls == 1);
+	CHECK_EQ(host.askPasswordPrompt, "Enter:");
+	CHECK_EQ(host.askPasswordInitial, "x");
+	CHECK_EQ(host.msg, "1309466871");
+	host.buttonScript = "on mouseUp\r  ask password clear \"Enter:\"\r  put it into msg\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.msg == "Secret");
+	host.askPasswordCancel = true;
+	host.buttonScript = "on mouseUp\r  ask password \"Enter:\"\r  put it into msg\r  put the result into msg\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.msg == "Cancel");
+	host.askPasswordCancel = false;
+
+	/* answer folder and answer program return the chosen path in it. */
+	host.buttonScript = "on mouseUp\r  answer folder \"Pick folder\"\r  put it into msg\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.answerFolderCalls == 1 && host.answerFolderPrompt == "Pick folder");
+	CHECK_EQ(host.msg, ":Vol:Folder");
+	host.buttonScript = "on mouseUp\r  answer program \"Pick app\" of type \"APPL\"\r  put it into msg\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.answerProgramCalls == 1 && host.answerProgramPrompt == "Pick app"
+		&& host.answerProgramType == "APPL");
+	CHECK_EQ(host.msg, ":Apps:App");
 
 	/* go by name and id; a missing card sets the result, not an error */
 	host.buttonScript = "on mouseUp\r  go card \"Three\"\rend mouseUp";

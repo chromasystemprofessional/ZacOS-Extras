@@ -236,6 +236,11 @@ public:
 		const std::string &property, const std::string &value) override;
 	bool answerFile(const std::string &prompt, const std::string &filter,
 		std::string &path) override;
+	bool answerFolder(const std::string &prompt, std::string &path) override;
+	bool answerProgram(const std::string &prompt, const std::string &processType,
+		std::string &path) override;
+	bool askPassword(const std::string &prompt, const std::string &initial,
+		std::string &reply) override;
 	bool openTextFile(const std::string &name, std::string &error) override;
 	bool readTextFile(const std::string &name, const zaccard::hypertalk::TextReadRequest &request,
 		std::string &data, std::string &error) override;

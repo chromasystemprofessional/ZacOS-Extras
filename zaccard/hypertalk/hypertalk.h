@@ -151,6 +151,12 @@ public:
 	/* Returns the button clicked. */
 	virtual std::string answer(const std::string &prompt, const std::vector<std::string> &buttons) = 0;
 	virtual bool ask(const std::string &prompt, const std::string &initial, std::string &reply) = 0;
+	/* ask password: the reply is typed hidden; ask password clear passes it
+	 * through, otherwise the command hashes it with HyperCard's algorithm. */
+	virtual bool askPassword(const std::string &prompt, const std::string &initial,
+		std::string &reply) {
+		return ask(prompt, initial, reply);
+	}
 	virtual void beep() = 0;
 	virtual std::string messageBox() = 0;
 	virtual void setMessageBox(const std::string &text) = 0;
@@ -389,6 +395,15 @@ public:
 	virtual bool answerFile(const std::string &prompt, const std::string &filter,
 		std::string &path) {
 		(void)prompt; (void)filter; (void)path;
+		return false;
+	}
+	virtual bool answerFolder(const std::string &prompt, std::string &path) {
+		(void)prompt; (void)path;
+		return false;
+	}
+	virtual bool answerProgram(const std::string &prompt, const std::string &processType,
+		std::string &path) {
+		(void)prompt; (void)processType; (void)path;
 		return false;
 	}
 	/* `open file` / `read from file` / `close file`: a text file stream.
