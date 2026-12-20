@@ -269,6 +269,8 @@ public:
 		const std::string &property, const std::string &value) {
 		(void)menu; (void)item; (void)property; (void)value;
 	}
+	/* `edit script of object`: open the object's script editor. */
+	virtual void editScript(const ObjectRef &object) { (void)object; }
 	/* `answer file`: the path, when one was chosen. */
 	virtual bool answerFile(const std::string &prompt, const std::string &filter,
 		std::string &path) {

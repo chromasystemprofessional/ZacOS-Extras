@@ -5409,13 +5409,12 @@ void ZacCardWindow::changeEvent(QEvent *event) {
 
 /* ---- Info ---- */
 
-void ZacCardWindow::showInfo(bool background, int partId) {
-	const Layer &layer = background ? static_cast<const Layer &>(this->background()) : static_cast<const Layer &>(card());
+void ZacCardWindow::showPartInfo(bool background, Layer &layer, Card &context, int partId) {
 	const Part *p = layer.part(partId);
 	if (!p) return;
 	Part edited = *p;
 	QString text;
-	if (const PartContent *content = partText(*m_stack, card(), *p, background)) {
+	if (const PartContent *content = partText(*m_stack, context, *p, background)) {
 		text = toQString(content->text);
 	}
 	std::vector<std::pair<int, std::string>> icons;
@@ -5434,18 +5433,32 @@ void ZacCardWindow::showInfo(bool background, int partId) {
 	Part *part = const_cast<Part *>(p);
 	*part = edited;
 	if (!edited.isButton) {
-		setPartText(*m_stack, card(), *part, background, fromQString(text));
+		setPartText(*m_stack, context, *part, background, fromQString(text));
 	}
 	touch();
 	refresh();
 }
 
+void ZacCardWindow::showInfo(bool background, int partId) {
+	if (background) {
+		showPartInfo(true, const_cast<Layer &>(static_cast<const Layer &>(this->background())),
+			card(), partId);
+	} else {
+		showPartInfo(false, static_cast<Layer &>(card()), card(), partId);
+	}
+}
+
 void ZacCardWindow::showCardInfo() {
-	Card &c = card();
+	showCardInfoFor(m_current);
+}
+
+void ZacCardWindow::showCardInfoFor(int index) {
+	if (index < 0 || index >= int(m_stack->cards.size())) return;
+	Card &c = m_stack->cards[size_t(index)];
 	int buttons = 0, fields = 0;
 	for (const Part &p : c.parts) (p.isButton ? buttons : fields)++;
 	QString facts = QString("Card %1 out of %2, ID %3\n%4 card fields, %5 card buttons\n%6")
-		.arg(m_current + 1).arg(m_stack->cards.size()).arg(c.id).arg(fields).arg(buttons)
+		.arg(index + 1).arg(m_stack->cards.size()).arg(c.id).arg(fields).arg(buttons)
 		.arg(QString(c.marked ? "Marked  " : "") + (c.dontSearch ? "Don't Search  " : "")
 			+ (c.cantDelete ? "Can't Delete" : ""));
 	QString name = toQString(c.name), script = toQString(c.script);
@@ -5459,14 +5472,23 @@ void ZacCardWindow::showCardInfo() {
 }
 
 void ZacCardWindow::showBackgroundInfo() {
-	Background &bg = *m_stack->background(card().backgroundId);
+	const Background *bg = m_stack->background(card().backgroundId);
+	if (bg) showBackgroundInfoFor(bg->id);
+}
+
+void ZacCardWindow::showBackgroundInfoFor(int backgroundId) {
+	Background *found = m_stack->background(backgroundId);
+	if (!found) return;
+	Background &bg = *found;
 	int buttons = 0, fields = 0;
 	for (const Part &p : bg.parts) (p.isButton ? buttons : fields)++;
+	int shared = 0;
+	for (const Card &c : m_stack->cards) if (c.backgroundId == bg.id) shared++;
 	std::string number;
 	property(ObjectRef{ ObjectRef::Kind::Background, false, bg.id, 0 }, "number", number);
 	QString facts = QString("Background %1 out of %2, ID %3\nShared by %4 cards\n%5 background fields, %6 background buttons")
 		.arg(QString::fromStdString(number)).arg(m_stack->backgrounds.size()).arg(bg.id)
-		.arg(count(ObjectSpec::Type::Card, ObjectSpec::Layer::Background)).arg(fields).arg(buttons);
+		.arg(shared).arg(fields).arg(buttons);
 	QString name = toQString(bg.name), script = toQString(bg.script);
 	if (editInfoDialog(this, "Background Info", facts, name, script, true,
 			[this](const QString &source) { return m_engine.check(source.toStdString()); })) {
@@ -5474,6 +5496,53 @@ void ZacCardWindow::showBackgroundInfo() {
 		bg.name = fromQString(name);
 		bg.script = fromQString(script);
 		touch();
+	}
+}
+
+void ZacCardWindow::editScript(const ObjectRef &object) {
+	if (object.stackWindow != 0 && object.stackWindow != m_windowId) {
+		for (ZacCardWindow *w : s_windows) {
+			if (w->m_windowId != object.stackWindow) continue;
+			ObjectRef local = object;
+			local.stackWindow = 0;
+			w->show();
+			w->raise();
+			w->activateWindow();
+			s_active = w;
+			w->editScript(local);
+			return;
+		}
+		return;
+	}
+	switch (object.kind) {
+	case ObjectRef::Kind::Button:
+	case ObjectRef::Kind::Field: {
+		Layer *layer = nullptr;
+		if (object.backgroundPart) {
+			layer = m_stack->background(object.layerId);
+		} else {
+			const int i = m_stack->cardIndexById(object.layerId);
+			if (i >= 0) layer = &m_stack->cards[size_t(i)];
+		}
+		if (!layer) return;
+		Card &context = object.backgroundPart ? cardForRef(object)
+			: m_stack->cards[size_t(m_stack->cardIndexById(object.layerId))];
+		showPartInfo(object.backgroundPart, *layer, context, object.partId);
+		break;
+	}
+	case ObjectRef::Kind::Card: {
+		const int i = m_stack->cardIndexById(object.layerId);
+		if (i >= 0) showCardInfoFor(i);
+		break;
+	}
+	case ObjectRef::Kind::Background:
+		showBackgroundInfoFor(object.layerId);
+		break;
+	case ObjectRef::Kind::Stack:
+		showStackInfo();
+		break;
+	default:
+		break;
 	}
 }
 

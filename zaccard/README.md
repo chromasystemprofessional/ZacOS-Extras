@@ -271,7 +271,8 @@ at a local copy (test `zaccard-render`).
     `the windows` lists the open windows for Power Tools' palette tests.
   - `doMenu` dispatches to stack handlers (including the optional menu-name
     argument) before HyperCard's built-in action; `push card` and `pop card`
-    cross stack windows.
+    cross stack windows. `edit script of object` opens the matching Info box
+    (card, background, stack, button or field) for editing its script.
   - `go home` and `go help` open Apple's Home and Help stacks when they are
     next to the current stack (or in `ZACCARD_STACK_PATH`); otherwise
     ZacCard's own Home and Help windows. `go stack "name"` opens a stack by
@@ -321,9 +322,10 @@ at a local copy (test `zaccard-render`).
   and color PICT objects in the AddColor database are still missing.
 - The New Features stack's AddColor XCMD is not loaded.
 - No script debugger, tracing or variable watcher (scripts are edited and
-  checked in the Info boxes). The remaining HyperTalk commands are
-  `edit`, `drag`, `type`, `dial`, `flash`, `palette`, `export`,
-  `import` and `debug`; `start`/`stop using` are accepted, as are
+  checked in the Info boxes); `edit script of object` opens the object's
+  Info box for its script. The remaining HyperTalk commands are
+  `drag`, `type`, `dial`, `flash`, `palette`, `export`, `import` and
+  `debug`; `start`/`stop using` are accepted, as are
   unsupported visual effects and screen locking. `choose` switches ZacCard's
   tool. `doMenu` drives a stack's own menu and the common built-in card
   commands.

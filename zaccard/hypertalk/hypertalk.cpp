@@ -1019,7 +1019,7 @@ bool formatDateTime(const DateTimeValue &v, const FormatSpec &fmt, std::string &
 /* Commands HyperCard had that ZacCard doesn't do yet: an honest error,
  * not "Can't understand". */
 const std::set<std::string> kUnsupportedCommands = {
-	"print", "create", "delete", "edit",
+	"print", "create", "delete",
 	"drag", "type", "select", "dial", "play", "flash",
 	"palette", "export", "import", "debug", "start",
 	"stop", "enterinfield", "returninfield", "tabkey", "arrowkey", "enterkey", "returnkey",
@@ -1029,7 +1029,7 @@ const std::set<std::string> kUnsupportedCommands = {
 const std::set<std::string> kBuiltinCommands = {
 	"put", "get", "go", "answer", "ask", "beep", "add", "subtract", "multiply", "divide",
 	"visual", "wait", "show", "hide", "set", "send", "push", "pop", "lock", "unlock", "do",
-	"global", "exit", "pass", "return", "next", "save", "mark", "unmark",
+	"global", "exit", "pass", "return", "next", "save", "mark", "unmark", "edit",
 	"help", "reset", "close", "sort", "find", "choose", "create", "delete", "domenu",
 	"enable", "disable", "click", "picture", "open", "read", "write", "convert",
 	"addcolor", "addcolorpalette", "addcolormode", "addcolorclose",
@@ -2939,6 +2939,17 @@ struct Engine::Impl {
 		}
 		if (name == "wait") {
 			waitCommand(c, f);
+			return Flow::Normal;
+		}
+		if (name == "edit") {
+			c.accept("the");
+			c.expect("script", "Can't understand arguments of command edit.");
+			c.expect("of", "Can't understand arguments of command edit.");
+			ObjectRef ref;
+			objectReference(c, f, ref, true);
+			endOfCommand(c, name);
+			host.editScript(ref);
+			e.m_result = "";
 			return Flow::Normal;
 		}
 		if (name == "write") {

@@ -68,6 +68,8 @@ struct MockHost : Host {
 	bool windowVisibleResult = true;
 	std::string windowsList;
 	std::string windowVisibleQuery;
+	int editScriptCalls = 0;
+	ObjectRef editedScriptObject;
 	unsigned long clicks = 0;
 	bool clickOnPump = false;
 	std::string soundName;
@@ -306,6 +308,10 @@ struct MockHost : Host {
 		openedWith = withApp;
 		openedStackOnly = stackOnly;
 		return openDocumentResult;
+	}
+	void editScript(const ObjectRef &object) override {
+		editScriptCalls++;
+		editedScriptObject = object;
 	}
 	bool openTextFile(const std::string &name, std::string &error) override {
 		openedTextFile = true;
@@ -653,6 +659,14 @@ static void testHandlers() {
 	r = e.send(host.button(), "mouseUp");
 	CHECK(r.ok);
 	CHECK_EQ(host.msg, "No such card.");
+
+	/* edit script resolves the object and hands it to the host. */
+	host.editScriptCalls = 0;
+	host.buttonScript = "on mouseUp\r  edit script of me\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK(host.editScriptCalls == 1);
+	CHECK(host.editedScriptObject.kind == ObjectRef::Kind::Button);
 
 	/* openCard reaches the new card's script */
 	host.current = 0;

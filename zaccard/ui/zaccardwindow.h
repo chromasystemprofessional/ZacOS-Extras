@@ -116,6 +116,10 @@ public:
 	void showCardInfo();
 	void showBackgroundInfo();
 	void showStackInfo();
+	void showPartInfo(bool background, zaccard::Layer &layer, zaccard::Card &context,
+		int partId);
+	void showCardInfoFor(int index);
+	void showBackgroundInfoFor(int backgroundId);
 	void newCard();
 	void deleteCard();
 	void newBackground();
@@ -229,6 +233,7 @@ public:
 	bool writeTextFile(const std::string &name, const std::string &text,
 		const zaccard::hypertalk::TextWriteRequest &request, std::string &error) override;
 	bool closeTextFile(const std::string &name, std::string &error) override;
+	void editScript(const zaccard::hypertalk::ObjectRef &object) override;
 	std::string openDocument(const std::string &name, const std::string &withApp,
 		bool stackOnly) override;
 	void mousePosition(int &h, int &v) override;

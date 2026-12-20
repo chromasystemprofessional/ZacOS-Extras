@@ -1150,6 +1150,27 @@ int main(int argc, char **argv) {
 	CHECK(w->runMessageBox("sort cards ascending").ok);
 	CHECK(w->stack().cards[0].name == "One");
 
+	/* edit script opens ZacCard's Info box for the object's script. */
+	{
+		auto inspectDialog = [&](const std::string &line) {
+			QString title;
+			QTimer::singleShot(0, [&] {
+				if (QWidget *modal = QApplication::activeModalWidget()) {
+					title = modal->windowTitle();
+					modal->close();
+				}
+			});
+			hypertalk::Result r = w->runMessageBox(line);
+			if (!r.ok) return "ERROR: " + QString::fromStdString(r.error);
+			return title;
+		};
+		CHECK(inspectDialog("edit script of this card") == "Card Info");
+		CHECK(inspectDialog("edit script of this background") == "Background Info");
+		CHECK(inspectDialog("edit script of this stack") == "Stack Info");
+		CHECK(inspectDialog("edit script of bg fld \"Title\"") == "Title Info");
+		CHECK(inspectDialog("edit script of bg btn \"Next\"") == "Next Info");
+	}
+
 	CHECK(w->modified());
 	const QString navigationSaved = dir.path() + "/Navigation-saved";
 	CHECK(w->saveTo(navigationSaved));
