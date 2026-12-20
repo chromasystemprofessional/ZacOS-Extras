@@ -398,9 +398,11 @@ at a local copy (test `zaccard-render`).
   Color menu opens it in any stack, and Color Tools' Install button adds a
   Color Tools button to Home plus the Home script marker. In the palette,
   Pict and Rect modes select picture and rectangle overlays (with a dashed
-  selection outline on the card), swatches and Custom Color edit the
-  selected overlay, and New Rect, Place Picture…, Delete, Front/Back,
-  Forward/Backward and Item Info… drive the color database directly.
+  selection outline on the card), dragging the middle of a selected overlay
+  moves it and dragging an edge or corner resizes it; swatches and Custom
+  Color edit the selected overlay, and New Rect, Place Picture…, Delete,
+  Front/Back, Forward/Backward and Item Info… drive the color database
+  directly.
   Double-clicking the Pict/Rect mode buttons or empty card creates or places
   an overlay; double-clicking a selected overlay opens Item Info. Paint opens
   a native PICT editor for the selected PICT resource/file (or a new picture)

@@ -1371,7 +1371,7 @@ void CardView::mousePressEvent(QMouseEvent *e) {
 		return;
 	}
 	if (m_window->addColorActive()) {
-		m_window->addColorClick(pos);
+		m_window->addColorPress(pos);
 		return;
 	}
 	if (m_window->groupSelecting()) {
@@ -2041,6 +2041,10 @@ void CardView::mouseMoveEvent(QMouseEvent *e) {
 	if (m_window->xcmdBusy()) return;
 	m_activity.restart();
 	updateCursor(pos);
+	if (m_window->addColorActive()) {
+		m_window->addColorDragMove(pos);
+		return;
+	}
 	if (m_selecting || m_movingSelection) {
 		selectionMove(pos);
 		return;
@@ -2081,6 +2085,10 @@ void CardView::mouseReleaseEvent(QMouseEvent *e) {
 	}
 	m_window->postXcmdEvent(2, 0, int16_t(pos.x()), int16_t(pos.y()), modifiers);
 	if (m_window->xcmdBusy()) return;
+	if (m_window->addColorActive()) {
+		m_window->addColorDragRelease(pos);
+		return;
+	}
 	if (m_selecting || m_movingSelection) {
 		selectionRelease(pos);
 		return;

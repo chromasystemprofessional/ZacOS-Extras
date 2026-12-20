@@ -1980,6 +1980,19 @@ int main(int argc, char **argv) {
 				QApplication::processEvents();
 			}
 
+			/* Dragging the selected overlay moves it; dragging its corner resizes it. */
+			if (rectMode) rectMode->click();
+			click(iw->cardView(), QPoint(120, 115));
+			CHECK(iw->addColorSelectionRect() == QRect(100, 100, 40, 30));
+			drag(iw->cardView(), QPoint(120, 115), QPoint(140, 125));
+			CHECK(iw->addColorSelectionRect() == QRect(120, 110, 40, 30));
+			CHECK(iw->runMessageBox("addColor getObjectBounds,cd,1").ok);
+			CHECK(iw->runMessageBox("the result").value == "120,110,160,140");
+			drag(iw->cardView(), QPoint(158, 138), QPoint(178, 148));
+			CHECK(iw->addColorSelectionRect() == QRect(120, 110, 60, 40));
+			CHECK(iw->runMessageBox("addColor getObjectBounds,cd,1").ok);
+			CHECK(iw->runMessageBox("the result").value == "120,110,180,150");
+
 			CHECK(iw->runMessageBox("addColor close").ok);
 			CHECK(!iw->addColorActive());
 			iw->close();

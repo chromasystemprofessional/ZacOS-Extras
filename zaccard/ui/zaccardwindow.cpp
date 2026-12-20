@@ -4668,6 +4668,115 @@ void ZacCardWindow::addColorClick(QPoint at) {
 	refresh();
 }
 
+void ZacCardWindow::addColorPress(QPoint at) {
+	addColorClick(at);
+	m_addColorDrag = {};
+	const QRect selected = addColorSelectionRect();
+	if (selected.isEmpty() || !selected.contains(at)) return;
+	AddColorDragState state;
+	state.start = at;
+	state.originalRect = selected;
+	const int tx = std::min(4, std::max(1, selected.width() / 4));
+	const int ty = std::min(4, std::max(1, selected.height() / 4));
+	const bool small = selected.width() <= 8 && selected.height() <= 8;
+	const bool nearLeft = !small && at.x() - selected.left() <= tx;
+	const bool nearRight = !small && selected.right() - at.x() <= tx;
+	const bool nearTop = !small && at.y() - selected.top() <= ty;
+	const bool nearBottom = !small && selected.bottom() - at.y() <= ty;
+	if (nearLeft && nearTop) state.mode = AddColorDragState::Mode::TopLeft;
+	else if (nearRight && nearTop) state.mode = AddColorDragState::Mode::TopRight;
+	else if (nearLeft && nearBottom) state.mode = AddColorDragState::Mode::BottomLeft;
+	else if (nearRight && nearBottom) state.mode = AddColorDragState::Mode::BottomRight;
+	else if (nearLeft) state.mode = AddColorDragState::Mode::Left;
+	else if (nearRight) state.mode = AddColorDragState::Mode::Right;
+	else if (nearTop) state.mode = AddColorDragState::Mode::Top;
+	else if (nearBottom) state.mode = AddColorDragState::Mode::Bottom;
+	else state.mode = AddColorDragState::Mode::Move;
+	if (m_addColorTarget.valid()) {
+		if (const Part *part = findPart(m_addColorTarget)) {
+			state.isPart = true;
+			state.background = m_addColorTarget.backgroundPart;
+			state.partBackground = m_addColorTarget.backgroundPart;
+			state.layerId = m_addColorTarget.layerId;
+			state.partId = part->id;
+		}
+	} else if (selectedAddColorObject()) {
+		state.background = m_addColorObject.background;
+		state.layerId = m_addColorObject.layerId;
+		state.index = m_addColorObject.index;
+	}
+	if (!state.isPart && state.index < 0) return;
+	state.active = true;
+	m_addColorDrag = state;
+}
+
+void ZacCardWindow::addColorDragMove(QPoint at) {
+	if (!m_addColorDrag.active) return;
+	const QPoint delta = at - m_addColorDrag.start;
+	if (!m_addColorDrag.undoStarted && delta != QPoint(0, 0)) {
+		beginUndo(m_addColorDrag.mode == AddColorDragState::Mode::Move
+			? "Move Color Overlay" : "Resize Color Overlay");
+		m_addColorDrag.undoStarted = true;
+	}
+	const QRect orig = m_addColorDrag.originalRect;
+	int left = orig.left(), top = orig.top();
+	int right = orig.left() + orig.width(), bottom = orig.top() + orig.height();
+	using Mode = AddColorDragState::Mode;
+	const Mode mode = m_addColorDrag.mode;
+	if (mode == Mode::Move) {
+		const int dx = std::clamp(delta.x(), -left, std::max(-left, m_stack->width - right));
+		const int dy = std::clamp(delta.y(), -top, std::max(-top, m_stack->height - bottom));
+		left += dx;
+		right += dx;
+		top += dy;
+		bottom += dy;
+	} else {
+		const bool moveLeft = mode == Mode::Left || mode == Mode::TopLeft || mode == Mode::BottomLeft;
+		const bool moveRight = mode == Mode::Right || mode == Mode::TopRight || mode == Mode::BottomRight;
+		const bool moveTop = mode == Mode::Top || mode == Mode::TopLeft || mode == Mode::TopRight;
+		const bool moveBottom = mode == Mode::Bottom || mode == Mode::BottomLeft || mode == Mode::BottomRight;
+		if (moveLeft) left = std::clamp(left + delta.x(), 0, right - 1);
+		if (moveRight) right = std::clamp(right + delta.x(), left + 1, m_stack->width);
+		if (moveTop) top = std::clamp(top + delta.y(), 0, bottom - 1);
+		if (moveBottom) bottom = std::clamp(bottom + delta.y(), top + 1, m_stack->height);
+	}
+	if (m_addColorDrag.undoStarted) {
+		const Rect rect{ top, left, bottom, right };
+		if (m_addColorDrag.isPart) {
+			// Find the part directly in its layer so button/field kind doesn't matter.
+			Layer *layer = m_addColorDrag.partBackground
+				? static_cast<Layer *>(m_stack->background(m_addColorDrag.layerId))
+				: (m_stack->cardIndexById(m_addColorDrag.layerId) >= 0
+					? static_cast<Layer *>(&m_stack->cards[size_t(m_stack->cardIndexById(m_addColorDrag.layerId))])
+					: nullptr);
+			if (layer) {
+				for (Part &part : layer->parts) {
+					if (part.id == m_addColorDrag.partId) {
+						part.rect = rect;
+						break;
+					}
+				}
+			}
+		} else if (ColorObject *object = selectedAddColorObject()) {
+			if (object->type == ColorObject::Type::Rectangle
+					|| object->type == ColorObject::Type::Picture) {
+				object->rect = rect;
+			}
+		}
+		m_colorDirty = true;
+		touch();
+		refresh();
+	}
+}
+
+void ZacCardWindow::addColorDragRelease(QPoint at) {
+	if (!m_addColorDrag.active) return;
+	addColorDragMove(at);
+	m_addColorDrag = {};
+	updateAddColorPalette();
+	refresh();
+}
+
 QRect ZacCardWindow::addColorSelectionRect() {
 	if (!m_addColorActive) return {};
 	if (m_addColorTarget.valid()) {

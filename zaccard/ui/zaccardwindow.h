@@ -114,6 +114,9 @@ public:
 	/* AddColor: the worker in Color Tools catches card clicks. */
 	bool addColorActive() const { return m_addColorActive; }
 	void addColorClick(QPoint at);
+	void addColorPress(QPoint at);
+	void addColorDragMove(QPoint at);
+	void addColorDragRelease(QPoint at);
 	void addColorDoubleClick(QPoint at);
 	QRect addColorSelectionRect();
 	void finishGroupSelection();
@@ -465,6 +468,20 @@ private:
 	void moveAddColorSelection(const std::string &selector);
 	void editAddColorSelectionInfo();
 	void openPictEditor();
+	struct AddColorDragState {
+		enum class Mode { None, Move, Left, Right, Top, Bottom, TopLeft, TopRight, BottomLeft, BottomRight };
+		bool active = false;
+		Mode mode = Mode::None;
+		QPoint start;
+		QRect originalRect;
+		bool undoStarted = false;
+		bool isPart = false;
+		bool background = false;
+		bool partBackground = false;
+		int layerId = 0;
+		int index = -1;
+		int partId = 0;
+	} m_addColorDrag;
 	std::map<int, std::vector<zaccard::ColorObject>> m_colorCardPreviews;
 	std::map<int, std::vector<zaccard::ColorObject>> m_colorBackgroundPreviews;
 	int m_addColorDepth = 8;
