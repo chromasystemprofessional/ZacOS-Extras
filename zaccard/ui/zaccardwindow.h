@@ -240,6 +240,8 @@ public:
 	bool modifierDown(const std::string &key) override;
 	void clickPosition(int &h, int &v) override;
 	bool clickAt(int h, int v) override;
+	void drag(int fromH, int fromV, int toH, int toV, bool shiftKey,
+		bool optionKey, bool commandKey) override;
 	std::string selectWordAt(int h, int v, zaccard::hypertalk::ObjectRef &part) override;
 	void selectionChanged(const zaccard::hypertalk::ObjectRef &part, int lineFrom,
 		int lineTo) override;
@@ -367,4 +369,5 @@ private:
 	std::string m_clipboardText;
 	std::unique_ptr<zaccard::Card> m_cardClipboard;
 	int m_errorsShown = 0;
+	Qt::KeyboardModifiers m_syntheticModifiers = Qt::NoModifier;
 };

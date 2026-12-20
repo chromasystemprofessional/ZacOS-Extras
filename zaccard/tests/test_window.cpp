@@ -1024,6 +1024,18 @@ int main(int argc, char **argv) {
 		blank->redo();
 		CHECK(blank->stack().cards[0].bitmapId == cardBitmap);
 
+		/* HyperTalk's drag command drives the current tool with real mouse events. */
+		CHECK(blank->runMessageBox("choose pencil tool").ok);
+		CHECK(blank->runMessageBox("drag from 20,40 to 80,40").ok);
+		auto scripted = blank->stack().bitmaps.find(cardBitmap);
+		CHECK(scripted != blank->stack().bitmaps.end());
+		if (scripted != blank->stack().bitmaps.end()) {
+			CHECK(scripted->second.image[40 * 320 + 20] == 1);
+			CHECK(scripted->second.image[40 * 320 + 50] == 1);
+			CHECK(scripted->second.image[40 * 320 + 80] == 1);
+		}
+		ZacCardWindow::setTool(Tool::Browse);
+
 		/* Drag out a button, undo and redo it, move it, and delete it. */
 		ZacCardWindow::setTool(Tool::Button);
 		drag(view2, QPoint(50, 50), QPoint(150, 70));

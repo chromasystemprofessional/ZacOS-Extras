@@ -329,6 +329,12 @@ public:
 		(void)h; (void)v;
 		return false;
 	}
+	/* Scripted `drag from x,y to x,y` with the current tool. */
+	virtual void drag(int fromH, int fromV, int toH, int toV, bool shiftKey,
+			bool optionKey, bool commandKey) {
+		(void)fromH; (void)fromV; (void)toH; (void)toV;
+		(void)shiftKey; (void)optionKey; (void)commandKey;
+	}
 	/* `put ... after menu` / `before menu`: add one item to an existing
 	 * menu without replacing its other items. */
 	virtual void putMenu(const std::string &name, const std::string &item, int mode,

@@ -33,6 +33,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenuBar>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPrintDialog>
 #include <QScrollArea>
@@ -1321,6 +1322,31 @@ void ZacCardWindow::setClickPoint(QPoint at) {
 void ZacCardWindow::clickPosition(int &h, int &v) {
 	h = m_clickAt.x();
 	v = m_clickAt.y();
+}
+
+void ZacCardWindow::drag(int fromH, int fromV, int toH, int toV, bool shiftKey,
+		bool optionKey, bool commandKey) {
+	if (!m_view) return;
+	Qt::KeyboardModifiers modifiers = Qt::NoModifier;
+	if (shiftKey) modifiers |= Qt::ShiftModifier;
+	if (optionKey) modifiers |= Qt::AltModifier;
+	if (commandKey) modifiers |= Qt::ControlModifier;
+	const QPoint from(fromH, fromV), to(toH, toV);
+	m_syntheticModifiers = modifiers;
+	QMouseEvent press(QEvent::MouseButtonPress, QPointF(from), QPointF(m_view->mapToGlobal(from)),
+		Qt::LeftButton, Qt::LeftButton, modifiers);
+	QApplication::sendEvent(m_view, &press);
+	const int steps = std::clamp((to - from).manhattanLength() / 8, 1, 64);
+	for (int i = 1; i <= steps; i++) {
+		const QPoint at = from + (to - from) * i / steps;
+		QMouseEvent move(QEvent::MouseMove, QPointF(at), QPointF(m_view->mapToGlobal(at)),
+			Qt::NoButton, Qt::LeftButton, modifiers);
+		QApplication::sendEvent(m_view, &move);
+	}
+	QMouseEvent release(QEvent::MouseButtonRelease, QPointF(to), QPointF(m_view->mapToGlobal(to)),
+		Qt::LeftButton, Qt::NoButton, modifiers);
+	QApplication::sendEvent(m_view, &release);
+	m_syntheticModifiers = Qt::NoModifier;
 }
 
 bool ZacCardWindow::clickAt(int h, int v) {
@@ -3078,7 +3104,8 @@ bool ZacCardWindow::mouseDown() {
 }
 
 bool ZacCardWindow::modifierDown(const std::string &key) {
-	const Qt::KeyboardModifiers modifiers = QGuiApplication::keyboardModifiers();
+	const Qt::KeyboardModifiers modifiers = QGuiApplication::keyboardModifiers()
+		| m_syntheticModifiers;
 	if (key == "optionkey") return modifiers & Qt::AltModifier;
 	if (key == "shiftkey") return modifiers & Qt::ShiftModifier;
 	if (key == "commandkey") return modifiers & (Qt::ControlModifier | Qt::MetaModifier);

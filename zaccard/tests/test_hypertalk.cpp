@@ -70,6 +70,9 @@ struct MockHost : Host {
 	std::string windowVisibleQuery;
 	int editScriptCalls = 0;
 	ObjectRef editedScriptObject;
+	int dragCalls = 0;
+	int dragFromH = 0, dragFromV = 0, dragToH = 0, dragToV = 0;
+	bool dragShift = false, dragOption = false, dragCommand = false;
 	unsigned long clicks = 0;
 	bool clickOnPump = false;
 	std::string soundName;
@@ -312,6 +315,17 @@ struct MockHost : Host {
 	void editScript(const ObjectRef &object) override {
 		editScriptCalls++;
 		editedScriptObject = object;
+	}
+	void drag(int fromH, int fromV, int toH, int toV, bool shiftKey,
+			bool optionKey, bool commandKey) override {
+		dragCalls++;
+		dragFromH = fromH;
+		dragFromV = fromV;
+		dragToH = toH;
+		dragToV = toV;
+		dragShift = shiftKey;
+		dragOption = optionKey;
+		dragCommand = commandKey;
 	}
 	bool openTextFile(const std::string &name, std::string &error) override {
 		openedTextFile = true;
@@ -659,6 +673,16 @@ static void testHandlers() {
 	r = e.send(host.button(), "mouseUp");
 	CHECK(r.ok);
 	CHECK_EQ(host.msg, "No such card.");
+
+	/* drag parses points and modifier keys. */
+	host.dragCalls = 0;
+	host.buttonScript = "on mouseUp\r  drag from 10,20 to 30,40 with shiftKey, commandKey\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK(host.dragCalls == 1);
+	CHECK(host.dragFromH == 10 && host.dragFromV == 20);
+	CHECK(host.dragToH == 30 && host.dragToV == 40);
+	CHECK(host.dragShift && !host.dragOption && host.dragCommand);
 
 	/* edit script resolves the object and hands it to the host. */
 	host.editScriptCalls = 0;

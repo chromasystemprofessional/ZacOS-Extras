@@ -1020,7 +1020,7 @@ bool formatDateTime(const DateTimeValue &v, const FormatSpec &fmt, std::string &
  * not "Can't understand". */
 const std::set<std::string> kUnsupportedCommands = {
 	"print", "create", "delete",
-	"drag", "type", "select", "dial", "play", "flash",
+	"type", "select", "dial", "play", "flash",
 	"palette", "export", "import", "debug", "start",
 	"stop", "enterinfield", "returninfield", "tabkey", "arrowkey", "enterkey", "returnkey",
 	"functionkey", "commandkeydown", "controlkey", "request", "reply",
@@ -1031,7 +1031,7 @@ const std::set<std::string> kBuiltinCommands = {
 	"visual", "wait", "show", "hide", "set", "send", "push", "pop", "lock", "unlock", "do",
 	"global", "exit", "pass", "return", "next", "save", "mark", "unmark", "edit",
 	"help", "reset", "close", "sort", "find", "choose", "create", "delete", "domenu",
-	"enable", "disable", "click", "picture", "open", "read", "write", "convert",
+	"enable", "disable", "click", "drag", "picture", "open", "read", "write", "convert",
 	"addcolor", "addcolorpalette", "addcolormode", "addcolorclose",
 	"opencolortools",
 };
@@ -2587,6 +2587,46 @@ struct Engine::Impl {
 			}
 			c.pos = c.t.size();
 			host.playSound(sound);
+			return Flow::Normal;
+		}
+		if (name == "drag") {
+			c.expect("from", "Can't understand arguments of command drag.");
+			auto pointText = [&]() {
+				std::string value = expression(c, f);
+				while (c.accept(",")) value += "," + expression(c, f);
+				return value;
+			};
+			auto parsePoint = [&](const std::string &text, int &h, int &v) {
+				const size_t comma = text.find(',');
+				if (comma == std::string::npos) return false;
+				double x = 0, y = 0;
+				if (!toNumber(text.substr(0, comma), x) || !toNumber(text.substr(comma + 1), y)) {
+					return false;
+				}
+				h = int(x);
+				v = int(y);
+				return true;
+			};
+			const std::string fromPoint = pointText();
+			c.expect("to", "Can't understand arguments of command drag.");
+			const std::string toPoint = pointText();
+			bool shift = false, option = false, command = false;
+			if (c.accept("with")) {
+				do {
+					if (c.accept("shiftkey")) shift = true;
+					else if (c.accept("optionkey")) option = true;
+					else if (c.accept("commandkey") || c.accept("cmdkey")) command = true;
+					else fail("Can't understand " + quoted(c.atEnd() ? "with" : c.peek()->text)
+						+ " after \"with\" in drag.");
+				} while (c.accept(","));
+			}
+			endOfCommand(c, name);
+			int fromH = 0, fromV = 0, toH = 0, toV = 0;
+			if (!parsePoint(fromPoint, fromH, fromV) || !parsePoint(toPoint, toH, toV)) {
+				fail("Expected a point (two numbers separated by a comma) in drag.");
+			}
+			host.drag(fromH, fromV, toH, toV, shift, option, command);
+			e.m_result = "";
 			return Flow::Normal;
 		}
 		if (name == "click") {
