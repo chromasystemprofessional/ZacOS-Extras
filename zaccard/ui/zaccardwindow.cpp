@@ -1214,11 +1214,16 @@ void ZacCardWindow::refresh() {
 
 void ZacCardWindow::goToCard(int index, bool remember, bool closePrevious) {
 	if (index < 0 || index >= int(m_stack->cards.size()) || index == m_current) {
+		m_visualEffects.clear();
 		return;
 	}
 	if (m_view) {
 		m_view->commitFieldEdit();
 	}
+	const std::vector<VisualEffect> effects = std::move(m_visualEffects);
+	m_visualEffects.clear();
+	QImage oldImage;
+	if (!effects.empty() && m_view) oldImage = m_renderer.render(m_current, m_state);
 	const bool messages = !m_engine.messagesLocked();
 	const int fromBg = card().backgroundId;
 	const int toBg = m_stack->cards[size_t(index)].backgroundId;
@@ -1248,6 +1253,10 @@ void ZacCardWindow::goToCard(int index, bool remember, bool closePrevious) {
 	if (messages) {
 		if (fromBg != toBg) sendMessage(thisCard(), "openBackground", {}, true);
 		sendMessage(thisCard(), "openCard", {}, true);
+	}
+	if (!effects.empty() && m_view && !oldImage.isNull()) {
+		const QImage newImage = m_renderer.render(m_current, m_state);
+		m_view->playVisualEffects(effects, oldImage, newImage);
 	}
 	updateMenus();
 }
@@ -1436,6 +1445,10 @@ void ZacCardWindow::dial(const std::string &number, bool modem,
 
 void ZacCardWindow::flash(int times) {
 	if (m_view) m_view->flash(times);
+}
+
+void ZacCardWindow::setVisualEffects(const std::vector<VisualEffect> &effects) {
+	m_visualEffects = effects;
 }
 
 void ZacCardWindow::typeText(const std::string &text, bool commandKey) {
@@ -5365,7 +5378,14 @@ bool ZacCardWindow::goTo(const ObjectRef &target) {
 		for (ZacCardWindow *w : s_windows) {
 			if (w->m_windowId == target.stackWindow) other = w;
 		}
-		if (!other) return false;
+		if (!other) {
+			m_visualEffects.clear();
+			return false;
+		}
+		if (!m_visualEffects.empty()) {
+			other->m_visualEffects = m_visualEffects;
+			m_visualEffects.clear();
+		}
 		int index = -1;
 		if (target.kind == ObjectRef::Kind::Card) {
 			index = other->m_stack->cardIndexById(target.layerId);
@@ -5400,6 +5420,7 @@ bool ZacCardWindow::goTo(const ObjectRef &target) {
 			other->m_state.selectedPart = 0;
 			other->m_state.fieldScroll.clear();
 			other->m_state.externalOverlay = QImage();
+			other->m_visualEffects.clear();
 			other->refresh();
 			if (!other->m_engine.messagesLocked()) {
 				other->sendMessage(other->parent(other->thisCard()), "openBackground", {}, true);

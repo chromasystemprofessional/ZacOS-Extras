@@ -294,7 +294,12 @@ at a local copy (test `zaccard-render`).
     form.
   - `push recent card` keeps the current card, and the commands original
     stacks use while opening — `choose`, and `start`/`stop using` — are
-    accepted; unsupported visual effects and screen locking are no-ops.
+    accepted; screen locking is a no-op.
+  - `visual [effect]` queues transitions for the next `go`: dissolve,
+    checkerboard, wipes, pushes, scrolls, iris, barn door, venetian blinds,
+    zoom and shrink/stretch effects, optionally to black, white, gray or the
+    inverted card, with fast/slow speeds and stacked effects. The pointer
+    stays put; unknown effects fall back to a dissolve.
   - `play` decodes `snd ` resources (format 1 and 2, standard, extended,
     MACE 3:1/6:1 and SoundEdit 4:1/8:1 compressed headers) and plays them
     through SDL's audio output; `play stop` flushes the queue.
@@ -339,8 +344,7 @@ at a local copy (test `zaccard-render`).
   checked in the Info boxes); `edit script of object` opens the object's
   Info box for its script. The remaining HyperTalk commands are
   `palette`; `debug checkpoint` is accepted as a no-op without a debugger,
-  `start`/`stop using` are accepted, as are
-  unsupported visual effects and screen locking. `choose` switches ZacCard's
+  `start`/`stop using` are accepted, as is screen locking. `choose` switches ZacCard's
   tool. `doMenu` drives a stack's own menu and the common built-in card
   commands.
 - `picture` decodes PICT v1/v2 bitmaps, indexed and direct-colour PixMaps;
@@ -358,7 +362,6 @@ at a local copy (test `zaccard-render`).
   - Korinna and its bold/italic faces: P052 (Palatino).
   - Otherwise Nimbus fonts; metrics differ slightly from the originals.
 - HyperTalk gaps:
-  - `visual` effects are accepted but not shown.
   - `go home`, `go help` and `go stack "name"` open other stacks; object
     references reach cards, backgrounds and parts in other open stacks.
   - Most built-in commands can't be intercepted by handlers (`doMenu` can).

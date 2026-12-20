@@ -529,6 +529,7 @@ struct Frame {
 	/* "the mouseClick" is true once for a click that happened while this
 	 * handler was running; a click before the handler doesn't count. */
 	unsigned long clickSeen = 0;
+	std::vector<VisualEffect> visualEffects;
 };
 
 struct Cursor {
@@ -2402,6 +2403,39 @@ struct Engine::Impl {
 		return args;
 	}
 
+	bool parseVisualSpec(Cursor &c, Frame &f, VisualEffect &effect) {
+		(void)f;
+		c.accept("effect");
+		std::vector<std::string> words;
+		while (!c.atEnd()) {
+			if (c.is("to") || c.isAny({ "fast", "slow", "slowly", "very" })) break;
+			const Token &t = c.take();
+			if (t.kind != Token::Word && t.kind != Token::String) return false;
+			words.push_back(lower(t.text));
+		}
+		if (words.empty()) return false;
+		for (const std::string &word : words) {
+			effect.effect += (effect.effect.empty() ? "" : " ") + word;
+		}
+		if (c.accept("very")) {
+			if (c.accept("fast")) effect.speed = "very fast";
+			else if (c.accept("slow") || c.accept("slowly")) effect.speed = "very slow";
+			else return false;
+		} else if (c.accept("fast")) {
+			effect.speed = "fast";
+		} else if (c.accept("slow") || c.accept("slowly")) {
+			effect.speed = "slow";
+		}
+		if (c.accept("to")) {
+			if (c.atEnd()) return false;
+			const Token &t = c.take();
+			if (t.kind != Token::Word && t.kind != Token::String) return false;
+			effect.image = lower(t.text);
+			if (effect.image == "grey") effect.image = "gray";
+		}
+		return true;
+	}
+
 	Flow command(Cursor &c, Frame &f) {
 		const Token &first = c.take();
 		if (first.kind != Token::Word) {
@@ -2943,9 +2977,27 @@ struct Engine::Impl {
 			store(k, f, formatNumber(name == "multiply" ? base * amount : base / amount), 0);
 			return Flow::Normal;
 		}
-		if (name == "visual" || name == "lock" || name == "unlock") {
-			/* Visual effects and screen locking change nothing a viewer
-			 * relies on; ZacCard goes to the next card at once. */
+		if (name == "visual") {
+			VisualEffect effect;
+			if (!parseVisualSpec(c, f, effect)) {
+				fail("Can't understand arguments of command visual.");
+			}
+			endOfCommand(c, name);
+			f.visualEffects.push_back(effect);
+			return Flow::Normal;
+		}
+		if (name == "unlock") {
+			if (c.accept("screen") && c.accept("with")) {
+				VisualEffect effect;
+				if (!parseVisualSpec(c, f, effect)) {
+					fail("Can't understand arguments of command unlock.");
+				}
+				f.visualEffects.push_back(effect);
+			}
+			c.pos = c.t.size();
+			return Flow::Normal;
+		}
+		if (name == "lock") {
 			c.pos = c.t.size();
 			return Flow::Normal;
 		}
@@ -3477,6 +3529,10 @@ struct Engine::Impl {
 		c.accept("to");
 		if (c.accept("back")) {
 			endOfCommand(c, "go");
+			if (!f.visualEffects.empty()) {
+				host.setVisualEffects(f.visualEffects);
+				f.visualEffects.clear();
+			}
 			host.goBack();
 			return;
 		}
@@ -3580,6 +3636,10 @@ struct Engine::Impl {
 			return;
 		}
 		e.m_result = "";
+		if (!f.visualEffects.empty()) {
+			host.setVisualEffects(f.visualEffects);
+			f.visualEffects.clear();
+		}
 		host.goTo(card);
 	}
 

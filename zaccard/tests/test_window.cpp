@@ -1260,6 +1260,31 @@ int main(int argc, char **argv) {
 		const QImage colored = renderer.render(0, RenderState());
 		CHECK((colored.pixel(310, 210) & 0xFFFFFF) == 0xFF0000);
 	}
+	/* A visual effect animates the card change triggered by go. */
+	{
+		StackOptions options;
+		options.secondCardName = "Two";
+		options.stackScript =
+			"on GoVisual\r"
+			"  visual effect checkerboard very fast to white\r"
+			"  go to card 2\r"
+			"end GoVisual";
+		const Bytes visualBytes = buildStack(options);
+		const QString visualPath = dir.path() + "/Visual.stack";
+		QFile visualFile(visualPath);
+		CHECK(visualFile.open(QIODevice::WriteOnly));
+		visualFile.write(reinterpret_cast<const char *>(visualBytes.data()), qint64(visualBytes.size()));
+		visualFile.close();
+		ZacCardWindow *visualWindow = ZacCardWindow::open(visualPath);
+		CHECK(visualWindow != nullptr);
+		if (visualWindow) {
+			CHECK(visualWindow->runMessageBox("GoVisual").ok);
+			CHECK(visualWindow->currentCard() == 1);
+			visualWindow->close();
+			QApplication::processEvents();
+		}
+	}
+
 	/* type with commandKey sends commandKeyDown before menu shortcuts. */
 	{
 		StackOptions options;

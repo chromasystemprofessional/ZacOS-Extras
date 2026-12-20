@@ -236,6 +236,7 @@ public:
 	void editScript(const zaccard::hypertalk::ObjectRef &object) override;
 	void typeText(const std::string &text, bool commandKey) override;
 	void flash(int times) override;
+	void setVisualEffects(const std::vector<zaccard::hypertalk::VisualEffect> &effects) override;
 	void dial(const std::string &number, bool modem,
 		const std::string &modemCommands) override;
 	std::string exportPaint(const std::string &fileName) override;
@@ -376,4 +377,5 @@ private:
 	std::unique_ptr<zaccard::Card> m_cardClipboard;
 	int m_errorsShown = 0;
 	Qt::KeyboardModifiers m_syntheticModifiers = Qt::NoModifier;
+	std::vector<zaccard::hypertalk::VisualEffect> m_visualEffects;
 };

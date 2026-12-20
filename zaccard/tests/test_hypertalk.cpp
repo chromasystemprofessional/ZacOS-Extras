@@ -83,6 +83,8 @@ struct MockHost : Host {
 	int exportPaintCalls = 0, importPaintCalls = 0;
 	std::string exportPaintFile, importPaintFile;
 	std::string exportPaintResult, importPaintResult;
+	int visualEffectCalls = 0;
+	std::vector<VisualEffect> visualEffects;
 	unsigned long clicks = 0;
 	bool clickOnPump = false;
 	std::string soundName;
@@ -362,6 +364,10 @@ struct MockHost : Host {
 		importPaintCalls++;
 		importPaintFile = fileName;
 		return importPaintResult;
+	}
+	void setVisualEffects(const std::vector<VisualEffect> &effects) override {
+		visualEffectCalls++;
+		visualEffects = effects;
 	}
 	bool openTextFile(const std::string &name, std::string &error) override {
 		openedTextFile = true;
@@ -709,6 +715,33 @@ static void testHandlers() {
 	r = e.send(host.button(), "mouseUp");
 	CHECK(r.ok);
 	CHECK_EQ(host.msg, "No such card.");
+
+	/* visual effects queue until go, and are discarded without a go. */
+	host.visualEffectCalls = 0;
+	host.visualEffects.clear();
+	host.current = 0;
+	host.buttonScript =
+		"on mouseUp\r"
+		"  visual effect dissolve fast to black\r"
+		"  visual dissolve slowly to white\r"
+		"  go next card\r"
+		"end mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK(host.current == 1);
+	CHECK(host.visualEffectCalls == 1 && host.visualEffects.size() == 2);
+	if (host.visualEffects.size() == 2) {
+		CHECK_EQ(host.visualEffects[0].effect, "dissolve");
+		CHECK_EQ(host.visualEffects[0].speed, "fast");
+		CHECK_EQ(host.visualEffects[0].image, "black");
+		CHECK_EQ(host.visualEffects[1].effect, "dissolve");
+		CHECK_EQ(host.visualEffects[1].speed, "slow");
+		CHECK_EQ(host.visualEffects[1].image, "white");
+	}
+	host.visualEffectCalls = 0;
+	host.buttonScript = "on mouseUp\r  visual effect iris open\r  put \"ok\" into msg\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.visualEffectCalls == 0);
 
 	/* export/import paint pass the file and copy the host result. */
 	host.exportPaintResult.clear();

@@ -87,6 +87,13 @@ struct ObjectSpec {
 	std::shared_ptr<ObjectSpec> owner;
 };
 
+/* One `visual effect` transition queued before a `go`. */
+struct VisualEffect {
+	std::string effect;
+	std::string speed;
+	std::string image;
+};
+
 /* Options for HyperTalk's `read from file` command. */
 struct TextReadRequest {
 	bool hasStart = false;
@@ -278,6 +285,10 @@ public:
 	}
 	/* HyperCard's `flash n` screen inversion command. */
 	virtual void flash(int times) { (void)times; }
+	/* Visual transitions to use on the next card change. */
+	virtual void setVisualEffects(const std::vector<VisualEffect> &effects) {
+		(void)effects;
+	}
 	/* `dial number [with modem [commands]]`. */
 	virtual void dial(const std::string &number, bool modem,
 			const std::string &modemCommands) {

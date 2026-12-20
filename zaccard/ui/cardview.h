@@ -10,9 +10,14 @@
 #include <QImage>
 #include <QTimer>
 #include <QWidget>
+#include <vector>
 
 class ZacCardWindow;
 class QTextEdit;
+
+namespace zaccard::hypertalk {
+struct VisualEffect;
+}
 
 class CardView : public QWidget {
 public:
@@ -30,6 +35,8 @@ public:
 	void typeIntoEditor(const std::string &text);
 	void flash(int times);
 	bool importMacPaint(const QByteArray &data, QString &error);
+	void playVisualEffects(const std::vector<zaccard::hypertalk::VisualEffect> &effects,
+		const QImage &from, const QImage &to);
 	void closeFieldEditor(bool background, int partId);
 	bool hasPixelSelection() const { return m_hasSelection; }
 	/* The pixel clipboard is shared by every stack window. */
@@ -99,6 +106,8 @@ private:
 
 	ZacCardWindow *m_window;
 	QImage m_image;
+	QImage m_transitionImage;
+	bool m_transitionActive = false;
 	bool m_flashInverted = false;
 	bool m_xcmdClick = false;
 	std::string m_xcmdWindow;

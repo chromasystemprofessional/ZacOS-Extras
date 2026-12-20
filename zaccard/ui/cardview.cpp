@@ -9,6 +9,7 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPixmap>
 #include <QRandomGenerator>
 #include <QTextBlock>
@@ -214,6 +215,162 @@ void CardView::refresh() {
 	if (underMouse()) updateCursor(mapFromGlobal(QCursor::pos()));
 }
 
+void CardView::playVisualEffects(
+		const std::vector<zaccard::hypertalk::VisualEffect> &effects,
+		const QImage &from, const QImage &to) {
+	if (effects.empty() || from.isNull() || to.isNull() || !isVisible()) return;
+	const auto solid = [](const QSize &size, const QColor &color) {
+		QImage image(size, QImage::Format_RGB32);
+		image.fill(color);
+		return image;
+	};
+	const auto targetFor = [&](const std::string &image) {
+		if (image == "black") return solid(to.size(), Qt::black);
+		if (image == "white") return solid(to.size(), Qt::white);
+		if (image == "gray") return solid(to.size(), QColor(128, 128, 128));
+		if (image == "inverse") {
+			QImage inverted = to;
+			inverted.invertPixels();
+			return inverted;
+		}
+		return to;
+	};
+	QImage current = from;
+	for (const auto &effect : effects) {
+		QImage target = targetFor(effect.image);
+		if (target.size() != current.size()) target = target.scaled(current.size());
+		int duration = 150;
+		if (effect.speed == "very fast") duration = 45;
+		else if (effect.speed == "fast") duration = 90;
+		else if (effect.speed == "slow") duration = 220;
+		else if (effect.speed == "very slow") duration = 330;
+		if (effect.effect == "plain") {
+			current = target;
+			continue;
+		}
+		const int frames = std::clamp(duration / 16, 3, 24);
+		const int frameMs = std::max(1, duration / frames);
+		for (int frameIndex = 1; frameIndex <= frames; frameIndex++) {
+			const double t = double(frameIndex) / double(frames);
+			const int w = current.width(), h = current.height();
+			const std::string &name = effect.effect;
+			QImage frame;
+			if (name == "checkerboard") {
+				frame = current.copy();
+				const int cell = 16;
+				const int cols = (w + cell - 1) / cell, rows = (h + cell - 1) / cell;
+				const int total = std::max(1, cols * rows);
+				QRegion region;
+				for (int cy = 0; cy < rows; cy++) {
+					for (int cx = 0; cx < cols; cx++) {
+						const double order = double((cx * 7 + cy * 13) % total + 1) / double(total);
+						if (order <= t) region += QRect(cx * cell, cy * cell, cell, cell);
+					}
+				}
+				QPainter p(&frame);
+				p.setClipRegion(region);
+				p.drawImage(0, 0, target);
+			} else if (name == "venetian blinds") {
+				frame = current.copy();
+				const int stripe = 24;
+				QRegion region;
+				for (int y = 0; y < h; y += stripe) {
+					region += QRect(0, y, w, int(stripe * t));
+				}
+				QPainter p(&frame);
+				p.setClipRegion(region);
+				p.drawImage(0, 0, target);
+			} else if (name == "iris open" || name == "iris close") {
+				frame = name == "iris open" ? current.copy() : target.copy();
+				const double maxR = std::hypot(w / 2.0, h / 2.0);
+				const double radius = maxR * (name == "iris open" ? t : 1.0 - t);
+				QPainterPath path;
+				path.addEllipse(QPointF(w / 2.0, h / 2.0), radius, radius);
+				QPainter p(&frame);
+				p.setClipPath(path);
+				p.drawImage(0, 0, name == "iris open" ? target : current);
+			} else if (name == "barn door open" || name == "barn door close") {
+				frame = name == "barn door open" ? current.copy() : target.copy();
+				const double portion = name == "barn door open" ? t : 1.0 - t;
+				const int width = int(w * portion);
+				QPainter p(&frame);
+				p.setClipRect(QRect((w - width) / 2, 0, width, h));
+				p.drawImage(0, 0, name == "barn door open" ? target : current);
+			} else if (name.rfind("wipe", 0) == 0) {
+				frame = current.copy();
+				QRect clip;
+				if (name.find("left") != std::string::npos) clip = QRect(0, 0, int(w * t), h);
+				else if (name.find("right") != std::string::npos) clip = QRect(w - int(w * t), 0, int(w * t), h);
+				else if (name.find("up") != std::string::npos) clip = QRect(0, h - int(h * t), w, int(h * t));
+				else clip = QRect(0, 0, w, int(h * t));
+				QPainter p(&frame);
+				p.setClipRect(clip);
+				p.drawImage(0, 0, target);
+			} else if (name.rfind("push", 0) == 0 || name.rfind("scroll", 0) == 0) {
+				frame = current.copy();
+				QPainter p(&frame);
+				p.fillRect(frame.rect(), Qt::white);
+				if (name.find("left") != std::string::npos) {
+					p.drawImage(int(-w * t), 0, current);
+					p.drawImage(int(w * (1 - t)), 0, target);
+				} else if (name.find("right") != std::string::npos) {
+					p.drawImage(int(w * t), 0, current);
+					p.drawImage(int(-w * (1 - t)), 0, target);
+				} else if (name.find("up") != std::string::npos) {
+					p.drawImage(0, int(-h * t), current);
+					p.drawImage(0, int(h * (1 - t)), target);
+				} else {
+					p.drawImage(0, int(h * t), current);
+					p.drawImage(0, int(-h * (1 - t)), target);
+				}
+			} else if (name == "zoom in" || name == "zoom open") {
+				frame = current.copy();
+				QPainter p(&frame);
+				const double scale = 0.2 + 0.8 * t;
+				p.translate(w / 2.0, h / 2.0);
+				p.scale(scale, scale);
+				p.translate(-w / 2.0, -h / 2.0);
+				p.drawImage(0, 0, target);
+			} else if (name == "zoom out" || name == "zoom close") {
+				frame = target.copy();
+				QPainter p(&frame);
+				const double scale = 1.0 - 0.8 * t;
+				p.translate(w / 2.0, h / 2.0);
+				p.scale(scale, scale);
+				p.translate(-w / 2.0, -h / 2.0);
+				p.drawImage(0, 0, current);
+			} else if (name.rfind("shrink to", 0) == 0 || name.rfind("stretch from", 0) == 0) {
+				const bool shrink = name.rfind("shrink", 0) == 0;
+				frame = shrink ? target.copy() : current.copy();
+				const double scale = shrink ? 1.0 - t : t;
+				const int sw = std::max(1, int(w * scale)), sh = std::max(1, int(h * scale));
+				int x = (w - sw) / 2, y = (h - sh) / 2;
+				if (name.find("top") != std::string::npos) y = 0;
+				else if (name.find("bottom") != std::string::npos) y = h - sh;
+				QPainter p(&frame);
+				p.drawImage(QRect(x, y, sw, sh), shrink ? current : target);
+			} else {
+				frame = current.copy();
+				QPainter p(&frame);
+				p.setOpacity(t);
+				p.drawImage(0, 0, target);
+			}
+			m_transitionImage = frame;
+			m_transitionActive = true;
+			update();
+			QElapsedTimer timer;
+			timer.start();
+			while (timer.elapsed() < frameMs) {
+				QApplication::processEvents(QEventLoop::AllEvents, 5);
+			}
+		}
+		current = target;
+	}
+	m_transitionActive = false;
+	m_transitionImage = QImage();
+	update();
+}
+
 bool CardView::importMacPaint(const QByteArray &data, QString &error) {
 	constexpr int kHeader = 512, kWidth = 576, kHeight = 720, kRowBytes = 72;
 	constexpr int kImageBytes = kHeight * kRowBytes;
@@ -291,6 +448,10 @@ void CardView::flash(int times) {
 
 void CardView::paintEvent(QPaintEvent *) {
 	QPainter p(this);
+	if (m_transitionActive) {
+		p.drawImage(0, 0, m_transitionImage);
+		return;
+	}
 	p.drawImage(0, 0, m_image);
 	/* `picture ...,rect` windows are borderless rectangles drawn in card
 	 * window coordinates, above the card they belong to. */
