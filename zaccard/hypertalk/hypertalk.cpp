@@ -2534,7 +2534,9 @@ struct Engine::Impl {
 			if (c.accept("with")) withApp = expression(c, f);
 			endOfCommand(c, name);
 			if (fileOnly) {
-				e.m_result = host.openTextFile(target) ? "" : "File not found.";
+				std::string error;
+				e.m_result = host.openTextFile(target, error) ? ""
+					: (error.empty() ? std::string("Can't open that file.") : error);
 			} else {
 				e.m_result = host.openDocument(target, withApp, stackOnly);
 			}
@@ -2544,10 +2546,29 @@ struct Engine::Impl {
 			c.accept("from");
 			c.accept("file");
 			const std::string path = expression(c, f);
-			int count = 0;
-			if (c.accept("for")) count = int(number(expression(c, f)));
+			TextReadRequest request;
+			if (c.accept("at")) {
+				request.hasStart = true;
+				double n = number(expression(c, f));
+				request.start = std::isfinite(n)
+					? (long long)std::clamp(n, -1e12, 1e12) : 0;
+			}
+			if (c.accept("for")) {
+				request.hasCount = true;
+				double n = number(expression(c, f));
+				request.count = std::isfinite(n) && n > 0
+					? (long long)std::min(n, 1e12) : 0;
+			} else if (c.accept("until")) {
+				request.hasUntil = true;
+				if (!c.accept("eof") && !c.accept("end")) {
+					request.until = expression(c, f);
+				}
+			}
 			endOfCommand(c, name);
-			setVariable(f, "it", host.readTextFile(path, count));
+			std::string data, error;
+			const bool ok = host.readTextFile(path, request, data, error);
+			setVariable(f, "it", data);
+			e.m_result = ok ? "" : (error.empty() ? std::string("Can't read from file.") : error);
 			return Flow::Normal;
 		}
 		if (name == "play") {
@@ -2720,7 +2741,9 @@ struct Engine::Impl {
 			if (c.accept("file")) {
 				const std::string path = expression(c, f);
 				endOfCommand(c, name);
-				host.closeTextFile(path);
+				std::string error;
+				e.m_result = host.closeTextFile(path, error) ? ""
+					: (error.empty() ? std::string("File not open.") : error);
 				return Flow::Normal;
 			}
 			c.pos = c.t.size();

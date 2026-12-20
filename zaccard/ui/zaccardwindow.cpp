@@ -2811,21 +2811,141 @@ bool ZacCardWindow::answerFile(const std::string &prompt, const std::string &fil
 	return true;
 }
 
-bool ZacCardWindow::openTextFile(const std::string &name) {
-	const QString path = resolveMacFile(toQString(name));
-	return !path.isEmpty() && QFileInfo(path).isFile();
+QString ZacCardWindow::resolveTextFile(const QString &name, bool create) const {
+	const QString wanted = name.trimmed();
+	if (wanted.isEmpty()) return {};
+	if (QFileInfo(wanted).isFile()) return QFileInfo(wanted).absoluteFilePath();
+	if (wanted.startsWith(':')) {
+		/* ask/answer file hand HyperTalk absolute paths as ":home:user:file". */
+		QString native = wanted;
+		native.replace(':', '/');
+		return QFileInfo(native).absoluteFilePath();
+	}
+	if (QFileInfo(wanted).isAbsolute()) return QFileInfo(wanted).absoluteFilePath();
+	const QString resolved = resolveMacFile(wanted);
+	if (!resolved.isEmpty()) return QFileInfo(resolved).absoluteFilePath();
+	if (!m_path.isEmpty()) {
+		const QString candidate = QFileInfo(m_path).absolutePath() + "/" + wanted;
+		if (QFileInfo::exists(candidate) || create) return QFileInfo(candidate).absoluteFilePath();
+	}
+	return create ? QFileInfo(wanted).absoluteFilePath() : QString();
 }
 
-std::string ZacCardWindow::readTextFile(const std::string &name, int count) {
-	QString path = resolveMacFile(toQString(name));
-	if (path.isEmpty()) path = toQString(name);
+bool ZacCardWindow::openTextFile(const std::string &name, std::string &error) {
+	const QString path = resolveTextFile(toQString(name), true);
+	if (path.isEmpty()) {
+		error = "Can't open that file.";
+		return false;
+	}
+	if (m_textFiles.count(path)) {
+		error = "File is already open.";
+		return false;
+	}
+	const bool existed = QFileInfo::exists(path);
+	if (existed && !QFileInfo(path).isFile()) {
+		error = "Can't open that file.";
+		return false;
+	}
 	QFile file(path);
-	if (!file.open(QIODevice::ReadOnly)) return {};
-	const QByteArray data = count > 0 ? file.read(count) : file.readAll();
-	return std::string(data.constData(), size_t(data.size()));
+	bool readOnly = false;
+	if (!file.open(QIODevice::ReadWrite)) {
+		if (file.open(QIODevice::ReadOnly)) {
+			readOnly = true;
+		} else {
+			error = existed ? "Can't open that file." : "Can't create that file.";
+			return false;
+		}
+	}
+	file.close();
+	OpenTextFile open;
+	open.position = 0;
+	open.readOnly = readOnly;
+	m_textFiles[path] = open;
+	error.clear();
+	return true;
 }
 
-void ZacCardWindow::closeTextFile(const std::string &) {}
+bool ZacCardWindow::readTextFile(const std::string &name, const TextReadRequest &request,
+		std::string &data, std::string &error) {
+	data.clear();
+	const QString path = resolveTextFile(toQString(name), false);
+	if (path.isEmpty()) {
+		error = "File not open.";
+		return false;
+	}
+	auto entry = m_textFiles.find(path);
+	if (entry == m_textFiles.end()) {
+		error = "File not open.";
+		return false;
+	}
+	QFile file(path);
+	if (!file.open(QIODevice::ReadOnly)) {
+		error = "Can't open that file.";
+		return false;
+	}
+	const qint64 size = file.size();
+	qint64 pos = entry->second.position;
+	if (request.hasStart) {
+		pos = request.start >= 0 ? qint64(request.start) : size + qint64(request.start);
+	}
+	pos = std::clamp<qint64>(pos, 0, size);
+	if (!file.seek(pos)) {
+		error = "Can't read from file.";
+		return false;
+	}
+	const auto untilHere = [&](const QByteArray &chunk, qint64 &take) {
+		take = chunk.size();
+		for (qint64 i = 0; i < chunk.size(); i++) {
+			if (request.until.find(chunk[size_t(i)]) != std::string::npos) {
+				take = i + 1;
+				return true;
+			}
+		}
+		return false;
+	};
+	QByteArray bytes;
+	if (request.hasCount && request.hasUntil && !request.until.empty()) {
+		const qint64 count = std::max<qint64>(0, request.count);
+		while (qint64(bytes.size()) < count) {
+			const QByteArray chunk = file.read(std::min<qint64>(65536, count - qint64(bytes.size())));
+			if (chunk.isEmpty()) break;
+			qint64 take = 0;
+			const bool found = untilHere(chunk, take);
+			bytes.append(chunk.constData(), int(take));
+			if (found) break;
+		}
+	} else if (request.hasCount) {
+		bytes = file.read(std::max<qint64>(0, request.count));
+	} else if (request.hasUntil && !request.until.empty()) {
+		while (true) {
+			const QByteArray chunk = file.read(65536);
+			if (chunk.isEmpty()) break;
+			qint64 take = 0;
+			const bool found = untilHere(chunk, take);
+			bytes.append(chunk.constData(), int(take));
+			if (found) break;
+		}
+	} else {
+		bytes = file.readAll();
+	}
+	entry->second.position = pos + bytes.size();
+	data.reserve(size_t(bytes.size()));
+	for (char c : bytes) data += c == '\0' ? ' ' : c;
+	error.clear();
+	return true;
+}
+
+bool ZacCardWindow::closeTextFile(const std::string &name, std::string &error) {
+	const QString path = resolveTextFile(toQString(name), false);
+	auto entry = path.isEmpty() ? m_textFiles.end() : m_textFiles.find(path);
+	if (entry == m_textFiles.end()) {
+		error = "File not open.";
+		return false;
+	}
+	m_textFiles.erase(entry);
+	error.clear();
+	return true;
+}
 
 std::string ZacCardWindow::openDocument(const std::string &name, const std::string &withApp,
 		bool stackOnly) {

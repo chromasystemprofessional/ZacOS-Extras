@@ -223,9 +223,10 @@ public:
 		const std::string &property, const std::string &value) override;
 	bool answerFile(const std::string &prompt, const std::string &filter,
 		std::string &path) override;
-	bool openTextFile(const std::string &name) override;
-	std::string readTextFile(const std::string &name, int count) override;
-	void closeTextFile(const std::string &name) override;
+	bool openTextFile(const std::string &name, std::string &error) override;
+	bool readTextFile(const std::string &name, const zaccard::hypertalk::TextReadRequest &request,
+		std::string &data, std::string &error) override;
+	bool closeTextFile(const std::string &name, std::string &error) override;
 	std::string openDocument(const std::string &name, const std::string &withApp,
 		bool stackOnly) override;
 	void mousePosition(int &h, int &v) override;
@@ -279,6 +280,8 @@ private:
 	void reportError(const zaccard::hypertalk::Result &result, bool quiet = false);
 	/* A stack file named `name` in this stack's folder or a search folder. */
 	QString findStackFile(const QString &name) const;
+	/* A text file for `open file`/`read from file`/`close file`. */
+	QString resolveTextFile(const QString &name, bool create) const;
 	/* Picture-command windows: lookup by script name (the oldest match),
 	 * creation, updating and removal. */
 	ZacPictureWindow *findPictureWindow(const std::string &name);
@@ -293,6 +296,11 @@ private:
 	QString m_path;
 	std::string m_destination; /* stack being left for during close messages */
 	int m_windowId = 0;
+	struct OpenTextFile {
+		qint64 position = 0;
+		bool readOnly = false;
+	};
+	std::map<QString, OpenTextFile> m_textFiles;
 	bool m_modified = false;
 	std::unique_ptr<zaccard::XcmdClient> m_xcmd;
 	std::unique_ptr<AudioOutput> m_audio;

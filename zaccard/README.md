@@ -285,7 +285,10 @@ at a local copy (test `zaccard-render`).
   - `open` opens stacks, displays PICT files as picture windows, reads text
     files with `open file`/`read from file`/`close file`, and explains that
     standalone classic Mac applications (such as Farallon MediaTracks
-    tutorials) cannot run in ZacCard.
+    tutorials) cannot run in ZacCard.  Text-file streams track their read
+    position per open file; `read` supports `at` (including negative offsets
+    from the end), `for`, and `until` (single character or constant,
+    including the delimiter in `it`), and errors go into `the result`.
   - `convert` changes dates and times between `seconds`, `dateItems`,
     short/long/abbreviated dates and times, and date+time pairs, with an
     optional `from` format. Container and chunk input is written back in

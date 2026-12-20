@@ -87,6 +87,16 @@ struct ObjectSpec {
 	std::shared_ptr<ObjectSpec> owner;
 };
 
+/* Options for HyperTalk's `read from file` command. */
+struct TextReadRequest {
+	bool hasStart = false;
+	long long start = 0; /* >= 0 from start, < 0 from end */
+	bool hasCount = false;
+	long long count = 0;
+	bool hasUntil = false;
+	std::string until; /* stop after first char in this set; empty = eof */
+};
+
 class Host {
 public:
 	virtual ~Host() = default;
@@ -259,13 +269,25 @@ public:
 		(void)prompt; (void)filter; (void)path;
 		return false;
 	}
-	/* `open file` / `read from file` / `close file`: a file opened for reading. */
-	virtual bool openTextFile(const std::string &name) { (void)name; return false; }
-	virtual std::string readTextFile(const std::string &name, int count) {
-		(void)name; (void)count;
-		return {};
+	/* `open file` / `read from file` / `close file`: a text file stream.
+	 * `error` becomes the HyperTalk `the result` on failure. */
+	virtual bool openTextFile(const std::string &name, std::string &error) {
+		(void)name;
+		error = "Can't open that file.";
+		return false;
 	}
-	virtual void closeTextFile(const std::string &name) { (void)name; }
+	virtual bool readTextFile(const std::string &name, const TextReadRequest &request,
+			std::string &data, std::string &error) {
+		(void)name; (void)request;
+		data.clear();
+		error = "File not open.";
+		return false;
+	}
+	virtual bool closeTextFile(const std::string &name, std::string &error) {
+		(void)name;
+		error = "File not open.";
+		return false;
+	}
 	/* `open <document>`: open a stack, picture, or other file. Returns the
 	 * HyperTalk result (empty on success). */
 	virtual std::string openDocument(const std::string &name, const std::string &withApp,

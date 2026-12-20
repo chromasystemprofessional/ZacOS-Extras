@@ -1140,6 +1140,54 @@ int main(int argc, char **argv) {
 		const QImage colored = renderer.render(0, RenderState());
 		CHECK((colored.pixel(310, 210) & 0xFFFFFF) == 0xFF0000);
 	}
+	/* HyperTalk text-file streams use the real window host: open, read with
+	 * until/at/for, close, and open creates a missing file. */
+	{
+		const QString textPath = dir.path() + "/stream.txt";
+		const QString createdPath = dir.path() + "/created.txt";
+		QFile textFile(textPath);
+		CHECK(textFile.open(QIODevice::WriteOnly));
+		textFile.write("alpha\tbeta\rgamma");
+		textFile.close();
+		StackOptions options;
+		const std::string streamPath = textPath.toStdString();
+		const std::string newPath = createdPath.toStdString();
+		options.stackScript =
+			"on ReadStream\r"
+			"  open file \"" + streamPath + "\"\r"
+			"  read from file \"" + streamPath + "\" until tab\r"
+			"  put it into a\r"
+			"  read from file \"" + streamPath + "\" at 6 for 5\r"
+			"  put it into b\r"
+			"  read from file \"" + streamPath + "\" until eof\r"
+			"  put a & \"|\" & b & \"|\" & it into msg\r"
+			"  close file \"" + streamPath + "\"\r"
+			"end ReadStream\r"
+			"on CreateStream\r"
+			"  open file \"" + newPath + "\"\r"
+			"  put the result into r\r"
+			"  close file \"" + newPath + "\"\r"
+			"  put r into msg\r"
+			"end CreateStream";
+		const Bytes bytes = buildStack(options);
+		const QString stackPath = dir.path() + "/FileStreams.stack";
+		QFile stackFile(stackPath);
+		CHECK(stackFile.open(QIODevice::WriteOnly));
+		stackFile.write(reinterpret_cast<const char *>(bytes.data()), qint64(bytes.size()));
+		stackFile.close();
+		ZacCardWindow *streamWindow = ZacCardWindow::open(stackPath);
+		CHECK(streamWindow != nullptr);
+		if (streamWindow) {
+			CHECK(streamWindow->runMessageBox("ReadStream").ok);
+			CHECK(MessageBox::instance()->text() == "alpha\t|beta |gamma");
+			CHECK(streamWindow->runMessageBox("CreateStream").ok);
+			CHECK(MessageBox::instance()->text().isEmpty());
+			CHECK(QFile::exists(createdPath));
+			streamWindow->close();
+			QApplication::processEvents();
+		}
+	}
+
 	w->close();
 	QApplication::processEvents();
 	if (failures) {

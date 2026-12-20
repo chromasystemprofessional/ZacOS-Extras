@@ -83,6 +83,9 @@ struct MockHost : Host {
 	std::string putMenuItem, putMenuMessage;
 	int putMenuMode = 0;
 	std::string fileContent;
+	std::map<std::string, std::string> textFiles;
+	std::map<std::string, size_t> textFilePositions;
+	std::string openTextError, readTextError, closeTextError;
 	bool openedTextFile = false, closedTextFile = false;
 	std::vector<std::string> inUse;
 	std::vector<ObjectRef> libraryRefs;
@@ -296,14 +299,51 @@ struct MockHost : Host {
 		openedStackOnly = stackOnly;
 		return openDocumentResult;
 	}
-	bool openTextFile(const std::string &) override {
+	bool openTextFile(const std::string &name, std::string &error) override {
 		openedTextFile = true;
+		if (!openTextError.empty()) { error = openTextError; return false; }
+		if (textFilePositions.count(name)) { error = "File is already open."; return false; }
+		textFilePositions[name] = 0;
+		error.clear();
 		return true;
 	}
-	std::string readTextFile(const std::string &, int count) override {
-		return count > 0 ? fileContent.substr(0, size_t(count)) : fileContent;
+	bool readTextFile(const std::string &name, const TextReadRequest &request,
+			std::string &data, std::string &error) override {
+		data.clear();
+		if (!readTextError.empty()) { error = readTextError; return false; }
+		auto entry = textFilePositions.find(name);
+		if (entry == textFilePositions.end()) { error = "File not open."; return false; }
+		const auto contentEntry = textFiles.find(name);
+		const std::string &content = contentEntry != textFiles.end() ? contentEntry->second : fileContent;
+		const long long size = (long long)content.size();
+		long long pos = (long long)entry->second;
+		if (request.hasStart) pos = request.start >= 0 ? request.start : size + request.start;
+		pos = std::clamp<long long>(pos, 0, size);
+		long long end = size;
+		if (request.hasCount) end = std::min<long long>(size, pos + std::max<long long>(0, request.count));
+		if (request.hasUntil && !request.until.empty()) {
+			for (long long i = pos; i < end; i++) {
+				if (request.until.find(content[size_t(i)]) != std::string::npos) {
+					end = i + 1;
+					break;
+				}
+			}
+		}
+		data = content.substr(size_t(pos), size_t(end - pos));
+		for (char &c : data) if (c == '\0') c = ' ';
+		entry->second = size_t(end);
+		error.clear();
+		return true;
 	}
-	void closeTextFile(const std::string &) override { closedTextFile = true; }
+	bool closeTextFile(const std::string &name, std::string &error) override {
+		closedTextFile = true;
+		if (!closeTextError.empty()) { error = closeTextError; return false; }
+		auto entry = textFilePositions.find(name);
+		if (entry == textFilePositions.end()) { error = "File not open."; return false; }
+		textFilePositions.erase(entry);
+		error.clear();
+		return true;
+	}
 	void putMenu(const std::string &, const std::string &item, int mode,
 			const std::string &message) override {
 		putMenuItem = item;
@@ -1000,6 +1040,126 @@ static void testMouseClickAndPicture() {
 	CHECK(host.pictureDepth == 0);
 }
 
+static void testTextFileStreams() {
+	MockHost host;
+	Engine e(host);
+	host.engine = &e;
+
+	/* Reads advance through the open file; until delimiters are included. */
+	host.fileContent = "alpha\tbeta\tgamma\rdelta";
+	host.stackScript =
+		"on readIt\r"
+		"  open file \"CD:Notes\"\r"
+		"  read from file \"CD:Notes\" until tab\r"
+		"  put it into firstPart\r"
+		"  read from file \"CD:Notes\" until tab\r"
+		"  put it into secondPart\r"
+		"  read from file \"CD:Notes\" until return\r"
+		"  put it into thirdPart\r"
+		"  read from file \"CD:Notes\" until eof\r"
+		"  put firstPart & \"|\" & secondPart & \"|\" & thirdPart & \"|\" & it into msg\r"
+		"  close file \"CD:Notes\"\r"
+		"end readIt";
+	Result r = e.send(host.stack(), "readIt");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "alpha\t|beta\t|gamma\r|delta");
+
+	/* at with a positive, zero, or negative offset; the position follows. */
+	host.fileContent = "abcdefghij";
+	host.stackScript =
+		"on offsets\r"
+		"  open file \"CD:Data\"\r"
+		"  read from file \"CD:Data\" at 3 for 4\r"
+		"  put it into a\r"
+		"  read from file \"CD:Data\" at -4 for 2\r"
+		"  put it into b\r"
+		"  read from file \"CD:Data\" at 0 until eof\r"
+		"  put it into c\r"
+		"  read from file \"CD:Data\" for 2\r"
+		"  put a & \"|\" & b & \"|\" & c & \"|\" & it into msg\r"
+		"  close file \"CD:Data\"\r"
+		"end offsets";
+	r = e.send(host.stack(), "offsets");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "defg|gh|abcdefghij|");
+
+	host.stackScript =
+		"on sequential\r"
+		"  open file \"CD:Data\"\r"
+		"  read from file \"CD:Data\" at 2 for 3\r"
+		"  put it into a\r"
+		"  read from file \"CD:Data\" for 2\r"
+		"  put it into b\r"
+		"  read from file \"CD:Data\" until \"i;\"\r"
+		"  put a & \"|\" & b & \"|\" & it into msg\r"
+		"  close file \"CD:Data\"\r"
+		"end sequential";
+	r = e.send(host.stack(), "sequential");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "cde|fg|hi");
+
+	/* until constants and a multi-character set stop after the delimiter. */
+	host.fileContent = "one,two;three\nfour";
+	host.stackScript =
+		"on stops\r"
+		"  open file \"CD:Data\"\r"
+		"  read from file \"CD:Data\" until comma\r"
+		"  put it into a\r"
+		"  read from file \"CD:Data\" until \";:\"\r"
+		"  put it into b\r"
+		"  read from file \"CD:Data\" until linefeed\r"
+		"  put it into c\r"
+		"  read from file \"CD:Data\" until eof\r"
+		"  put a & \"|\" & b & \"|\" & c & \"|\" & it into msg\r"
+		"  close file \"CD:Data\"\r"
+		"end stops";
+	r = e.send(host.stack(), "stops");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "one,|two;|three\n|four");
+
+	/* for N reads consecutive chunks, and NUL bytes come back as spaces. */
+	host.fileContent = std::string("a\0bcdef", 7);
+	host.stackScript =
+		"on chunks\r"
+		"  open file \"CD/Bytes\"\r"
+		"  read from file \"CD/Bytes\" for 2\r"
+		"  put it into a\r"
+		"  read from file \"CD/Bytes\" for 2\r"
+		"  put a & \"|\" & it into msg\r"
+		"  close file \"CD/Bytes\"\r"
+		"end chunks";
+	r = e.send(host.stack(), "chunks");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "a |bc");
+
+	/* Errors go into the result, and opening twice or closing twice fails. */
+	host.fileContent = "hello";
+	host.stackScript =
+		"on errs\r"
+		"  read from file \"CD/Notes\" for 2\r"
+		"  put the result into e1\r"
+		"  open file \"CD/Notes\"\r"
+		"  put the result into e2\r"
+		"  open file \"CD/Notes\"\r"
+		"  put the result into e3\r"
+		"  close file \"CD/Notes\"\r"
+		"  put the result into e4\r"
+		"  close file \"CD/Notes\"\r"
+		"  put the result into e5\r"
+		"  put e1 & \"|\" & e2 & \"|\" & e3 & \"|\" & e4 & \"|\" & e5 into msg\r"
+		"end errs";
+	r = e.send(host.stack(), "errs");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "File not open.||File is already open.||File not open.");
+
+	host.openTextError = "Can't create that file.";
+	host.stackScript = "on badOpen\r  open file \"X\"\r  put the result into msg\rend badOpen";
+	r = e.send(host.stack(), "badOpen");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "Can't create that file.");
+	host.openTextError.clear();
+}
+
 static void testTextWindowVisibleHelper() {
 	MockHost host;
 	Engine e(host);
@@ -1254,6 +1414,7 @@ int main() {
 	testTextWindowVisibleHelper();
 	testLibraryStacks();
 	testConvertCommand();
+	testTextFileStreams();
 	if (failures) {
 		fprintf(stderr, "%d failure(s)\n", failures);
 		return 1;
