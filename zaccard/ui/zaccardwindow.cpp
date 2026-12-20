@@ -4001,6 +4001,7 @@ bool ZacCardWindow::hasMenu(const std::string &name) {
 bool ZacCardWindow::hasWindow(const std::string &name) {
 	const QString wanted = toQString(name);
 	if (findPictureWindow(name)) return true;
+	if (CustomPalette *palette = findCustomPalette(name)) return palette->widget != nullptr;
 	if (wanted.compare("Message Watcher", Qt::CaseInsensitive) == 0
 			|| wanted.compare("Variable Watcher", Qt::CaseInsensitive) == 0
 			|| wanted.compare("Patterns", Qt::CaseInsensitive) == 0) return true;
@@ -4458,6 +4459,7 @@ bool ZacCardWindow::windowVisible(const std::string &name) {
 	if (wanted.compare("Message Watcher", Qt::CaseInsensitive) == 0) return m_messageWatcher && m_messageWatcher->isVisible();
 	if (wanted.compare("Variable Watcher", Qt::CaseInsensitive) == 0) return m_variableWatcher && m_variableWatcher->isVisible();
 	if (wanted.compare("Patterns", Qt::CaseInsensitive) == 0) return m_patternsPalette && m_patternsPalette->isVisible();
+	if (CustomPalette *palette = findCustomPalette(name)) return palette->widget && palette->widget->isVisible();
 	if (m_templatePalette && m_templatePalette->windowTitle().compare(wanted, Qt::CaseInsensitive) == 0) {
 		return m_templatePalette->isVisible();
 	}
@@ -5471,6 +5473,328 @@ void ZacCardWindow::showAddColorPalette() {
 }
 
 namespace {
+class CustomPaletteWidget : public QWidget {
+public:
+	CustomPaletteWidget(const QImage &image, const std::vector<ZacCardWindow::CustomPaletteButton> &buttons,
+			int hiliteMode, int hilited, bool transitory, QWidget *parent)
+		: QWidget(parent, Qt::Tool | Qt::WindowStaysOnTopHint),
+			m_image(image), m_buttons(buttons), m_hiliteMode(hiliteMode),
+			m_hilited(hilited), m_transitory(transitory) {
+		setObjectName("customPaletteWindow");
+		setAttribute(Qt::WA_DeleteOnClose);
+		setFixedSize(image.size());
+	}
+	std::function<void(int)> onCommand;
+	std::function<void()> onClose;
+	int hilitedButton() const { return m_transitory ? -1 : m_hilited; }
+	void setHilitedButton(int value) {
+		if (m_transitory) return;
+		m_hilited = std::clamp(value, 0, int(m_buttons.size()));
+		update();
+	}
+protected:
+	void paintEvent(QPaintEvent *) override {
+		QPainter p(this);
+		p.drawImage(0, 0, m_image);
+		const int highlight = m_transitory ? (m_pressed >= 0 ? m_pressed + 1 : 0) : m_hilited;
+		if (highlight > 0 && highlight <= int(m_buttons.size())) {
+			const QRect r = m_buttons[size_t(highlight - 1)].rect;
+			p.setCompositionMode(QPainter::CompositionMode_Difference);
+			if (m_hiliteMode == 1) {
+				p.setBrush(Qt::NoBrush);
+				p.setPen(QPen(Qt::white, 1));
+				p.drawRect(r.adjusted(0, 0, -1, -1));
+			} else {
+				p.fillRect(r, Qt::white);
+			}
+			p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+		}
+	}
+	void mousePressEvent(QMouseEvent *event) override {
+		if (event->button() != Qt::LeftButton) return;
+		const QPoint pos = event->position().toPoint();
+		m_pressed = -1;
+		for (int i = 0; i < int(m_buttons.size()); i++) {
+			if (m_buttons[size_t(i)].rect.contains(pos)) {
+				m_pressed = i;
+				break;
+			}
+		}
+		update();
+	}
+	void mouseReleaseEvent(QMouseEvent *event) override {
+		if (event->button() != Qt::LeftButton) return;
+		const int pressed = m_pressed;
+		m_pressed = -1;
+		const QPoint pos = event->position().toPoint();
+		if (pressed >= 0 && pressed < int(m_buttons.size())
+				&& m_buttons[size_t(pressed)].rect.contains(pos)) {
+			if (!m_transitory) m_hilited = pressed + 1;
+			update();
+			if (onCommand) onCommand(pressed);
+		} else {
+			update();
+		}
+	}
+	void closeEvent(QCloseEvent *event) override {
+		if (onClose) onClose();
+		QWidget::closeEvent(event);
+	}
+private:
+	QImage m_image;
+	std::vector<ZacCardWindow::CustomPaletteButton> m_buttons;
+	int m_hiliteMode = 0;
+	int m_hilited = 0;
+	bool m_transitory = false;
+	int m_pressed = -1;
+};
+}
+
+ZacCardWindow::CustomPalette *ZacCardWindow::findCustomPalette(const std::string &name) {
+	auto it = m_customPalettes.find(lowerAscii(trimmedAscii(name)));
+	return it == m_customPalettes.end() ? nullptr : &it->second;
+}
+
+void ZacCardWindow::createCustomPaletteWidget(CustomPalette &palette) {
+	if (palette.widget) return;
+	auto *widget = new CustomPaletteWidget(palette.image, palette.buttons, palette.hiliteMode,
+		palette.hilitedButton, palette.type < 0, this);
+	widget->setWindowTitle(toQString(palette.name));
+	const std::string key = lowerAscii(trimmedAscii(palette.name));
+	widget->onCommand = [this, key](int index) {
+		auto it = m_customPalettes.find(key);
+		if (it == m_customPalettes.end()) return;
+		CustomPalette &pal = it->second;
+		if (index < 0 || index >= int(pal.buttons.size())) return;
+		const std::string message = pal.buttons[size_t(index)].message;
+		ZacCardWindow *target = ZacCardWindow::active();
+		if (!target) target = this;
+		if (!message.empty()) target->runMessageBox(message);
+	};
+	widget->onClose = [this, key] {
+		auto it = m_customPalettes.find(key);
+		if (it == m_customPalettes.end()) return;
+		const std::string name = it->second.name;
+		const int id = it->second.windowId;
+		if (auto *cw = static_cast<CustomPaletteWidget *>(it->second.widget.data())) {
+			it->second.hilitedButton = cw->hilitedButton();
+		}
+		it->second.widget = nullptr;
+		sendMessage(thisCard(), "closePalette", { name, std::to_string(id) }, true);
+	};
+	QObject::connect(widget, &QObject::destroyed, this, [this, key] {
+		auto it = m_customPalettes.find(key);
+		if (it != m_customPalettes.end()) it->second.widget = nullptr;
+	});
+	palette.widget = widget;
+}
+
+bool ZacCardWindow::showCustomPalette(const std::string &name, int x, int y, bool hasPoint) {
+	const std::string key = lowerAscii(trimmedAscii(name));
+	CustomPalette *existing = findCustomPalette(name);
+	if (!existing) {
+		const Resource *plte = m_stack->resources.findNamed(fourCC("PLTE"), name);
+		if (!plte) {
+			char *end = nullptr;
+			const long id = std::strtol(name.c_str(), &end, 10);
+			if (end && *end == 0 && end != name.c_str()) {
+				plte = m_stack->resources.find(fourCC("PLTE"), int(id));
+			}
+		}
+		if (!plte) {
+			for (ZacCardWindow *w : s_inUse) {
+				if (!w || w == this) continue;
+				plte = w->m_stack->resources.findNamed(fourCC("PLTE"), name);
+				if (plte) break;
+			}
+		}
+		if (!plte) {
+			for (ZacCardWindow *w : s_windows) {
+				if (!w || w == this) continue;
+				plte = w->m_stack->resources.findNamed(fourCC("PLTE"), name);
+				if (plte) break;
+			}
+		}
+		if (!plte || plte->data.size() < 24) return false;
+		const Bytes &data = plte->data;
+		Reader r(data);
+		if (r.u16(0) != 0) return false;
+		CustomPalette palette;
+		palette.name = name;
+		palette.type = r.s16(4);
+		palette.hiliteMode = r.u16(6);
+		palette.pictId = r.u16(8);
+		const int vOffset = r.u16(10), hOffset = r.u16(12);
+		const int buttonCount = r.u16(22);
+		size_t pos = 24;
+		for (int i = 0; i < buttonCount; i++) {
+			if (!r.has(pos, 11)) break;
+			const size_t start = pos;
+			const int top = r.u16(pos), left = r.u16(pos + 2);
+			const int bottom = r.u16(pos + 4), right = r.u16(pos + 6);
+			pos += 8;
+			pos += 2; /* reserved */
+			const int length = r.u8(pos++);
+			if (!r.has(pos, size_t(length))) break;
+			CustomPaletteButton button;
+			button.rect = QRect(left - hOffset, top - vOffset,
+				std::max(0, right - left), std::max(0, bottom - top));
+			button.message.assign(reinterpret_cast<const char *>(data.data() + pos), size_t(length));
+			pos += size_t(length);
+			if ((pos - start) % 2) pos++;
+			palette.buttons.push_back(std::move(button));
+		}
+		const Resource *pict = nullptr;
+		if (palette.pictId) pict = m_stack->resources.find(fourCC("PICT"), palette.pictId);
+		if (!pict) pict = m_stack->resources.findNamed(fourCC("PICT"), name);
+		if (!pict) {
+			for (ZacCardWindow *w : s_inUse) {
+				if (!w || w == this) continue;
+				if (palette.pictId) pict = w->m_stack->resources.find(fourCC("PICT"), palette.pictId);
+				if (!pict) pict = w->m_stack->resources.findNamed(fourCC("PICT"), name);
+				if (pict) break;
+			}
+		}
+		if (!pict) {
+			for (ZacCardWindow *w : s_windows) {
+				if (!w || w == this) continue;
+				if (palette.pictId) pict = w->m_stack->resources.find(fourCC("PICT"), palette.pictId);
+				if (!pict) pict = w->m_stack->resources.findNamed(fourCC("PICT"), name);
+				if (pict) break;
+			}
+		}
+		if (!pict) return false;
+		palette.image = decodePict(QByteArray(reinterpret_cast<const char *>(pict->data.data()),
+			qsizetype(pict->data.size())));
+		if (palette.image.isNull()) return false;
+		palette.hilitedButton = palette.type > 0 ? palette.type : 0;
+		if (palette.hilitedButton > int(palette.buttons.size())) palette.hilitedButton = 0;
+		palette.windowId = 9000 + int(m_customPalettes.size());
+		palette.lastLoc = QPoint(10, 20);
+		existing = &m_customPalettes.emplace(key, std::move(palette)).first->second;
+	}
+	const bool wasVisible = existing->widget && existing->widget->isVisible();
+	createCustomPaletteWidget(*existing);
+	if (hasPoint) existing->lastLoc = QPoint(x, y);
+	const QPoint origin = m_view ? m_view->mapToGlobal(QPoint(0, 0))
+		: mapToGlobal(QPoint(0, 0));
+	existing->widget->move(origin + existing->lastLoc);
+	existing->widget->show();
+	existing->widget->raise();
+	if (!wasVisible) {
+		sendMessage(thisCard(), "openPalette", { existing->name,
+			std::to_string(existing->windowId) }, true);
+	}
+	return true;
+}
+
+void ZacCardWindow::closeCustomPalette(const std::string &key) {
+	auto it = m_customPalettes.find(key);
+	if (it == m_customPalettes.end()) return;
+	CustomPalette &palette = it->second;
+	if (auto *widget = static_cast<CustomPaletteWidget *>(palette.widget.data())) {
+		palette.hilitedButton = widget->hilitedButton();
+		palette.widget = nullptr;
+		widget->hide();
+		widget->deleteLater();
+	}
+	sendMessage(thisCard(), "closePalette", { palette.name,
+		std::to_string(palette.windowId) }, true);
+}
+
+bool ZacCardWindow::customPaletteProperty(const std::string &name, const std::string &rawProp,
+		std::string &value) {
+	CustomPalette *palette = findCustomPalette(name);
+	if (!palette) return false;
+	const std::string prop = lowerAscii(rawProp);
+	auto widget = static_cast<CustomPaletteWidget *>(palette->widget.data());
+	if (prop == "buttoncount") {
+		value = std::to_string(palette->buttons.size());
+	} else if (prop == "commands") {
+		std::string commands;
+		for (size_t i = 0; i < palette->buttons.size(); i++) {
+			if (i) commands += "\r";
+			commands += palette->buttons[i].message;
+		}
+		value = commands;
+	} else if (prop == "hilitedbutton") {
+		value = std::to_string(widget ? widget->hilitedButton() : palette->hilitedButton);
+	} else if (prop == "properties") {
+		value = "buttonCount,commands,hilitedButton,properties,rect,loc,visible";
+	} else if (prop == "visible") {
+		value = widget && widget->isVisible() ? "true" : "false";
+	} else if (prop == "rect" || prop == "rectangle" || prop == "loc" || prop == "location") {
+		QPoint pos = palette->lastLoc;
+		QSize size = palette->image.size();
+		if (widget) {
+			const QPoint origin = m_view ? m_view->mapToGlobal(QPoint(0, 0))
+				: mapToGlobal(QPoint(0, 0));
+			pos = widget->mapToGlobal(QPoint(0, 0)) - origin;
+			size = widget->size();
+		}
+		if (prop == "loc" || prop == "location") {
+			value = std::to_string(pos.x()) + "," + std::to_string(pos.y());
+		} else {
+			value = std::to_string(pos.x()) + "," + std::to_string(pos.y()) + ","
+				+ std::to_string(pos.x() + size.width()) + ","
+				+ std::to_string(pos.y() + size.height());
+		}
+	} else {
+		return false;
+	}
+	return true;
+}
+
+bool ZacCardWindow::setCustomPaletteProperty(const std::string &name, const std::string &rawProp,
+		const std::string &value, std::string &error) {
+	CustomPalette *palette = findCustomPalette(name);
+	if (!palette) return false;
+	const std::string prop = lowerAscii(rawProp);
+	if (prop == "visible") {
+		if (value == "true" || value == "1" || value == "yes") showWindow(name);
+		else hideWindow(name);
+		return true;
+	}
+	if (prop == "hilitedbutton") {
+		double n = 0;
+		if (toNumber(value, n)) {
+			const int number = int(n);
+			palette->hilitedButton = std::clamp(number, 0, int(palette->buttons.size()));
+			if (auto *widget = static_cast<CustomPaletteWidget *>(palette->widget.data())) {
+				widget->setHilitedButton(palette->hilitedButton);
+			}
+		}
+		return true;
+	}
+	if (prop == "loc" || prop == "location" || prop == "rect" || prop == "rectangle") {
+		QPoint pos = palette->lastLoc;
+		if (prop == "loc" || prop == "location") {
+			std::vector<int> n;
+			if (!parseInts(value, n) || n.size() < 2) {
+				error = "Expected a point here.";
+				return true;
+			}
+			pos = QPoint(n[0], n[1]);
+		} else {
+			QRect r;
+			if (!parsePictureRect(value, r)) {
+				error = "Expected a rectangle here.";
+				return true;
+			}
+			pos = r.topLeft();
+		}
+		palette->lastLoc = pos;
+		if (palette->widget) {
+			const QPoint origin = m_view ? m_view->mapToGlobal(QPoint(0, 0))
+				: mapToGlobal(QPoint(0, 0));
+			palette->widget->move(origin + pos);
+		}
+		return true;
+	}
+	return false;
+}
+
+namespace {
 class PatternButton : public QPushButton {
 public:
 	PatternButton(int number, QWidget *parent) : QPushButton(parent), pattern(number) {
@@ -6013,6 +6337,11 @@ bool ZacCardWindow::setWatcherWindowProperty(const std::string &name,
 	return false;
 }
 
+bool ZacCardWindow::showPalette(const std::string &name, int x, int y, bool hasPoint) {
+	if (showPowerPalette(name)) return true;
+	return showCustomPalette(name, x, y, hasPoint);
+}
+
 bool ZacCardWindow::showPowerPalette(const std::string &name) {
 	const QString which = QString::fromStdString(name).trimmed();
 	if (which.compare("Super Grouper", Qt::CaseInsensitive) == 0) {
@@ -6381,6 +6710,7 @@ bool ZacCardWindow::windowProperty(const std::string &window, const std::string 
 		else value = {};
 		return true;
 	}
+	if (customPaletteProperty(window, property, value)) return true;
 	if (watcherWindowProperty(window, property, value)) return true;
 	if (!m_xcmd || !m_xcmd->running()) return false;
 	bool found = false;
@@ -6448,6 +6778,7 @@ bool ZacCardWindow::setWindowProperty(const std::string &window, const std::stri
 		syncPictureWindow(*picture);
 		return true;
 	}
+	if (setCustomPaletteProperty(window, property, value, error)) return true;
 	if (setWatcherWindowProperty(window, property, value, error)) return true;
 	if (!m_xcmd || !m_xcmd->running()) return false;
 	if (!hasWindow(window)) {
@@ -7657,6 +7988,12 @@ void ZacCardWindow::showWindow(const std::string &name) {
 		updatePatternsPalette();
 		m_patternsPalette->show();
 		m_patternsPalette->raise();
+	} else if (CustomPalette *palette = findCustomPalette(name)) {
+		createCustomPaletteWidget(*palette);
+		if (palette->widget) {
+			palette->widget->show();
+			palette->widget->raise();
+		}
 	} else if (m_addColorPalette && wanted.compare("AddColor", Qt::CaseInsensitive) == 0) {
 		m_addColorPalette->show();
 		m_addColorPalette->raise();
@@ -7692,6 +8029,8 @@ void ZacCardWindow::hideWindow(const std::string &name) {
 		if (m_variableWatcher) m_variableWatcher->hide();
 	} else if (wanted.compare("Patterns", Qt::CaseInsensitive) == 0) {
 		if (m_patternsPalette) m_patternsPalette->hide();
+	} else if (CustomPalette *palette = findCustomPalette(name)) {
+		if (palette->widget) palette->widget->hide();
 	} else if (m_addColorPalette && wanted.compare("AddColor", Qt::CaseInsensitive) == 0) {
 		m_addColorPalette->hide();
 		m_addColorActive = false;
@@ -7753,6 +8092,8 @@ void ZacCardWindow::closeWindow(const std::string &name) {
 			m_patternsPalette->deleteLater();
 		}
 		m_patternsPalette = nullptr;
+	} else if (findCustomPalette(name)) {
+		closeCustomPalette(lowerAscii(trimmedAscii(name)));
 	} else if (m_addColorPalette && wanted.compare("AddColor", Qt::CaseInsensitive) == 0) {
 		m_addColorPalette->hide();
 		m_addColorPalette->deleteLater();

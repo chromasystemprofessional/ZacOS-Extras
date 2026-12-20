@@ -220,6 +220,11 @@ public:
 	}
 	/* `palette "Super Grouper"` and `palette "Window Mgr."`. */
 	virtual bool showPowerPalette(const std::string &name) { (void)name; return false; }
+	/* `palette name, point`: built-in palettes or a PLTE/PICT resource. */
+	virtual bool showPalette(const std::string &name, int x, int y, bool hasPoint) {
+		(void)x; (void)y; (void)hasPoint;
+		return showPowerPalette(name);
+	}
 	/* AddColor selector and its comma-separated arguments.  The return
 	 * value becomes HyperCard's `the result`. */
 	virtual std::string addColor(const std::string &selector,

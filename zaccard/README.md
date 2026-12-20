@@ -358,8 +358,11 @@ at a local copy (test `zaccard-render`).
   - `push recent card` keeps the current card, and the commands original
     stacks use while opening — `choose`, and `start`/`stop using` — are
     accepted; screen locking is a no-op. `palette` shows the native Super
-    Grouper and Window Manager palettes and accepts other palette names
-    (custom PLTE/PICT palettes are not drawn) and optional point arguments.
+    Grouper and Window Manager palettes, and opens custom PLTE/PICT palette
+    resources (with optional point placement): the PICT image is displayed,
+    invisible PLTE buttons run their HyperTalk commands, `openPalette`/
+    `closePalette` are sent, and `buttonCount`, `commands`, `hilitedButton`,
+    `properties`, `rect`, `loc` and `visible` window properties work.
   - `visual [effect]` queues transitions for the next `go`: dissolve,
     checkerboard, wipes, pushes, scrolls, iris, barn door, venetian blinds,
     zoom and shrink/stretch effects, optionally to black, white, gray or the
@@ -440,11 +443,11 @@ at a local copy (test `zaccard-render`).
   Stop controls; the `debugger`, `messageWatcher`, `variableWatcher` and
   `traceDelay` properties keep their values (traceDelay is not applied to
   stepping). `edit script of object` opens the object's Info box for its
-  script. `palette` opens the native
-  Super Grouper and Window Manager palettes and accepts other palette
-  names and points as no-ops; `start`/`stop using` are accepted, as is
-  screen locking. `choose` switches ZacCard's tool. `doMenu` drives a
-  stack's own menu and the common built-in card commands.
+  script. `palette` opens the native Super Grouper and Window Manager
+  palettes as well as custom PLTE/PICT palettes; unknown palette names are
+  no-ops. `start`/`stop using` are accepted, as is screen locking. `choose`
+  switches ZacCard's tool. `doMenu` drives a stack's own menu and the common
+  built-in card commands.
 - `picture` decodes PICT v1/v2 bitmaps, indexed and direct-colour PixMaps
   (including font-name, line-justify, glyph-state and reserved opcodes),
   and edited pictures are encoded as direct-colour v2 PICTs; AddColor

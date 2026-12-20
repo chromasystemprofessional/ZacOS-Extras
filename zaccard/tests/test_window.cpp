@@ -2409,6 +2409,105 @@ int main(int argc, char **argv) {
 		}
 	}
 
+	/* Custom PLTE/PICT palettes: palette command opens the picture, its
+	 * invisible buttons run their HyperTalk commands and window properties
+	 * expose buttonCount, commands and hilitedButton. */
+	{
+		StackOptions options;
+		options.stackScript =
+			"on openStack\r"
+			"end openStack\r"
+			"on openPalette paletteName,paletteID\r"
+			"  put \"open:\" & paletteName into msg\r"
+			"end openPalette\r"
+			"on closePalette paletteName,paletteID\r"
+			"  put \"close:\" & paletteName into msg\r"
+			"end closePalette";
+		const Bytes raw = buildStack(options);
+		const QString path = dir.path() + "/CustomPalette.stack";
+		QFile file(path);
+		CHECK(file.open(QIODevice::WriteOnly));
+		file.write(reinterpret_cast<const char *>(raw.data()), qint64(raw.size()));
+		file.close();
+		ZacCardWindow *pl = ZacCardWindow::open(path);
+		CHECK(pl != nullptr);
+		if (pl) {
+			QImage paletteImage(80, 40, QImage::Format_RGB32);
+			paletteImage.fill(qRgb(255, 255, 255));
+			paletteImage.setPixel(12, 12, qRgb(255, 0, 0));
+			const QByteArray pictBytes = encodePict(paletteImage, false);
+			pl->stack().resources.set(fourCC("PICT"), 501, "MyPalette",
+				Bytes(pictBytes.begin(), pictBytes.end()));
+			QByteArray plte;
+			putPict16(plte, 0);      /* version */
+			putPict16(plte, 2054);   /* WDEF */
+			putPict16(plte, 0);      /* persistent highlight */
+			putPict16(plte, 0);      /* hilite mode */
+			putPict16(plte, 501);    /* PICT ID */
+			putPict16(plte, 0);      /* V offset */
+			putPict16(plte, 0);      /* H offset */
+			putPict32(plte, 0);      /* reserved */
+			putPict32(plte, 0);      /* refCon */
+			putPict16(plte, 2);      /* button count */
+			auto addButton = [&](int top, int left, int bottom, int right,
+					const char *message) {
+				putPict16(plte, quint16(top));
+				putPict16(plte, quint16(left));
+				putPict16(plte, quint16(bottom));
+				putPict16(plte, quint16(right));
+				putPict16(plte, 0); /* reserved */
+				const QByteArray text(message);
+				plte.append(char(text.size()));
+				plte.append(text);
+				if ((8 + 2 + 1 + text.size()) % 2) plte.append(char(0));
+			};
+			addButton(10, 10, 30, 40, "  put \"one\" into msg");
+			addButton(10, 40, 30, 70, "  put \"two\" into msg");
+			pl->stack().resources.set(fourCC("PLTE"), 501, "MyPalette",
+				Bytes(plte.begin(), plte.end()));
+
+			CHECK(pl->runMessageBox("palette \"MyPalette\",\"20,30\"").ok);
+			CHECK(pl->hasWindow("MyPalette"));
+			CHECK(pl->windowVisible("MyPalette"));
+			CHECK(pl->messageBox() == "open:MyPalette");
+			QWidget *paletteWidget = nullptr;
+			for (QWidget *top : QApplication::topLevelWidgets()) {
+				if (top->objectName() == "customPaletteWindow"
+						&& top->windowTitle() == "MyPalette") paletteWidget = top;
+			}
+			CHECK(paletteWidget != nullptr && paletteWidget->isVisible());
+			if (paletteWidget) {
+				CHECK(paletteWidget->size() == QSize(80, 40));
+				CHECK(pl->runMessageBox("the buttonCount of window \"MyPalette\"").value == "2");
+				CHECK(pl->runMessageBox("the commands of window \"MyPalette\"").value
+					.find("one") != std::string::npos);
+				CHECK(pl->runMessageBox("the hilitedButton of window \"MyPalette\"").value == "0");
+				click(paletteWidget, QPoint(20, 20));
+				CHECK(pl->messageBox() == "one");
+				click(paletteWidget, QPoint(50, 20));
+				CHECK(pl->messageBox() == "two");
+				CHECK(pl->runMessageBox("the hilitedButton of window \"MyPalette\"").value == "2");
+				CHECK(pl->runMessageBox("set the hilitedButton of window \"MyPalette\" to 1").ok);
+				CHECK(pl->runMessageBox("the hilitedButton of window \"MyPalette\"").value == "1");
+				CHECK(pl->runMessageBox("hide window \"MyPalette\"").ok);
+				CHECK(!pl->windowVisible("MyPalette"));
+				CHECK(pl->runMessageBox("show window \"MyPalette\"").ok);
+				CHECK(pl->windowVisible("MyPalette"));
+			}
+			CHECK(pl->runMessageBox("close window \"MyPalette\"").ok);
+			QApplication::processEvents();
+			CHECK(pl->messageBox() == "close:MyPalette");
+			CHECK(!pl->hasWindow("MyPalette"));
+			CHECK(pl->runMessageBox("palette \"MyPalette\"").ok);
+			CHECK(pl->hasWindow("MyPalette"));
+			CHECK(pl->windowVisible("MyPalette"));
+			CHECK(pl->runMessageBox("close window \"MyPalette\"").ok);
+			QApplication::processEvents();
+			pl->close();
+			QApplication::processEvents();
+		}
+	}
+
 	/* Protect Stack passwords and Private Access: the dialog sets a
 	 * password, the saved stack is encrypted, and opening prompts for the
 	 * password (or accepts it directly). */

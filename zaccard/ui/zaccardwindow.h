@@ -199,6 +199,7 @@ public:
 		int x, int y) override;
 	void showGeneralPalette(const std::string &center, int x, int y) override;
 	bool showPowerPalette(const std::string &name) override;
+	bool showPalette(const std::string &name, int x, int y, bool hasPoint) override;
 	std::string addColor(const std::string &selector,
 		const std::vector<std::string> &args) override;
 	bool hasExternal(const std::string &name, bool function) override;
@@ -403,6 +404,33 @@ private:
 	QWidget *m_windowManager = nullptr;
 	QWidget *m_addColorPalette = nullptr;
 	QWidget *m_patternsPalette = nullptr;
+public:
+	struct CustomPaletteButton {
+		QRect rect;
+		std::string message;
+	};
+private:
+	struct CustomPalette {
+		std::string name;
+		int windowId = 0;
+		int type = 0;
+		int hiliteMode = 0;
+		int pictId = 0;
+		QImage image;
+		std::vector<CustomPaletteButton> buttons;
+		int hilitedButton = 0;
+		QPoint lastLoc = QPoint(10, 20);
+		QPointer<QWidget> widget;
+	};
+	std::map<std::string, CustomPalette> m_customPalettes;
+	CustomPalette *findCustomPalette(const std::string &name);
+	bool showCustomPalette(const std::string &name, int x, int y, bool hasPoint);
+	void createCustomPaletteWidget(CustomPalette &palette);
+	void closeCustomPalette(const std::string &key);
+	bool customPaletteProperty(const std::string &name, const std::string &prop,
+		std::string &value);
+	bool setCustomPaletteProperty(const std::string &name, const std::string &prop,
+		const std::string &value, std::string &error);
 	void ensurePatternsPalette();
 	void updatePatternsPalette();
 	void editPattern(int pattern);

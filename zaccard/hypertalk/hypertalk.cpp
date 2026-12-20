@@ -3710,11 +3710,22 @@ struct Engine::Impl {
 		 * NewPalette windows. */
 		if (name == "palette") {
 			const std::string which = expression(c, f);
-			if (c.accept(",") && !c.atEnd()) (void)expression(c, f);
+			int x = 0, y = 0;
+			bool hasPoint = false;
+			if (c.accept(",") && !c.atEnd()) {
+				const std::string point = expression(c, f);
+				const size_t comma = point.find(',');
+				double px = 0, py = 0;
+				if (comma != std::string::npos
+						&& toNumber(point.substr(0, comma), px)
+						&& toNumber(point.substr(comma + 1), py)) {
+					x = int(px);
+					y = int(py);
+					hasPoint = true;
+				}
+			}
 			endOfCommand(c, name);
-			/* Custom PLTE/PICT palettes (Navigator, ClickPoints, ...) are
-			 * not drawn; native palettes show their window. */
-			(void)host.showPowerPalette(which);
+			(void)host.showPalette(which, x, y, hasPoint);
 			e.m_result = "";
 			return Flow::Normal;
 		}
