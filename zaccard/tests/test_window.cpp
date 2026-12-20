@@ -886,6 +886,47 @@ int main(int argc, char **argv) {
 	CHECK(w->runMessageBox("the value of the selectedLine").value == "First card");
 	CHECK(w->runMessageBox("select empty").ok);
 	CHECK(w->runMessageBox("the selectedLine").value.empty());
+	CHECK(w->runMessageBox("the selectedLine of bg field \"Title\"").value.empty());
+	/* List field selection records explicit selectedLine/selectedText. */
+	CHECK(w->runMessageBox("select line 1 of bg field \"Title\"").ok);
+	CHECK(w->runMessageBox("the selectedLine of bg field \"Title\"").value
+		== "line 1 of bkgnd field id 1");
+	CHECK(w->runMessageBox("the selectedText of bg field \"Title\"").value == "First card");
+	/* Popup buttons select menu lines and report the chosen line. */
+	{
+		StackOptions pop;
+		pop.stackScript = "on openStack\rend openStack";
+		pop.firstCardScript = "on mouseUp\rend mouseUp";
+		pop.extraFirstCardParts = {
+			{ true, 5, 0, { 20, 20, 40, 160 }, 0, 0x26, 0, "Maps", "" },
+		};
+		const Bytes popBytes = buildStack(pop);
+		const QString popPath = dir.path() + "/Popup.stack";
+		QFile popFile(popPath);
+		CHECK(popFile.open(QIODevice::WriteOnly));
+		popFile.write(reinterpret_cast<const char *>(popBytes.data()), qint64(popBytes.size()));
+		popFile.close();
+		ZacCardWindow *pw = ZacCardWindow::open(popPath);
+		CHECK(pw != nullptr);
+		if (pw) {
+			CHECK(pw->runMessageBox("set style of card button \"Maps\" to popup").ok);
+			CHECK(pw->runMessageBox("set text of card button \"Maps\" to \"Alpha\" & return & \"Beta\" & return & \"Gamma\"").ok);
+			CHECK(pw->runMessageBox("select line 2 of card button \"Maps\"").ok);
+			const Part *maps = pw->card().part(5);
+			CHECK(maps != nullptr && maps->style == PartStyle::Popup);
+			CHECK(maps && maps->selectedLine == 2);
+			CHECK(pw->runMessageBox("the selectedLine of card button \"Maps\"").value
+				== "line 2 of card button id 5");
+			CHECK(pw->runMessageBox("the selectedText of card button \"Maps\"").value == "Beta");
+			/* delete removes parts (and their text) on the current layer. */
+			CHECK(pw->runMessageBox("delete card button \"Maps\"").ok);
+			CHECK(pw->card().part(5) == nullptr);
+			CHECK(pw->runMessageBox("delete background field \"Title\"").ok);
+			CHECK(pw->background().part(1) == nullptr);
+			pw->close();
+			QApplication::processEvents();
+		}
+	}
 	/* "is within" is a point inside a rectangle. */
 	CHECK(w->runMessageBox("put \"5,5\" is within \"0,0,10,10\" into msg").ok);
 	CHECK(MessageBox::instance()->text() == "true");

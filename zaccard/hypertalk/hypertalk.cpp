@@ -2970,6 +2970,20 @@ struct Engine::Impl {
 					store(k, f, chunkPut(text, spec.type, from, to, "", 0, delimiter()), 0);
 					return Flow::Normal;
 				}
+				/* `delete [card|background] button|field ...`: remove the
+				 * part from the current card or background. */
+				ObjectRef part;
+				if (objectReference(c, f, part, false)
+						&& (part.kind == ObjectRef::Kind::Button
+							|| part.kind == ObjectRef::Kind::Field)) {
+					endOfCommand(c, name);
+					std::string error;
+					if (!host.deletePart(part, error)) {
+						fail(error.empty() ? "ZacCard can't delete that part." : error);
+					}
+					e.m_result = "";
+					return Flow::Normal;
+				}
 			}
 		}
 		if (name == "domenu") {
@@ -3132,6 +3146,14 @@ struct Engine::Impl {
 			};
 			const int line = lineAt(startOffset);
 			const int lineTo = endOffset > startOffset ? lineAt(endOffset - 1) : line;
+			if (k.part.kind == ObjectRef::Kind::Button) {
+				/* select line N of popup button: choose one menu item; it does
+				 * not become a field text selection. */
+				if (!k.chunks.empty() && !textOnly && !before && !after) {
+					host.selectPartLine(k.part, line, lineTo);
+				}
+				return Flow::Normal;
+			}
 			e.m_selectionPart = k.part;
 			e.m_selectionLine = line;
 			e.m_selectionText = (before || after) ? std::string()

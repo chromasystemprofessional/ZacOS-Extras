@@ -260,7 +260,9 @@ at a local copy (test `zaccard-render`).
   - `go`, `answer` (including `answer file`), `ask`, `put`, `get`,
     `add`/`subtract`/`multiply`/`divide`, `show`/`hide`, `set` (common part
     properties), `wait`, `beep`, `push`/`pop`, `find`, `sort`,
-    `save`, `mark`/`unmark`, `help`, `reset`, `close`, `delete` chunks, and
+    `save`, `mark`/`unmark`, `help`, `reset`, `close`, `delete` chunks,
+    `delete button`/`delete field` parts (sending `deleteButton` or
+    `deleteField` first), and
     `enable`/`disable` for buttons and menu items.
   - Object references chain with `of` as in the handbook (page 400):
     `bg fld "Paths" of cd "Stacks" of bg "Paths"`, and background-field
@@ -287,10 +289,11 @@ at a local copy (test `zaccard-render`).
   - Text selection: `select` records the field and line, highlights it
     and scrolls it into view; `select text of`, `select before/after text`
     and chunk forms place the field editor's cursor or selected range, and
-    `select button`/`select field` selects an object; `select empty` clears
-    it, and
-    `the selectedText`, `the selectedLine`, `the selectedChunk` and
-    `the selectedField` read it. `the clickLine` and its relatives name
+    `select button`/`select field` selects an object; `select line` on a
+    pop-up button chooses its menu line, and `select empty` clears the
+    field selection. `the selectedText`, `the selectedLine`,
+    `the selectedChunk` and `the selectedField` read it, including their
+    explicit `of button`/`of field` forms. `the clickLine` and its relatives name
     the line under the press; `the clickLoc` is the last click; `click at`
     opens an unlocked field's editor, selects the word under a locked field
     point (`the selection` returns it), or clicks a button.

@@ -400,6 +400,18 @@ public:
 	}
 	/* Select a button or field as an object. */
 	virtual void selectPart(const ObjectRef &part) { (void)part; }
+	/* `select line N of popupButton`: set its selected menu line. */
+	virtual bool selectPartLine(const ObjectRef &part, int lineFrom, int lineTo) {
+		(void)part; (void)lineFrom; (void)lineTo;
+		return false;
+	}
+	/* `delete button` / `delete field`: remove a part from the current card
+	 * or background. Returns false with an error when it can't be removed. */
+	virtual bool deletePart(const ObjectRef &part, std::string &error) {
+		(void)part;
+		error = "ZacCard can't delete parts yet.";
+		return false;
+	}
 	/* The Picture command: display `file` in a window named after the
 	 * file's short name. Returns an error message, or empty on success. */
 	virtual std::string showPicture(const std::string &file, const std::string &source,

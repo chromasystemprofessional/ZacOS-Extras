@@ -1701,9 +1701,59 @@ void ZacCardWindow::selectFieldRange(const ObjectRef &part, int start, int end) 
 		}
 		return;
 	}
+	m_fieldSelection[{ part.backgroundPart, part.partId }] = { start, end };
 	if (m_view && (part.kind == ObjectRef::Kind::Field || part.kind == ObjectRef::Kind::Button)) {
 		m_view->selectFieldRange(part.backgroundPart, part.partId, start, end);
 	}
+}
+
+bool ZacCardWindow::deletePart(const ObjectRef &part, std::string &error) {
+	if (part.stackWindow != 0 && part.stackWindow != m_windowId) {
+		for (ZacCardWindow *w : s_windows) {
+			if (w->m_windowId != part.stackWindow) continue;
+			ObjectRef local = part;
+			local.stackWindow = 0;
+			return w->deletePart(local, error);
+		}
+		error = "No such stack.";
+		return false;
+	}
+	if (part.kind != ObjectRef::Kind::Button && part.kind != ObjectRef::Kind::Field) {
+		error = "Only buttons and fields can be deleted.";
+		return false;
+	}
+	/* HyperCard only deletes parts on the current card.  The part's owner
+	 * can be another card or background named through an object expression;
+	 * that is a quiet no-op, not an error. */
+	const int expectedLayer = part.backgroundPart ? card().backgroundId : card().id;
+	if (part.layerId != expectedLayer) return true;
+	Layer *layer = nullptr;
+	Part *found = findPart(part, &layer);
+	if (!found || !layer) {
+		error = "No such part.";
+		return false;
+	}
+	const bool isButton = found->isButton;
+	const int id = found->id;
+	/* The deleteButton/deleteField message goes to the part just before it
+	 * disappears; trapping it can't cancel the deletion (HyperCard Script
+	 * Language Guide, chapter 8). */
+	sendMessage(partRef(*found, part.backgroundPart), isButton ? "deleteButton" : "deleteField", {}, true);
+	layer = nullptr;
+	found = findPart(part, &layer);
+	if (!found || !layer) return true; /* a handler deleted it first */
+	beginUndo(isButton ? "Delete Button" : "Delete Field");
+	erasePart(*m_stack, *layer, id, part.backgroundPart);
+	if (m_state.selectedPart == id && m_state.selectedOnBackground == part.backgroundPart) {
+		m_state.selectedPart = 0;
+	}
+	if (m_state.selectedFieldPart == id && m_state.selectedFieldBackground == part.backgroundPart) {
+		m_state.selectedFieldPart = 0;
+	}
+	if (m_view) m_view->closeFieldEditor(part.backgroundPart, id);
+	touch();
+	refresh();
+	return true;
 }
 
 void ZacCardWindow::selectPart(const ObjectRef &part) {
@@ -1722,6 +1772,31 @@ void ZacCardWindow::selectPart(const ObjectRef &part) {
 	m_state.selectedPart = part.partId;
 	m_state.selectedOnBackground = part.backgroundPart;
 	refresh();
+}
+
+bool ZacCardWindow::selectPartLine(const ObjectRef &part, int lineFrom, int lineTo) {
+	if (part.stackWindow != 0 && part.stackWindow != m_windowId) {
+		for (ZacCardWindow *w : s_windows) {
+			if (w->m_windowId != part.stackWindow) continue;
+			ObjectRef local = part;
+			local.stackWindow = 0;
+			return w->selectPartLine(local, lineFrom, lineTo);
+		}
+		return true;
+	}
+	Part *found = findPart(part);
+	if (!found || !found->isButton || found->style != PartStyle::Popup) return true;
+	const PartContent *content = partText(*m_stack, card(), *found, part.backgroundPart);
+	const std::string text = content ? content->text : std::string();
+	int lines = 1;
+	for (char c : text) if (c == '\r') lines++;
+	if (text.empty()) lines = 0;
+	if (lineFrom < 1 || lineFrom > lines) return true;
+	(void)lineTo; /* a popup button has one selected line */
+	found->selectedLine = lineFrom;
+	touch();
+	refresh();
+	return true;
 }
 
 void ZacCardWindow::selectionChanged(const ObjectRef &part, int lineFrom, int lineTo) {
@@ -2304,6 +2379,47 @@ bool ZacCardWindow::property(const ObjectRef &o, const std::string &rawName, std
 		else if (name == "textfont") {
 			auto it = m_stack->fonts.find(p->fontId);
 			value = it != m_stack->fonts.end() ? it->second : std::to_string(p->fontId);
+		} else if (name == "selectedline" || name == "selectedlines" || name == "selectedtext"
+				|| name == "selectedchunk" || name == "selectedfield") {
+			const std::string kindName = std::string(o.backgroundPart ? "bkgnd " : "card ")
+				+ (p->isButton ? "button" : "field") + " id " + std::to_string(p->id);
+			if (p->isButton) {
+				if (name == "selectedfield") { value.clear(); return true; }
+				if (p->style != PartStyle::Popup || p->selectedLine <= 0) { value.clear(); return true; }
+				if (name == "selectedline" || name == "selectedlines" || name == "selectedchunk") {
+					value = "line " + std::to_string(p->selectedLine) + " of " + kindName;
+					return true;
+				}
+				const PartContent *content = partText(*m_stack, context, *p, o.backgroundPart);
+				const QStringList lines = content ? toQString(content->text).split('\r') : QStringList();
+				value = fromQString(lines.value(p->selectedLine - 1));
+				return true;
+			}
+			const bool selectedHere = m_state.selectedFieldPart == p->id
+				&& m_state.selectedFieldBackground == o.backgroundPart && m_state.selectionLineFrom > 0;
+			if (!selectedHere) { value.clear(); return true; }
+			const int fromLine = m_state.selectionLineFrom;
+			const int toLine = std::max(fromLine, m_state.selectionLineTo);
+			if (name == "selectedfield") { value = kindName; return true; }
+			if (name == "selectedline" || name == "selectedlines") {
+				value = "line " + std::to_string(fromLine);
+				if (toLine > fromLine) value += " to " + std::to_string(toLine);
+				value += " of " + kindName;
+				return true;
+			}
+			const PartContent *content = partText(*m_stack, context, *p, o.backgroundPart);
+			const std::string whole = content ? content->text : std::string();
+			const auto range = m_fieldSelection.find({ o.backgroundPart, p->id });
+			const int start = range == m_fieldSelection.end() ? 0 : std::max(0, range->second.first);
+			const int end = range == m_fieldSelection.end() ? 0 : std::max(start, range->second.second);
+			if (name == "selectedtext") {
+				value = end > start && size_t(start) < whole.size()
+					? whole.substr(size_t(start), size_t(end - start)) : std::string();
+				return true;
+			}
+			value = "char " + std::to_string(start + 1) + " to " + std::to_string(std::max(start, end))
+				+ " of " + kindName;
+			return true;
 		} else if (name == "rect" || name == "rectangle") value = rectString(p->rect);
 		else if (name == "loc" || name == "location") value = std::to_string((p->rect.left + p->rect.right) / 2) + "," + std::to_string((p->rect.top + p->rect.bottom) / 2);
 		else if (name == "left") value = std::to_string(p->rect.left);

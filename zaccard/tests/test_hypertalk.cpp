@@ -36,6 +36,7 @@ struct MockHost : Host {
 	std::vector<Card> cards = { { 101, "One", "" }, { 102, "Two", "" }, { 103, "Three", "" } };
 	int current = 0, previous = -1;
 	std::string buttonScript, bgScript, stackScript, fieldText = "alpha beta";
+	std::string buttonText = "Alpha\rBeta\rGamma";
 	std::string msg, lastAnswer;
 	std::vector<std::string> answerButtons;
 	std::string answerReply;
@@ -90,6 +91,10 @@ struct MockHost : Host {
 	int selectRangeCalls = 0, selectStart = -1, selectEnd = -1;
 	ObjectRef selectRangePart, selectedPartObject;
 	int selectPartCalls = 0;
+	int selectPartLineCalls = 0, selectLineFrom = -1, selectLineTo = -1;
+	int deletePartCalls = 0;
+	ObjectRef deletedPart;
+	std::string deletePartResult;
 	unsigned long clicks = 0;
 	bool clickOnPump = false;
 	std::string soundName;
@@ -267,7 +272,11 @@ struct MockHost : Host {
 		error = "Can't set that.";
 		return false;
 	}
-	std::string text(const ObjectRef &o) override { return o.kind == ObjectRef::Kind::Field ? fieldText : ""; }
+	std::string text(const ObjectRef &o) override {
+		if (o.kind == ObjectRef::Kind::Field) return fieldText;
+		if (o.kind == ObjectRef::Kind::Button) return buttonText;
+		return "";
+	}
 	void setText(const ObjectRef &o, const std::string &t) override { if (o.kind == ObjectRef::Kind::Field) fieldText = t; }
 	bool goTo(const ObjectRef &c) override {
 		for (size_t i = 0; i < cards.size(); i++) {
@@ -388,6 +397,20 @@ struct MockHost : Host {
 	void selectPart(const ObjectRef &part) override {
 		selectPartCalls++;
 		selectedPartObject = part;
+	}
+	bool selectPartLine(const ObjectRef &part, int lineFrom, int lineTo) override {
+		selectPartLineCalls++;
+		selectedPartObject = part;
+		selectLineFrom = lineFrom;
+		selectLineTo = lineTo;
+		return true;
+	}
+	bool deletePart(const ObjectRef &part, std::string &error) override {
+		deletePartCalls++;
+		deletedPart = part;
+		if (!deletePartResult.empty()) { error = deletePartResult; return false; }
+		error.clear();
+		return true;
 	}
 	bool openTextFile(const std::string &name, std::string &error) override {
 		openedTextFile = true;
@@ -859,6 +882,12 @@ static void testHandlers() {
 	host.stackScript = "on selBtn\r  select button 1\rend selBtn";
 	r = e.send(host.stack(), "selBtn");
 	CHECK(r.ok && host.selectPartCalls == 1 && host.selectedPartObject.kind == ObjectRef::Kind::Button);
+	host.selectPartLineCalls = 0;
+	host.selectedPartObject = {};
+	host.stackScript = "on selPopup\r  select line 3 of button 1\rend selPopup";
+	r = e.send(host.stack(), "selPopup");
+	CHECK(r.ok && host.selectPartLineCalls == 1 && host.selectLineFrom == 3
+		&& host.selectedPartObject.kind == ObjectRef::Kind::Button);
 	host.stackScript.clear();
 
 	/* export/import paint pass the file and copy the host result. */
@@ -1011,6 +1040,24 @@ static void testHandlers() {
 	CHECK(r.ok);
 	CHECK(host.openedStack == "Other");
 	CHECK_EQ(host.msg, "opened");
+
+	/* delete removes a named button or field through the host. */
+	host.deletePartCalls = 0;
+	host.deletedPart = {};
+	host.deletePartResult.clear();
+	host.stackScript = "on delPart\r  delete button 1\rend delPart";
+	r = e.send(host.stack(), "delPart");
+	CHECK(r.ok && host.deletePartCalls == 1
+		&& host.deletedPart.kind == ObjectRef::Kind::Button
+		&& !host.deletedPart.backgroundPart && host.deletedPart.partId == 1);
+	r = e.runMessageBox("delete bg field \"Notes\"");
+	CHECK(r.ok && host.deletePartCalls == 2
+		&& host.deletedPart.kind == ObjectRef::Kind::Field
+		&& host.deletedPart.backgroundPart && host.deletedPart.partId == 1);
+	host.deletePartResult = "Can't delete that part.";
+	r = e.runMessageBox("delete card field 1");
+	CHECK(!r.ok && r.error == "Can't delete that part.");
+	host.deletePartResult.clear();
 
 	host.buttonScript = "on mouseUp\r  print\rend mouseUp";
 	r = e.send(host.button(), "mouseUp");
