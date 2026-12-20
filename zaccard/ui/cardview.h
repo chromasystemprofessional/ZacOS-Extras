@@ -25,6 +25,8 @@ public:
 	bool applyTextStyle(const zaccard::Part &style);
 	bool editingField() const { return m_editor != nullptr; }
 	void commitFieldEdit() { finishFieldEdit(true); }
+	bool beginFieldEditAt(QPoint pos);
+	void typeIntoEditor(const std::string &text);
 	void closeFieldEditor(bool background, int partId);
 	bool hasPixelSelection() const { return m_hasSelection; }
 	/* The pixel clipboard is shared by every stack window. */
@@ -84,7 +86,7 @@ private:
 	void updateCursor(QPoint pos);
 
 	/* Field text, edited in place while the Browse tool is chosen. */
-	void beginFieldEdit(const zaccard::Part &part, bool background);
+	void beginFieldEdit(const zaccard::Part &part, bool background, bool selectAll = true);
 	void finishFieldEdit(bool commit);
 	std::vector<zaccard::StyleRun> editorRuns() const;
 	QTextEdit *m_editor = nullptr;

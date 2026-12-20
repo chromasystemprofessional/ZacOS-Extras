@@ -1324,6 +1324,32 @@ void ZacCardWindow::clickPosition(int &h, int &v) {
 	v = m_clickAt.y();
 }
 
+void ZacCardWindow::typeText(const std::string &text, bool commandKey) {
+	if (commandKey) {
+		if (text.empty()) return;
+		const std::string key = text.substr(0, 1);
+		const Result r = sendMessage(thisCard(), "commandKeyDown", { key });
+		if (r.ok && r.handled) return;
+		const QKeySequence wanted(QString("Ctrl+") + QString::fromStdString(key).toUpper());
+		std::function<bool(QMenu *)> triggerMenu = [&](QMenu *menu) {
+			for (QAction *action : menu->actions()) {
+				if (action->isSeparator() || !action->isEnabled()) continue;
+				if (action->menu() && triggerMenu(action->menu())) return true;
+				if (!action->shortcut().isEmpty() && action->shortcut() == wanted) {
+					action->trigger();
+					return true;
+				}
+			}
+			return false;
+		};
+		for (QAction *action : menuBar()->actions()) {
+			if (action->menu() && triggerMenu(action->menu())) break;
+		}
+		return;
+	}
+	if (m_view) m_view->typeIntoEditor(text);
+}
+
 void ZacCardWindow::drag(int fromH, int fromV, int toH, int toV, bool shiftKey,
 		bool optionKey, bool commandKey) {
 	if (!m_view) return;
@@ -1353,7 +1379,12 @@ bool ZacCardWindow::clickAt(int h, int v) {
 	if (!m_view) return false;
 	bool backgroundPart = false;
 	const Part *part = m_view->partAt(QPoint(h, v), backgroundPart);
-	if (!part || !part->isButton || !part->enabled) return false;
+	if (!part) return false;
+	if (!part->isButton) {
+		if (tool() == Tool::Browse && m_view->beginFieldEditAt(QPoint(h, v))) return true;
+		return false;
+	}
+	if (!part->enabled) return false;
 	const ObjectRef ref = partRef(*part, backgroundPart);
 	const int cardId = card().id;
 	sendMessage(ref, "mouseDown");

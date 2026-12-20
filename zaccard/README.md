@@ -260,13 +260,16 @@ at a local copy (test `zaccard-render`).
     menuItem`) reach the window's menu bar.
   - `drag from x,y to x,y [with shiftKey, optionKey or commandKey]` performs
     the drag with the current tool (painting, moving parts or selecting);
-    the actual pointer does not move.
+    the actual pointer does not move. `type text` inserts at the active
+    field editor's insertion point, and `type key with commandKey` sends
+    `commandKeyDown` then triggers the matching menu shortcut.
   - Text selection: `select` records the field and line, highlights it
     and scrolls it into view; `select empty` clears it, and
     `the selectedText`, `the selectedLine`, `the selectedChunk` and
     `the selectedField` read it. `the clickLine` and its relatives name
     the line under the press; `the clickLoc` is the last click; `click at`
-    selects the word under a card point and `the selection` returns it.
+    opens an unlocked field's editor, selects the word under a locked field
+    point (`the selection` returns it), or clicks a button.
     ReadyMade Buttons, Stack Templates and People at Leisure use these.
   - Menu items by name or place (`last menuItem`), quoted words stay one
     word even when an HFS path contains spaces, and `the stacks` lists
@@ -327,7 +330,7 @@ at a local copy (test `zaccard-render`).
 - No script debugger, tracing or variable watcher (scripts are edited and
   checked in the Info boxes); `edit script of object` opens the object's
   Info box for its script. The remaining HyperTalk commands are
-  `type`, `dial`, `flash`, `palette`, `export`, `import` and `debug`;
+  `dial`, `flash`, `palette`, `export`, `import` and `debug`;
   `start`/`stop using` are accepted, as are
   unsupported visual effects and screen locking. `choose` switches ZacCard's
   tool. `doMenu` drives a stack's own menu and the common built-in card

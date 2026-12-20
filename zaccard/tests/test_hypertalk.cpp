@@ -73,6 +73,9 @@ struct MockHost : Host {
 	int dragCalls = 0;
 	int dragFromH = 0, dragFromV = 0, dragToH = 0, dragToV = 0;
 	bool dragShift = false, dragOption = false, dragCommand = false;
+	int typeCalls = 0;
+	std::string typedText;
+	bool typedCommandKey = false;
 	unsigned long clicks = 0;
 	bool clickOnPump = false;
 	std::string soundName;
@@ -326,6 +329,11 @@ struct MockHost : Host {
 		dragShift = shiftKey;
 		dragOption = optionKey;
 		dragCommand = commandKey;
+	}
+	void typeText(const std::string &text, bool commandKey) override {
+		typeCalls++;
+		typedText = text;
+		typedCommandKey = commandKey;
 	}
 	bool openTextFile(const std::string &name, std::string &error) override {
 		openedTextFile = true;
@@ -673,6 +681,17 @@ static void testHandlers() {
 	r = e.send(host.button(), "mouseUp");
 	CHECK(r.ok);
 	CHECK_EQ(host.msg, "No such card.");
+
+	/* type passes text and the optional commandKey flag. */
+	host.typeCalls = 0;
+	host.buttonScript = "on mouseUp\r  type \"X\" with cmdKey\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK(host.typeCalls == 1 && host.typedText == "X" && host.typedCommandKey);
+	host.buttonScript = "on mouseUp\r  type \"abc\"\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK(host.typeCalls == 2 && host.typedText == "abc" && !host.typedCommandKey);
 
 	/* drag parses points and modifier keys. */
 	host.dragCalls = 0;

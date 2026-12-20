@@ -926,7 +926,25 @@ static QTextCharFormat styleFormat(const Stack &stack, const CardRenderer &rende
 	return format;
 }
 
-void CardView::beginFieldEdit(const Part &part, bool background) {
+bool CardView::beginFieldEditAt(QPoint pos) {
+	bool background = false;
+	const Part *part = partAt(pos, background);
+	if (!part || part->isButton || part->lockText) return false;
+	beginFieldEdit(*part, background, false);
+	return true;
+}
+
+void CardView::typeIntoEditor(const std::string &text) {
+	if (!m_editor) return;
+	QString insert = toQString(text);
+	insert.replace('\r', '\n');
+	QTextCursor cursor = m_editor->textCursor();
+	cursor.insertText(insert);
+	m_editor->setTextCursor(cursor);
+	m_editor->setFocus();
+}
+
+void CardView::beginFieldEdit(const Part &part, bool background, bool selectAll) {
 	finishFieldEdit(true);
 	m_editPart = part.id;
 	m_editBackground = background;
@@ -961,6 +979,11 @@ void CardView::beginFieldEdit(const Part &part, bool background) {
 		}
 	}
 	m_editor->selectAll();
+	if (!selectAll) {
+		QTextCursor cursor = m_editor->textCursor();
+		cursor.movePosition(QTextCursor::End);
+		m_editor->setTextCursor(cursor);
+	}
 	m_editor->installEventFilter(this);
 	m_editor->show();
 	m_editor->setFocus();

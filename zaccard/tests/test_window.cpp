@@ -1139,6 +1139,23 @@ int main(int argc, char **argv) {
 			const PartContent *content = partText(blank->stack(), blank->stack().cards[0], field, true);
 			CHECK(content && content->text == "Hello");
 		}
+		/* click at an unlocked field opens its editor and type inserts there. */
+		CHECK(blank->runMessageBox("choose browse tool").ok);
+		CHECK(blank->runMessageBox("click at 30,130").ok);
+		CHECK(view2->editingField());
+		CHECK(blank->runMessageBox("type \" more\"").ok);
+		QTextEdit *typedEditor = nullptr;
+		for (QTextEdit *candidate : view2->findChildren<QTextEdit *>()) {
+			if (candidate->isVisible()) typedEditor = candidate;
+		}
+		CHECK(typedEditor != nullptr);
+		if (typedEditor) {
+			QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::ControlModifier);
+			QApplication::sendEvent(typedEditor, &enter);
+			const Part &field = blank->stack().backgrounds[0].parts[0];
+			const PartContent *content = partText(blank->stack(), blank->stack().cards[0], field, true);
+			CHECK(content && content->text == "Hello more");
+		}
 		CHECK(blank->saveTo(dir.path() + "/Edited"));
 		delete blank;
 		QApplication::processEvents();
@@ -1200,6 +1217,27 @@ int main(int argc, char **argv) {
 		const QImage colored = renderer.render(0, RenderState());
 		CHECK((colored.pixel(310, 210) & 0xFFFFFF) == 0xFF0000);
 	}
+	/* type with commandKey sends commandKeyDown before menu shortcuts. */
+	{
+		StackOptions options;
+		options.stackScript = "on commandKeyDown whichKey\r  put whichKey into field 1\rend commandKeyDown";
+		const Bytes keyBytes = buildStack(options);
+		const QString keyPath = dir.path() + "/TypeKey.stack";
+		QFile keyFile(keyPath);
+		CHECK(keyFile.open(QIODevice::WriteOnly));
+		keyFile.write(reinterpret_cast<const char *>(keyBytes.data()), qint64(keyBytes.size()));
+		keyFile.close();
+		ZacCardWindow *keyWindow = ZacCardWindow::open(keyPath);
+		CHECK(keyWindow != nullptr);
+		if (keyWindow) {
+			CHECK(keyWindow->runMessageBox("type \"p\" with commandKey").ok);
+			const Part &field = keyWindow->background().parts[0];
+			CHECK(keyWindow->text(keyWindow->partRef(field, true)) == "p");
+			keyWindow->close();
+			QApplication::processEvents();
+		}
+	}
+
 	/* HyperTalk text-file streams use the real window host: open, read with
 	 * until/at/for, close, and open creates a missing file. */
 	{

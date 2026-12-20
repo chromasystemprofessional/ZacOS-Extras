@@ -271,6 +271,11 @@ public:
 	}
 	/* `edit script of object`: open the object's script editor. */
 	virtual void editScript(const ObjectRef &object) { (void)object; }
+	/* `type text [with commandKey]`: insert at the insertion point or run
+	 * the command-key shortcut. */
+	virtual void typeText(const std::string &text, bool commandKey) {
+		(void)text; (void)commandKey;
+	}
 	/* `answer file`: the path, when one was chosen. */
 	virtual bool answerFile(const std::string &prompt, const std::string &filter,
 		std::string &path) {
