@@ -19,6 +19,7 @@
 #include <QListWidget>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QTextEdit>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -1872,6 +1873,69 @@ int main(int argc, char **argv) {
 						CHECK((decoded.pixel(10, 10) & 0xFFFFFF) == 0xFF0000);
 						CHECK((decoded.pixel(11, 10) & 0xFFFFFF) == 0xFFFFFF);
 					}
+				}
+				/* Import/Export, scale, crop and marquee selection. */
+				auto *pictWindow = static_cast<PictEditorWindow *>(editor);
+				CHECK(editor->findChild<QPushButton *>("pictEditorImport") != nullptr);
+				CHECK(editor->findChild<QPushButton *>("pictEditorExport") != nullptr);
+				CHECK(editor->findChild<QPushButton *>("pictEditorResize") != nullptr);
+				CHECK(editor->findChild<QPushButton *>("pictEditorCrop") != nullptr);
+				const QString exportedPath = dir.path() + "/Exported.pict";
+				QString transferError;
+				CHECK(pictWindow->exportImage(exportedPath, &transferError));
+				CHECK(isPictFile(exportedPath));
+				{
+					QFile exportedFile(exportedPath);
+					CHECK(exportedFile.open(QIODevice::ReadOnly));
+					QString decodeError;
+					const QImage exportedImage = decodePict(exportedFile.readAll(), &decodeError);
+					CHECK(exportedImage.size() == QSize(200, 150));
+					if (exportedImage.size() == QSize(200, 150)) {
+						CHECK((exportedImage.pixel(10, 10) & 0xFFFFFF) == 0xFF0000);
+					}
+				}
+				pictWindow->scaleImage(100, 75);
+				CHECK(pictWindow->image().size() == QSize(100, 75));
+				CHECK((pictWindow->image().pixel(5, 5) & 0xFFFFFF) == 0xFF0000);
+				CHECK(pictWindow->cropImage(QRect(0, 0, 10, 10)));
+				CHECK(pictWindow->image().size() == QSize(10, 10));
+				CHECK(pictWindow->importImage(exportedPath, &transferError));
+				CHECK(pictWindow->image().size() == QSize(200, 150));
+				CHECK((pictWindow->image().pixel(10, 10) & 0xFFFFFF) == 0xFF0000);
+
+				/* The Resize dialog keeps proportions by default. */
+				bool resizeDialogSeen = false;
+				QTimer::singleShot(0, [&] {
+					QWidget *modal = QApplication::activeModalWidget();
+					if (!modal) {
+						for (QWidget *top : QApplication::topLevelWidgets()) {
+							if (top->objectName() == "pictResizeDialog" && top->isVisible()) modal = top;
+						}
+					}
+					resizeDialogSeen = modal != nullptr;
+					if (modal) {
+						if (auto *width = modal->findChild<QSpinBox *>("pictResizeWidth")) {
+							width->setValue(40);
+						}
+						if (auto *ok = modal->findChild<QPushButton *>("pictResizeOk")) ok->click();
+					}
+				});
+				auto *resizeButton = editor->findChild<QPushButton *>("pictEditorResize");
+				if (resizeButton) resizeButton->click();
+				QApplication::processEvents();
+				CHECK(resizeDialogSeen);
+				CHECK(pictWindow->image().size() == QSize(40, 30));
+
+				/* Marquee selection and Crop. */
+				CHECK(pictWindow->importImage(exportedPath, &transferError));
+				auto *selectTool = editor->findChild<QPushButton *>("pictEditorToolSelect");
+				auto *selectCanvas = editor->findChild<QWidget *>("pictEditorCanvas");
+				CHECK(selectTool != nullptr && selectCanvas != nullptr);
+				if (selectTool && selectCanvas) {
+					selectTool->click();
+					drag(selectCanvas, QPoint(0, 0), QPoint(19, 19));
+					CHECK(pictWindow->cropSelection());
+					CHECK(pictWindow->image().size() == QSize(20, 20));
 				}
 				auto *closeEditor = editor->findChild<QPushButton *>("pictEditorClose");
 				if (closeEditor) closeEditor->click();

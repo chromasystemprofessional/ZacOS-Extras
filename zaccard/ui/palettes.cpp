@@ -3,8 +3,13 @@
 #include "zaccardwindow.h"
 
 #include "stack.h"
+#include "pictimage.h"
 
+#include <cmath>
 #include <QApplication>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QSaveFile>
 #include <QColor>
 #include <QColorDialog>
 #include <QScrollArea>
@@ -726,7 +731,7 @@ InfoDialog::InfoDialog(QWidget *parent, const QString &title,
 
 namespace {
 
-enum class PaintTool { Pencil, Brush, Eraser, Line, Rectangle, Oval, Bucket };
+enum class PaintTool { Pencil, Brush, Eraser, Line, Rectangle, Oval, Bucket, Select };
 
 void drawSegment(QImage &image, QPoint from, QPoint to, const QColor &color, int width) {
 	QPainter p(&image);
@@ -772,38 +777,106 @@ class PictCanvas : public QWidget {
 public:
 	explicit PictCanvas(const QImage &image, QWidget *parent) : QWidget(parent) {
 		setObjectName("pictEditorCanvas");
+		setImage(image);
+		setCursor(Qt::CrossCursor);
+	}
+	QImage image() const { return m_image; }
+	void setImage(const QImage &image) {
 		m_image = image.convertToFormat(QImage::Format_ARGB32);
 		if (m_image.isNull()) {
 			m_image = QImage(200, 150, QImage::Format_ARGB32);
 			m_image.fill(Qt::white);
 		}
+		m_undo.clear();
+		m_selection = QRect();
+		m_selecting = false;
+		m_drawing = false;
 		setFixedSize(m_image.size());
-		setCursor(Qt::CrossCursor);
+		updateGeometry();
+		update();
 	}
-	QImage image() const { return m_image; }
-	void setTool(PaintTool tool) { m_tool = tool; }
+	void setTool(PaintTool tool) {
+		m_tool = tool;
+		setCursor(tool == PaintTool::Select ? Qt::ArrowCursor : Qt::CrossCursor);
+	}
 	void setColor(const QColor &color) { m_color = color; }
 	void undo() {
 		if (m_undo.empty()) return;
 		m_image = m_undo.back();
 		m_undo.pop_back();
+		setFixedSize(m_image.size());
 		update();
 	}
 	QColor color() const { return m_color; }
 	void setColorFromPicker(const QColor &color) { m_color = color; }
 	void resetColor(const QColor &color) { m_color = color; }
+	void scaleImage(int width, int height) {
+		width = std::clamp(width, 1, 4096);
+		height = std::clamp(height, 1, 4096);
+		if (width == m_image.width() && height == m_image.height()) return;
+		pushUndo();
+		m_image = m_image.scaled(width, height, Qt::IgnoreAspectRatio, Qt::FastTransformation);
+		m_selection = QRect();
+		setFixedSize(m_image.size());
+		updateGeometry();
+		update();
+	}
+	bool cropImage(const QRect &rect) {
+		const QRect area = rect.normalized().intersected(QRect(QPoint(0, 0), m_image.size()));
+		if (area.isEmpty()) return false;
+		pushUndo();
+		m_image = m_image.copy(area);
+		m_selection = QRect();
+		setFixedSize(m_image.size());
+		updateGeometry();
+		update();
+		return true;
+	}
+	bool cropSelection() {
+		if (m_selection.isEmpty()) return false;
+		return cropImage(m_selection);
+	}
+	bool clearSelection() {
+		if (m_selection.isEmpty()) return false;
+		pushUndo();
+		QPainter p(&m_image);
+		p.fillRect(m_selection.normalized().intersected(QRect(QPoint(0, 0), m_image.size())),
+			Qt::white);
+		p.end();
+		update();
+		return true;
+	}
+	void clearSelectionRect() {
+		m_selection = QRect();
+		update();
+	}
+	bool hasSelection() const { return !m_selection.isEmpty(); }
 
 protected:
 	void paintEvent(QPaintEvent *) override {
 		QPainter p(this);
 		p.drawImage(0, 0, m_image);
+		if (!m_selection.isEmpty()) {
+			p.setBrush(Qt::NoBrush);
+			p.setPen(QPen(Qt::white, 1, Qt::DotLine));
+			p.drawRect(m_selection.adjusted(-1, -1, 1, 1));
+			p.setPen(QPen(Qt::black, 1, Qt::DashLine));
+			p.drawRect(m_selection);
+		}
 	}
 	void mousePressEvent(QMouseEvent *event) override {
 		if (event->button() != Qt::LeftButton) return;
 		const QPoint pos = event->position().toPoint();
 		if (!QRect(QPoint(0, 0), m_image.size()).contains(pos)) return;
-		m_undo.push_back(m_image);
-		if (m_undo.size() > 20) m_undo.erase(m_undo.begin());
+		if (m_tool == PaintTool::Select) {
+			m_start = pos;
+			m_selection = QRect(pos, QSize(1, 1));
+			m_selecting = true;
+			m_drawing = false;
+			update();
+			return;
+		}
+		pushUndo();
 		m_start = pos;
 		m_last = pos;
 		m_drawing = true;
@@ -822,8 +895,15 @@ protected:
 		update();
 	}
 	void mouseMoveEvent(QMouseEvent *event) override {
-		if (!m_drawing) return;
 		const QPoint pos = event->position().toPoint();
+		if (m_selecting) {
+			const QPoint clamped(std::clamp(pos.x(), 0, m_image.width() - 1),
+				std::clamp(pos.y(), 0, m_image.height() - 1));
+			m_selection = QRect(m_start, clamped).normalized();
+			update();
+			return;
+		}
+		if (!m_drawing) return;
 		if (m_tool == PaintTool::Pencil || m_tool == PaintTool::Brush
 				|| m_tool == PaintTool::Eraser) {
 			const QColor ink = m_tool == PaintTool::Eraser ? QColor(Qt::white) : m_color;
@@ -838,8 +918,17 @@ protected:
 		update();
 	}
 	void mouseReleaseEvent(QMouseEvent *event) override {
-		if (event->button() != Qt::LeftButton || !m_drawing) return;
+		if (event->button() != Qt::LeftButton) return;
 		const QPoint pos = event->position().toPoint();
+		if (m_selecting) {
+			const QPoint clamped(std::clamp(pos.x(), 0, m_image.width() - 1),
+				std::clamp(pos.y(), 0, m_image.height() - 1));
+			m_selection = QRect(m_start, clamped).normalized();
+			m_selecting = false;
+			update();
+			return;
+		}
+		if (!m_drawing) return;
 		if (m_tool == PaintTool::Line || m_tool == PaintTool::Rectangle
 				|| m_tool == PaintTool::Oval) {
 			if (!m_undo.empty()) m_image = m_undo.back();
@@ -850,9 +939,15 @@ protected:
 	}
 
 private:
+	void pushUndo() {
+		m_undo.push_back(m_image);
+		if (m_undo.size() > 20) m_undo.erase(m_undo.begin());
+	}
 	QImage m_image;
 	QPoint m_start, m_last;
 	bool m_drawing = false;
+	bool m_selecting = false;
+	QRect m_selection;
 	PaintTool m_tool = PaintTool::Pencil;
 	QColor m_color = QColor(Qt::black);
 	std::vector<QImage> m_undo;
@@ -876,6 +971,7 @@ PictEditorWindow::PictEditorWindow(QWidget *parent, const QString &title, const 
 				if (other->objectName().startsWith("pictEditorTool")) other->setChecked(other == button);
 			}
 			m_canvas->setTool(tool);
+			if (tool != PaintTool::Select) m_canvas->clearSelectionRect();
 		});
 		tools->addWidget(button);
 		return button;
@@ -890,6 +986,7 @@ PictEditorWindow::PictEditorWindow(QWidget *parent, const QString &title, const 
 	addTool("Rect", "pictEditorToolRect", PaintTool::Rectangle);
 	addTool("Oval", "pictEditorToolOval", PaintTool::Oval);
 	addTool("Fill", "pictEditorToolFill", PaintTool::Bucket);
+	addTool("Select", "pictEditorToolSelect", PaintTool::Select);
 	tools->addStretch(1);
 	layout->addLayout(tools);
 
@@ -925,6 +1022,93 @@ PictEditorWindow::PictEditorWindow(QWidget *parent, const QString &title, const 
 	scroll->setMinimumSize(std::min(image.width() + 4, 420), std::min(image.height() + 4, 320));
 	layout->addWidget(scroll, 1);
 
+	auto *actions = new QHBoxLayout;
+	const auto addAction = [&](const char *text, const char *name) {
+		auto *button = new QPushButton(QString::fromLatin1(text), this);
+		button->setObjectName(name);
+		actions->addWidget(button);
+		return button;
+	};
+	auto *importButton = addAction("Import…", "pictEditorImport");
+	QObject::connect(importButton, &QPushButton::clicked, this, [this] {
+		const QString path = QFileDialog::getOpenFileName(this, "Import Picture",
+			QString(), "Pictures (*.pict *.pct *.png *.jpg *.jpeg *.bmp *.gif *.tif *.tiff);;All files (*)");
+		if (path.isEmpty()) return;
+		QString error;
+		if (!importImage(path, &error)) {
+			if (m_status) m_status->setText("Couldn't import: " + error);
+		}
+	});
+	auto *exportButton = addAction("Export…", "pictEditorExport");
+	QObject::connect(exportButton, &QPushButton::clicked, this, [this] {
+		const QString path = QFileDialog::getSaveFileName(this, "Export Picture",
+			QString(), "PICT files (*.pict *.pct);;PNG image (*.png);;All files (*)");
+		if (path.isEmpty()) return;
+		QString error;
+		if (!exportImage(path, &error)) {
+			if (m_status) m_status->setText("Couldn't export: " + error);
+		}
+	});
+	auto *resizeButton = addAction("Resize…", "pictEditorResize");
+	QObject::connect(resizeButton, &QPushButton::clicked, this, [this] {
+		const QSize current = m_canvas->image().size();
+		QDialog dialog(this);
+		dialog.setObjectName("pictResizeDialog");
+		dialog.setWindowTitle("Scale Picture");
+		auto *form = new QFormLayout(&dialog);
+		auto *widthBox = new QSpinBox(&dialog);
+		widthBox->setObjectName("pictResizeWidth");
+		widthBox->setRange(1, 4096);
+		widthBox->setValue(current.width());
+		auto *heightBox = new QSpinBox(&dialog);
+		heightBox->setObjectName("pictResizeHeight");
+		heightBox->setRange(1, 4096);
+		heightBox->setValue(current.height());
+		auto *aspect = new QCheckBox("Keep proportions", &dialog);
+		aspect->setObjectName("pictResizeAspect");
+		aspect->setChecked(true);
+		QObject::connect(widthBox, &QSpinBox::valueChanged, &dialog, [=](int w) {
+			if (!aspect->isChecked() || current.width() <= 0) return;
+			QSignalBlocker block(heightBox);
+			heightBox->setValue(std::max(1, int(std::lround(double(w) * current.height() / current.width()))));
+		});
+		QObject::connect(heightBox, &QSpinBox::valueChanged, &dialog, [=](int h) {
+			if (!aspect->isChecked() || current.height() <= 0) return;
+			QSignalBlocker block(widthBox);
+			widthBox->setValue(std::max(1, int(std::lround(double(h) * current.width() / current.height()))));
+		});
+		form->addRow("Width:", widthBox);
+		form->addRow("Height:", heightBox);
+		form->addRow(aspect);
+		auto *buttons = new QHBoxLayout;
+		buttons->addStretch(1);
+		auto *cancel = new QPushButton("Cancel", &dialog);
+		cancel->setObjectName("pictResizeCancel");
+		auto *ok = new QPushButton("OK", &dialog);
+		ok->setObjectName("pictResizeOk");
+		ok->setDefault(true);
+		buttons->addWidget(cancel);
+		buttons->addWidget(ok);
+		form->addRow(buttons);
+		QObject::connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
+		QObject::connect(ok, &QPushButton::clicked, &dialog, &QDialog::accept);
+		if (dialog.exec() != QDialog::Accepted) return;
+		scaleImage(widthBox->value(), heightBox->value());
+		updateStatus("Scaled.");
+	});
+	auto *cropButton = addAction("Crop", "pictEditorCrop");
+	QObject::connect(cropButton, &QPushButton::clicked, this, [this] {
+		if (cropSelection()) updateStatus("Cropped.");
+		else if (m_status) m_status->setText("Select an area first.");
+	});
+	auto *clearButton = addAction("Clear", "pictEditorClear");
+	QObject::connect(clearButton, &QPushButton::clicked, this, [this] {
+		if (clearSelection()) updateStatus("Cleared.");
+		else if (m_status) m_status->setText("Select an area first.");
+	});
+	actions->addStretch(1);
+	layout->addLayout(actions);
+
 	auto *bottom = new QHBoxLayout;
 	auto *undoButton = new QPushButton("Undo", this);
 	undoButton->setObjectName("pictEditorUndo");
@@ -950,6 +1134,80 @@ QImage PictEditorWindow::image() const {
 
 QWidget *PictEditorWindow::canvasWidget() const {
 	return m_canvas;
+}
+
+void PictEditorWindow::updateStatus(const QString &note) {
+	if (!m_status || !m_canvas) return;
+	const QSize size = m_canvas->image().size();
+	QString text = QString("%1 x %2").arg(size.width()).arg(size.height());
+	if (!note.isEmpty()) text += " — " + note;
+	m_status->setText(text);
+}
+
+bool PictEditorWindow::importImage(const QString &path, QString *error) {
+	QString loadError;
+	const QImage loaded = loadPictureFile(path, &loadError);
+	if (loaded.isNull()) {
+		if (error) *error = loadError.isEmpty() ? QString("The picture couldn't be opened.") : loadError;
+		return false;
+	}
+	m_canvas->setImage(loaded);
+	updateStatus("Imported.");
+	return true;
+}
+
+bool PictEditorWindow::exportImage(const QString &path, QString *error) {
+	const QImage current = image();
+	if (current.isNull()) {
+		if (error) *error = "There is no picture to export.";
+		return false;
+	}
+	const QString suffix = QFileInfo(path).suffix().toLower();
+	if (suffix.isEmpty() || suffix == "pict" || suffix == "pct") {
+		const QByteArray data = encodePict(current, true);
+		if (data.isEmpty()) {
+			if (error) *error = "The picture is empty or too large.";
+			return false;
+		}
+		QSaveFile file(path);
+		if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size()
+				|| !file.commit()) {
+			if (error) *error = file.errorString();
+			return false;
+		}
+	} else {
+		const QByteArray format = suffix.toUpper().toLatin1();
+		if (!current.save(path, format.constData())) {
+			if (error) *error = "This image format can't be written.";
+			return false;
+		}
+	}
+	updateStatus("Exported.");
+	return true;
+}
+
+void PictEditorWindow::scaleImage(int width, int height) {
+	if (!m_canvas) return;
+	m_canvas->scaleImage(width, height);
+	updateStatus();
+}
+
+bool PictEditorWindow::cropImage(const QRect &rect) {
+	if (!m_canvas || !m_canvas->cropImage(rect)) return false;
+	updateStatus();
+	return true;
+}
+
+bool PictEditorWindow::cropSelection() {
+	if (!m_canvas || !m_canvas->cropSelection()) return false;
+	updateStatus();
+	return true;
+}
+
+bool PictEditorWindow::clearSelection() {
+	if (!m_canvas || !m_canvas->clearSelection()) return false;
+	updateStatus();
+	return true;
 }
 
 void PictEditorWindow::save() {

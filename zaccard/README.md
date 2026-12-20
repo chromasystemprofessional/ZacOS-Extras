@@ -405,9 +405,10 @@ at a local copy (test `zaccard-render`).
   an overlay; double-clicking a selected overlay opens Item Info. Paint opens
   a native PICT editor for the selected PICT resource/file (or a new picture)
   with pencil, brush, eraser, line, rectangle, oval, bucket fill, color
-  palette/color picker and undo; Save writes the edited image back as a
-  version-2 PICT resource or file, and new pictures are saved as stack PICT
-  resources.
+  palette/color picker, undo, marquee selection, crop/clear, proportional or
+  free resize, and PICT/PNG/other image import/export; Save writes the edited
+  image back as a version-2 PICT resource or file, and new pictures are saved
+  as stack PICT resources.
 
 ## Known gaps
 
@@ -426,8 +427,8 @@ at a local copy (test `zaccard-render`).
   Home script marker, and every stack window has a Color menu with Open
   Color Tools, Close Color Tools and overlay control. The native Color
   Editor palette selects and edits button/field/rectangle/picture overlays
-  and drives the color database; the native PICT editor paints into PICT
-  resources/files with the basic color paint tools, while the AddColor
+  and drives the color database; the native PICT editor paints, selects,
+  resizes, crops, imports and exports PICT resources/files, while the AddColor
   scripting database, PICT display/previews and color-redraw transitions
   work.
 - Native Message Watcher/Variable Watcher windows and the Debugger window
