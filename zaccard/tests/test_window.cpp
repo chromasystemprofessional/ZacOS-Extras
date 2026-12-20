@@ -8,6 +8,7 @@
 #include "zaccardwindow.h"
 
 #include <QApplication>
+#include <QBuffer>
 #include <QLineEdit>
 #include <QDialog>
 #include <QCheckBox>
@@ -178,6 +179,66 @@ int main(int argc, char **argv) {
 		CHECK(extras.size() == QSize(2, 2));
 		if (extras.size() == QSize(2, 2)) {
 			CHECK((extras.pixel(0, 0) & 0xFFFFFF) == 0xFF0000);
+		}
+
+		/* CompressedQuickTime (0x8200) with an embedded JPEG image. */
+		QImage qtSource(8, 8, QImage::Format_RGB32);
+		qtSource.fill(qRgb(220, 20, 20));
+		QByteArray jpeg;
+		QBuffer jpegBuffer(&jpeg);
+		CHECK(jpegBuffer.open(QIODevice::WriteOnly));
+		CHECK(qtSource.save(&jpegBuffer, "JPEG", 95));
+		jpegBuffer.close();
+		if (!jpeg.isEmpty()) {
+			QByteArray payload;
+			auto p16 = [&payload](quint16 v) {
+				payload.append(char(v >> 8)); payload.append(char(v));
+			};
+			auto p32 = [&payload](quint32 v) {
+				payload.append(char(v >> 24)); payload.append(char(v >> 16));
+				payload.append(char(v >> 8)); payload.append(char(v));
+			};
+			p16(1); /* version */
+			payload.append(QByteArray(36, '\0')); /* matrix */
+			p32(0); /* matte size */
+			payload.append(QByteArray(8, '\0')); /* matte rect */
+			p16(0); /* transfer mode */
+			p16(0); p16(0); p16(8); p16(8); /* srcRect */
+			p32(0); /* accuracy */
+			p32(0); /* mask size */
+			p32(86); /* idsc size */
+			payload.append("jpeg", 4);
+			payload.append(QByteArray(8, '\0'));
+			p16(0); p16(0); /* version, revision */
+			payload.append(QByteArray(4, '\0')); /* vendor */
+			p32(0); p32(0); /* qualities */
+			p16(8); p16(8); /* dimensions */
+			p32(0x00480000); p32(0x00480000); /* resolution */
+			p32(quint32(jpeg.size())); /* data size */
+			p16(1); /* frame count */
+			payload.append(QByteArray(32, '\0')); /* Str31 name */
+			p16(24); /* depth */
+			p16(0xFFFF); /* no color table */
+			payload.append(jpeg);
+			QByteArray qt(512, '\0');
+			putPict16(qt, 0);
+			putPictRect(qt, 0, 0, 8, 8);
+			qt.append(char(0x00)); qt.append(char(0x11));
+			qt.append(char(0x02)); qt.append(char(0xFF));
+			putPict16(qt, 0x0C00);
+			qt.append(QByteArray(24, '\0'));
+			putPict16(qt, 0x8200);
+			putPict32(qt, quint32(payload.size()));
+			qt.append(payload);
+			if (payload.size() % 2) qt.append('\0');
+			putPict16(qt, 0x00FF);
+			QString qtError;
+			const QImage decodedQt = decodePict(qt, &qtError);
+			CHECK(decodedQt.size() == QSize(8, 8));
+			if (decodedQt.size() == QSize(8, 8)) {
+				CHECK(qRed(decodedQt.pixel(4, 4)) > 180);
+				CHECK(qGreen(decodedQt.pixel(4, 4)) < 80);
+			}
 		}
 	}
 

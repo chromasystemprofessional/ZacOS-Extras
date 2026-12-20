@@ -450,9 +450,10 @@ at a local copy (test `zaccard-render`).
   built-in card commands.
 - `picture` decodes PICT v1/v2 bitmaps, indexed and direct-colour PixMaps
   (including font-name, line-justify, glyph-state and reserved opcodes),
-  and edited pictures are encoded as direct-colour v2 PICTs; AddColor
-  pictures draw resources and files with scaling and transparency, while
-  animated/QuickTime-only PICT nuances remain simplified. `open` cannot
+  compressed QuickTime PICT still images (`0x8200` JPEG/PNG payloads), and
+  edited pictures are encoded as direct-colour v2 PICTs; AddColor pictures
+  draw resources and files with scaling and transparency, while animated
+  and other QuickTime-only PICT nuances remain simplified. `open` cannot
   launch classic Mac applications.
 - Saved stack pictures use WOBA row compression (white/black rows, repeated
   bytes and repeated-row opcodes); PICT resources/files written by the PICT

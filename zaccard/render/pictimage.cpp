@@ -996,6 +996,41 @@ bool handleOpcode(Reader &r, int opcode, bool v2, PictState &st, QImage &image, 
 		if (!r.ok) return false;
 		return r.skip(length);
 	}
+	case 0x8200: { // CompressedQuickTime
+		const quint32 dataSize = r.u32();
+		if (!r.ok || qint64(dataSize) > r.left()) return false;
+		const int start = r.position();
+		Reader sub(r.raw(), start, start + int(dataSize));
+		r.skip(dataSize);
+		sub.skip(2 + 36); /* version, 3x3 matrix */
+		const quint32 matteSize = sub.u32();
+		sub.skip(8); /* matte rect */
+		sub.skip(2); /* transfer mode */
+		const PictRect srcRect = sub.rect();
+		sub.skip(4); /* preferred accuracy */
+		const quint32 maskSize = sub.u32();
+		if (!sub.ok) return true;
+		if (matteSize) sub.skip(matteSize);
+		if (maskSize) sub.skip(maskSize);
+		const quint32 idscSize = sub.u32();
+		const QByteArray codec = sub.bytes(4);
+		if (!sub.ok || idscSize < 86 || !sub.skip(qint64(idscSize) - 8)) return true;
+		const QByteArray imageData = sub.bytes(sub.left());
+		if (imageData.isEmpty()) return true;
+		/* Qt's image readers understand JPEG, PNG and the other common
+		 * QuickTime still-image codecs embedded in a PICT. */
+		const QImage decoded = QImage::fromData(imageData);
+		if (!decoded.isNull()) {
+			const PictRect targetRect = srcRect.valid() ? srcRect : st.frame;
+			const PictRect mapped = mapRect(targetRect, st.frame);
+			QPainter p(&image);
+			p.setRenderHint(QPainter::SmoothPixmapTransform, false);
+			p.drawImage(QRect(mapped.left, mapped.top, mapped.width(), mapped.height()), decoded);
+			drew = true;
+		}
+		(void)codec;
+		return true;
+	}
 	case 0x00FF: // OpEndPic
 		return true;
 	default:
@@ -1016,7 +1051,7 @@ bool handleOpcode(Reader &r, int opcode, bool v2, PictState &st, QImage &image, 
 	if (opcode >= 0x8000 && opcode <= 0x80FF) {
 		return true; /* reserved, no data */
 	}
-	if ((opcode >= 0x8100 && opcode <= 0x81FF) || opcode == 0x8200
+	if ((opcode >= 0x8100 && opcode <= 0x81FF)
 			|| opcode == 0x8201 || opcode == 0xFFFF) {
 		const quint32 length = r.u32();
 		if (!r.ok) return false;
