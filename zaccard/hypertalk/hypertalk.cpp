@@ -3958,7 +3958,16 @@ struct Engine::Impl {
 			return;
 		}
 		if (c.isAny({ "forth", "recent" })) {
-			fail("ZacCard can't go " + c.peek()->text + " yet.");
+			c.pos++;
+			c.accept("card");
+			endOfCommand(c, "go");
+			if (!f.visualEffects.empty()) {
+				host.setVisualEffects(f.visualEffects);
+				f.visualEffects.clear();
+			}
+			host.goForth();
+			e.m_result = "";
+			return;
 		}
 		ObjectRef card;
 		bool found;

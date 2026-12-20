@@ -78,6 +78,7 @@ struct MockHost : Host {
 	std::string typedText;
 	bool typedCommandKey = false;
 	int flashCalls = 0, flashTimes = 0;
+	int forthCalls = 0;
 	int debugBreakCalls = 0;
 	std::vector<DebugAction> debugActions;
 	std::vector<std::string> debugReasons, debugScripts, debugHandlers;
@@ -308,6 +309,10 @@ struct MockHost : Host {
 	bool goBack() override {
 		if (previous < 0) return false;
 		std::swap(current, previous);
+		return true;
+	}
+	bool goForth() override {
+		forthCalls++;
 		return true;
 	}
 	int count(ObjectSpec::Type t, ObjectSpec::Layer) override {
@@ -829,6 +834,11 @@ static void testHandlers() {
 	host.buttonScript = "on mouseUp\r  go next card\rend mouseUp";
 	r = e.send(host.button(), "mouseUp");
 	CHECK(r.ok && host.current == 1);
+	host.forthCalls = 0;
+	r = e.runMessageBox("go recent card");
+	CHECK(r.ok && host.forthCalls == 1);
+	r = e.runMessageBox("go forth");
+	CHECK(r.ok && host.forthCalls == 2);
 	CHECK_EQ(host.msg, "going");
 	host.stackScript.clear();
 	host.current = 0;

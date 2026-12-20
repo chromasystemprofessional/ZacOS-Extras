@@ -2267,6 +2267,34 @@ int main(int argc, char **argv) {
 		}
 	}
 
+	/* go back / go forth / go recent card move through recent cards. */
+	{
+		StackOptions options;
+		options.stackScript = "on openStack\rend openStack";
+		const Bytes raw = buildStack(options);
+		const QString path = dir.path() + "/GoHistory.stack";
+		QFile file(path);
+		CHECK(file.open(QIODevice::WriteOnly));
+		file.write(reinterpret_cast<const char *>(raw.data()), qint64(raw.size()));
+		file.close();
+		ZacCardWindow *gh = ZacCardWindow::open(path);
+		CHECK(gh != nullptr);
+		if (gh) {
+			gh->goToCard(1);
+			CHECK(gh->currentCard() == 1);
+			CHECK(gh->goBack());
+			CHECK(gh->currentCard() == 0);
+			CHECK(gh->runMessageBox("go recent card").ok);
+			CHECK(gh->currentCard() == 1);
+			CHECK(gh->runMessageBox("go back").ok);
+			CHECK(gh->currentCard() == 0);
+			CHECK(gh->runMessageBox("go forth").ok);
+			CHECK(gh->currentCard() == 1);
+			gh->close();
+			QApplication::processEvents();
+		}
+	}
+
 	/* Protect Stack passwords and Private Access: the dialog sets a
 	 * password, the saved stack is encrypted, and opening prompts for the
 	 * password (or accepts it directly). */

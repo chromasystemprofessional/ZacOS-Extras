@@ -1911,6 +1911,7 @@ void ZacCardWindow::goToCard(int index, bool remember, bool closePrevious) {
 	if (remember) {
 		m_history.push_back(card().id);
 		if (m_history.size() > 100) m_history.erase(m_history.begin());
+		m_forward.clear();
 	}
 	m_current = index;
 	m_addColorTarget = ObjectRef();
@@ -2286,6 +2287,7 @@ void ZacCardWindow::keyCommand(const std::string &command, const std::string &ar
 		if (lower == "left") goToCard((m_current + count - 1) % count);
 		else if (lower == "right") goToCard((m_current + 1) % count);
 		else if (lower == "down") goBack();
+		else if (lower == "up") goForth();
 		return;
 	}
 	if (command == "keydown") {
@@ -8052,6 +8054,25 @@ bool ZacCardWindow::goBack() {
 		m_history.pop_back();
 		const int i = m_stack->cardIndexById(id);
 		if (i >= 0 && i != m_current) {
+			m_forward.push_back(card().id);
+			if (m_forward.size() > 100) m_forward.erase(m_forward.begin());
+			goToCard(i, false);
+			updateMenus();
+			return true;
+		}
+	}
+	updateMenus();
+	return false;
+}
+
+bool ZacCardWindow::goForth() {
+	while (!m_forward.empty()) {
+		const int id = m_forward.back();
+		m_forward.pop_back();
+		const int i = m_stack->cardIndexById(id);
+		if (i >= 0 && i != m_current) {
+			m_history.push_back(card().id);
+			if (m_history.size() > 100) m_history.erase(m_history.begin());
 			goToCard(i, false);
 			updateMenus();
 			return true;

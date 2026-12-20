@@ -135,6 +135,7 @@ public:
 	/* Go to a card; the host sends closeCard, openCard and the rest. */
 	virtual bool goTo(const ObjectRef &card) = 0;
 	virtual bool goBack() = 0;
+	virtual bool goForth() { return false; }
 	/* "the number of cards", "the number of bg fields", ... */
 	virtual int count(ObjectSpec::Type type, ObjectSpec::Layer layer) = 0;
 	/* selectedButton(family): the highlighted button in a card or

@@ -351,7 +351,8 @@ at a local copy (test `zaccard-render`).
     next to the current stack (or in `ZACCARD_STACK_PATH`); otherwise
     ZacCard's own Home and Help windows. `go stack "name"` opens a stack by
     name or file in its own window, including HyperCard's `in a new window`
-    form.
+    form. `go back`, `go forth`/`go recent card` and the up/down arrow-key
+    default actions move through the recent-card history.
   - `push recent card` keeps the current card, and the commands original
     stacks use while opening — `choose`, and `start`/`stop using` — are
     accepted; screen locking is a no-op. `palette` shows the native Super

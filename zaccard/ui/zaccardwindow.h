@@ -161,6 +161,7 @@ public:
 	void setText(const zaccard::hypertalk::ObjectRef &part, const std::string &text) override;
 	bool goTo(const zaccard::hypertalk::ObjectRef &card) override;
 	bool goBack() override;
+	bool goForth() override;
 	int count(zaccard::hypertalk::ObjectSpec::Type type, zaccard::hypertalk::ObjectSpec::Layer layer) override;
 	std::string selectedButton(int family, bool isBackground) override;
 	std::string destination() override;
@@ -378,6 +379,7 @@ private:
 	zaccard::RenderState m_state;
 	int m_current = 0;
 	std::vector<int> m_history; /* card IDs, for Back */
+	std::vector<int> m_forward; /* card IDs, for Forth */
 	CardView *m_view = nullptr;
 	QMenu *m_stackMenu = nullptr; /* the Home stack's own menu, when it makes one */
 	QAction *m_prev = nullptr, *m_next = nullptr, *m_first = nullptr, *m_last = nullptr;
