@@ -160,6 +160,102 @@ int partNextId(const Layer &layer) {
 	return id;
 }
 
+/* Fallback 8x8 patterns when a synthetic/minimal stack has no pattern
+ * table. Real HyperCard stacks bring their own 40 patterns; these are
+ * original approximations of the standard palette categories. */
+uint8_t fallbackPatternRow(int pattern, int row) {
+	static const uint8_t base[8][8] = {
+		{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, /* white */
+		{ 0x80, 0x00, 0x08, 0x00, 0x80, 0x00, 0x08, 0x00 }, /* sparse dots */
+		{ 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 }, /* 50% checker */
+		{ 0x88, 0x22, 0x88, 0x22, 0x88, 0x22, 0x88, 0x22 }, /* 25% gray */
+		{ 0xDD, 0x77, 0xDD, 0x77, 0xDD, 0x77, 0xDD, 0x77 }, /* 75% gray */
+		{ 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88 }, /* vertical lines */
+		{ 0xFF, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00 }, /* horizontal lines */
+		{ 0xCC, 0xCC, 0x33, 0x33, 0xCC, 0xCC, 0x33, 0x33 }, /* small checks */
+	};
+	if (pattern == 1) return 0x00;
+	if (pattern == 12) return 0xFF;
+	if (pattern == 22) return (row & 1) ? 0xAA : 0x55;
+	const int p = ((pattern - 1) % 40 + 40) % 40;
+	int idx = p % 8;
+	int group = p / 8;
+	uint8_t v = base[idx][(row + group * (idx == 5 || idx == 6 ? 0 : 2)) % 8];
+	if (group == 1) v = uint8_t((v >> 1) | (v << 7));
+	else if (group == 2) v = uint8_t(~v);
+	else if (group == 3) v = uint8_t((v >> 4) | (v << 4));
+	else if (group == 4) v = uint8_t(v ^ ((row & 1) ? 0xFF : 0x00));
+	if (v == 0x00 && pattern != 1) v = uint8_t(0x80 >> (row % 8));
+	return v;
+}
+
+/* 32 original brush stamps for `the brush` (1..32). */
+const std::vector<QPoint> &brushOffsets(int brush) {
+	static const std::array<std::vector<QPoint>, 32> shapes = [] {
+		std::array<std::vector<QPoint>, 32> out;
+		auto square = [](std::vector<QPoint> &v, int w, int h) {
+			const int ox = (w - 1) / 2, oy = (h - 1) / 2;
+			for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) v.push_back({ x - ox, y - oy });
+		};
+		auto round = [](std::vector<QPoint> &v, double d) {
+			const double r = std::max(0.5, d / 2.0);
+			const int ri = int(std::ceil(r));
+			for (int y = -ri; y <= ri; y++) for (int x = -ri; x <= ri; x++) {
+				if (double(x * x + y * y) <= r * r) v.push_back({ x, y });
+			}
+		};
+		auto stroke = [](std::vector<QPoint> &v, int x0, int y0, int x1, int y1, int thick = 1) {
+			const int dx = std::abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
+			const int dy = -std::abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
+			int x = x0, y = y0, err = dx + dy;
+			for (;;) {
+				const int r = thick / 2;
+				for (int oy = -r; oy <= r; oy++) for (int ox = -r; ox <= r; ox++) {
+					v.push_back({ x + ox, y + oy });
+				}
+				if (x == x1 && y == y1) break;
+				const int e2 = 2 * err;
+				if (e2 >= dy) { err += dy; x += sx; }
+				if (e2 <= dx) { err += dx; y += sy; }
+			}
+		};
+		square(out[0], 1, 1);
+		square(out[1], 2, 2);
+		square(out[2], 3, 3);
+		square(out[3], 4, 4);
+		round(out[4], 2.0);
+		round(out[5], 3.0);
+		round(out[6], 4.0);
+		round(out[7], 5.0);
+		square(out[8], 5, 1);
+		square(out[9], 7, 1);
+		square(out[10], 9, 1);
+		square(out[11], 11, 1);
+		square(out[12], 1, 5);
+		square(out[13], 1, 7);
+		square(out[14], 1, 9);
+		square(out[15], 1, 11);
+		stroke(out[16], -2, 2, 2, -2, 1);
+		stroke(out[17], -3, 3, 3, -3, 1);
+		stroke(out[18], -4, 4, 4, -4, 1);
+		stroke(out[19], -4, 4, 4, -4, 2);
+		stroke(out[20], -2, -2, 2, 2, 1);
+		stroke(out[21], -3, -3, 3, 3, 1);
+		stroke(out[22], -4, -4, 4, 4, 1);
+		stroke(out[23], -4, -4, 4, 4, 2);
+		square(out[24], 5, 5);
+		square(out[25], 7, 7);
+		stroke(out[26], -4, 0, 4, 0, 1);
+		stroke(out[27], 0, -4, 0, 4, 1);
+		stroke(out[28], -4, 0, 4, 0, 3);
+		stroke(out[29], 0, -4, 0, 4, 3);
+		out[30] = { { -3, -2 }, { 2, -2 }, { -3, 2 }, { 2, 2 }, { 0, 0 } };
+		out[31] = { { -4, -3 }, { -1, -4 }, { 2, -2 }, { 4, 1 }, { 1, 4 }, { -2, 2 }, { 0, 0 }, { -3, 3 } };
+		return out;
+	}();
+	return shapes[size_t(std::clamp(brush, 1, 32) - 1)];
+}
+
 } // namespace
 
 CardView::CardView(ZacCardWindow *window) : QWidget(window), m_window(window) {
@@ -654,11 +750,8 @@ bool CardView::patternBit(int x, int y) const {
 	for (int row = 0; row < 8; row++) {
 		if (rows[size_t(row)] != 0) { any = true; break; }
 	}
-	uint8_t byte = 0;
 	const int py = ((y % 8) + 8) % 8;
-	if (any) byte = rows[size_t(py)];
-	else if (pattern == 12) byte = 0xFF;
-	else if (pattern == 22) byte = (py & 1) ? 0xAA : 0x55;
+	const uint8_t byte = any ? rows[size_t(py)] : fallbackPatternRow(pattern, py);
 	const int px = ((x % 8) + 8) % 8;
 	return (byte & (0x80 >> px)) != 0;
 }
@@ -702,19 +795,19 @@ void CardView::plot(int x, int y, bool erase) {
 	MaskedBitmap *bitmap = paintBitmap();
 	if (!bitmap) return;
 	const RenderState &state = m_window->renderState();
-	int radius = 0;
 	if (m_paintTool == Tool::Brush || m_paintTool == Tool::Eraser) {
-		if (state.brush > 24) radius = 3;
-		else if (state.brush > 12) radius = 2;
-		else if (state.brush > 4) radius = 1;
-	} else if (m_paintTool != Tool::Pencil && m_paintTool != Tool::Spray) {
-		radius = state.lineSize / 2;
-	}
-	for (int dy = -radius; dy <= radius; dy++) {
-		for (int dx = -radius; dx <= radius; dx++) {
-			const int px = x + dx, py = y + dy;
+		for (const QPoint &offset : brushOffsets(state.brush)) {
+			const int px = x + offset.x(), py = y + offset.y();
 			if (m_paintTool == Tool::Brush && !erase && !patternBit(px, py)) continue;
 			stampPixel(bitmap, px, py, erase);
+		}
+	} else {
+		const int radius = (m_paintTool == Tool::Pencil || m_paintTool == Tool::Spray)
+			? 0 : state.lineSize / 2;
+		for (int dy = -radius; dy <= radius; dy++) {
+			for (int dx = -radius; dx <= radius; dx++) {
+				stampPixel(bitmap, x + dx, y + dy, erase);
+			}
 		}
 	}
 	m_window->renderer().invalidatePicture(layer.bitmapId);
@@ -882,31 +975,68 @@ void CardView::spray(int x, int y, bool erase) {
 	}
 }
 
-void CardView::paintText(int x, int y) {
-	const QString text = QInputDialog::getText(this, "Text", "Text to paint:");
-	if (text.isEmpty()) {
-		return;
-	}
+void CardView::redrawPaintText() {
 	MaskedBitmap *bitmap = paintBitmap();
 	if (!bitmap) return;
-	QImage image(bitmap->width, bitmap->height, QImage::Format_ARGB32);
-	image.fill(Qt::transparent);
-	QPainter painter(&image);
-	const QFont font = m_window->renderer().font(3, 12, 0);
-	painter.setFont(font);
-	painter.setPen(Qt::black);
-	painter.drawText(x, y + QFontMetrics(font).ascent(), text);
-	for (int py = 0; py < bitmap->height; py++) {
-		for (int px = 0; px < bitmap->width; px++) {
-			const QRgb pixel = image.pixel(px, py);
-			if (qAlpha(pixel) < 64 || qGray(pixel) > 127) continue;
-			const size_t at = size_t(py) * size_t(bitmap->width) + size_t(px);
-			bitmap->image[at] = 1;
-			bitmap->mask[at] = 1;
+	*bitmap = m_snapshot;
+	if (!m_paintText.empty()) {
+		const RenderState &state = m_window->renderState();
+		QImage image(bitmap->width, bitmap->height, QImage::Format_ARGB32);
+		image.fill(Qt::transparent);
+		QPainter painter(&image);
+		const QFont font = m_window->renderer().fontNamed(state.textFont, state.textSize, state.textStyle);
+		painter.setFont(font);
+		painter.setPen(Qt::black);
+		const QFontMetrics metrics(font);
+		const QString normalized = toQString(m_paintText).replace('\r', '\n');
+		const QStringList lines = normalized.split('\n');
+		int baseline = m_paintStart.y() + metrics.ascent();
+		for (const QString &line : lines) {
+			const int advance = metrics.horizontalAdvance(line);
+			int drawX = m_paintStart.x();
+			if (state.textAlign == Align::Center) drawX = m_paintStart.x() - advance / 2;
+			else if (state.textAlign == Align::Right) drawX = m_paintStart.x() - advance;
+			painter.drawText(drawX, baseline, line);
+			baseline += std::max(1, state.textHeight);
+		}
+		for (int py = 0; py < bitmap->height; py++) {
+			for (int px = 0; px < bitmap->width; px++) {
+				const QRgb pixel = image.pixel(px, py);
+				if (qAlpha(pixel) < 64 || qGray(pixel) > 127) continue;
+				const size_t at = size_t(py) * size_t(bitmap->width) + size_t(px);
+				bitmap->image[at] = 1;
+				bitmap->mask[at] = 1;
+			}
 		}
 	}
 	m_window->renderer().invalidatePicture(editLayer().bitmapId);
+}
+
+void CardView::typePaintText(const std::string &text) {
+	if (!m_paintTextActive) return;
+	m_paintText += text;
+	redrawPaintText();
 	m_window->touch();
+	refresh();
+}
+
+void CardView::commitPaintText() {
+	if (!m_paintTextActive) return;
+	redrawPaintText();
+	m_paintTextActive = false;
+	m_paintText.clear();
+	m_window->renderer().invalidatePicture(editLayer().bitmapId);
+	m_window->touch();
+	refresh();
+}
+
+void CardView::cancelPaintText() {
+	if (!m_paintTextActive) return;
+	MaskedBitmap *bitmap = paintBitmap();
+	if (bitmap) *bitmap = m_snapshot;
+	m_paintTextActive = false;
+	m_paintText.clear();
+	m_window->renderer().invalidatePicture(editLayer().bitmapId);
 	refresh();
 }
 
@@ -977,26 +1107,38 @@ void CardView::bucket(int x, int y, bool erase) {
 			x < 0 || y < 0 || x >= bitmap->width || y >= bitmap->height) {
 		return;
 	}
-	const uint8_t target = bitmap->image[size_t(y) * size_t(bitmap->width) + size_t(x)];
-	const uint8_t fill = erase ? 0 : 1;
-	if (target == fill) return;
-	std::vector<size_t> stack{ size_t(y) * size_t(bitmap->width) + size_t(x) };
-	bitmap->image[stack.front()] = fill;
-	bitmap->mask[stack.front()] = 1;
+	const int width = bitmap->width, height = bitmap->height;
+	const size_t start = size_t(y) * size_t(width) + size_t(x);
+	const uint8_t target = bitmap->image[start];
+	/* Find the whole region before writing, since a pattern writes both
+	 * black and white bits. */
+	std::vector<uint8_t> seen(size_t(width) * size_t(height), 0);
+	std::vector<size_t> region;
+	std::vector<size_t> stack{ start };
 	while (!stack.empty()) {
 		const size_t at = stack.back();
 		stack.pop_back();
-		const int px = int(at % size_t(bitmap->width));
-		const int py = int(at / size_t(bitmap->width));
-		const int dx[4] = { 1, -1, 0, 0 }, dy[4] = { 0, 0, 1, -1 };
-		for (int i = 0; i < 4; i++) {
-			const int nx = px + dx[i], ny = py + dy[i];
-			if (nx < 0 || ny < 0 || nx >= bitmap->width || ny >= bitmap->height) continue;
-			const size_t next = size_t(ny) * size_t(bitmap->width) + size_t(nx);
-			if (bitmap->image[next] != target) continue;
-			bitmap->image[next] = fill;
-			bitmap->mask[next] = 1;
-			stack.push_back(next);
+		if (seen[at] || bitmap->image[at] != target) continue;
+		seen[at] = 1;
+		region.push_back(at);
+		const int px = int(at % size_t(width)), py = int(at / size_t(width));
+		if (px > 0) stack.push_back(at - 1);
+		if (px + 1 < width) stack.push_back(at + 1);
+		if (py > 0) stack.push_back(at - size_t(width));
+		if (py + 1 < height) stack.push_back(at + size_t(width));
+	}
+	for (size_t at : region) {
+		const int px = int(at % size_t(width)), py = int(at / size_t(width));
+		const bool black = !erase && patternBit(px, py);
+		if (erase) {
+			bitmap->image[at] = 0;
+			bitmap->mask[at] = m_paintBackground ? 1 : 0;
+		} else if (black) {
+			bitmap->image[at] = 1;
+			bitmap->mask[at] = 1;
+		} else {
+			bitmap->image[at] = 0;
+			if (m_paintBackground) bitmap->mask[at] = 1;
 		}
 	}
 	m_window->renderer().invalidatePicture(layer.bitmapId);
@@ -1004,6 +1146,10 @@ void CardView::bucket(int x, int y, bool erase) {
 
 bool CardView::paintPress(QPoint pos, Tool tool) {
 	if (!paintTool(tool)) return false;
+	if (m_paintTextActive) {
+		if (tool == Tool::Text) commitPaintText();
+		else cancelPaintText();
+	}
 	if (m_hasSelection) clearSelection();
 	m_window->beginUndo("Paint");
 	RenderState &state = m_window->renderState();
@@ -1012,6 +1158,8 @@ bool CardView::paintPress(QPoint pos, Tool tool) {
 	m_paintErase = tool == Tool::Eraser;
 	m_paintBackground = state.editBackground;
 	m_paintStart = m_paintLast = pos;
+	m_multiLast = m_shapeLast = pos;
+	m_shapeMoved = false;
 	m_painting = true;
 	MaskedBitmap *bitmap = paintBitmap();
 	if (!bitmap) {
@@ -1021,7 +1169,10 @@ bool CardView::paintPress(QPoint pos, Tool tool) {
 	m_snapshot = *bitmap;
 	if (tool == Tool::Text) {
 		m_painting = false;
-		paintText(pos.x(), pos.y());
+		m_paintTextActive = true;
+		m_paintText.clear();
+		m_window->touch();
+		refresh();
 		return true;
 	}
 	if (tool == Tool::Bucket) {
@@ -1050,14 +1201,38 @@ void CardView::paintMove(QPoint pos) {
 	} else {
 		MaskedBitmap *bitmap = paintBitmap();
 		if (!bitmap) return;
-		*bitmap = m_snapshot;
-		shape(m_paintStart.x(), m_paintStart.y(), pos.x(), pos.y(), m_paintTool, m_paintErase);
+		const RenderState &state = m_window->renderState();
+		const bool shapeTool = m_paintTool == Tool::Line || m_paintTool == Tool::Rectangle
+			|| m_paintTool == Tool::RoundRect || m_paintTool == Tool::Oval
+			|| m_paintTool == Tool::RegularPolygon;
+		if (state.multiple && shapeTool) {
+			m_shapeMoved = true;
+			m_shapeLast = pos;
+			const int distance = std::max(std::abs(pos.x() - m_multiLast.x()),
+				std::abs(pos.y() - m_multiLast.y()));
+			if (distance >= std::max(1, state.multiSpace)) {
+				shape(m_paintStart.x(), m_paintStart.y(), pos.x(), pos.y(), m_paintTool, m_paintErase);
+				m_multiLast = pos;
+			}
+		} else {
+			*bitmap = m_snapshot;
+			shape(m_paintStart.x(), m_paintStart.y(), pos.x(), pos.y(), m_paintTool, m_paintErase);
+		}
 	}
 	refresh();
 }
 
-void CardView::paintRelease() {
+void CardView::paintRelease(QPoint pos) {
 	if (!m_painting) return;
+	const RenderState &state = m_window->renderState();
+	const bool shapeTool = m_paintTool == Tool::Line || m_paintTool == Tool::Rectangle
+		|| m_paintTool == Tool::RoundRect || m_paintTool == Tool::Oval
+		|| m_paintTool == Tool::RegularPolygon;
+	if (m_shapeMoved && state.multiple && shapeTool) {
+		if (pos.x() >= 0 && pos.y() >= 0) m_shapeLast = pos;
+		shape(m_paintStart.x(), m_paintStart.y(), m_shapeLast.x(), m_shapeLast.y(),
+			m_paintTool, m_paintErase);
+	}
 	m_painting = false;
 	m_window->touch();
 	refresh();
@@ -1197,6 +1372,7 @@ void CardView::mousePressEvent(QMouseEvent *e) {
 	const Part *part = partAt(pos, background);
 	RenderState &state = m_window->renderState();
 	const Tool tool = ZacCardWindow::tool();
+	if (m_paintTextActive && tool != Tool::Text) commitPaintText();
 	if (m_polygonActive && tool != Tool::Polygon) {
 		finishPolygon();
 	}
@@ -1935,7 +2111,7 @@ void CardView::mouseReleaseEvent(QMouseEvent *e) {
 		return;
 	}
 	if (m_painting) {
-		paintRelease();
+		paintRelease(pos);
 		return;
 	}
 	if (m_creatingPart || m_movingPart) {
@@ -2045,6 +2221,29 @@ void CardView::keyPressEvent(QKeyEvent *e) {
 			(ZacCardWindow::tool() == Tool::Select || ZacCardWindow::tool() == Tool::Lasso)) {
 		clearSelectedPixels();
 		return;
+	}
+	if (m_paintTextActive) {
+		if (e->key() == Qt::Key_Escape) {
+			cancelPaintText();
+			return;
+		}
+		if (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) {
+			typePaintText("\r");
+			return;
+		}
+		if (e->key() == Qt::Key_Backspace) {
+			if (!m_paintText.empty()) {
+				m_paintText.pop_back();
+				redrawPaintText();
+				m_window->touch();
+				refresh();
+			}
+			return;
+		}
+		if (!e->text().isEmpty() && e->text().at(0).isPrint()) {
+			typePaintText(fromQString(e->text()));
+			return;
+		}
 	}
 	if (m_polygonActive) {
 		if (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) {

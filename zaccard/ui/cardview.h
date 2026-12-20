@@ -33,6 +33,10 @@ public:
 	void commitFieldEdit() { finishFieldEdit(true); }
 	bool beginFieldEditAt(QPoint pos);
 	void typeIntoEditor(const std::string &text);
+	/* Paint Text tool: click sets the insertion point, type adds text. */
+	bool paintTextActive() const { return m_paintTextActive; }
+	void typePaintText(const std::string &text);
+	void commitPaintText();
 	void selectFieldRange(bool background, int partId, int start, int end);
 	void tabFieldEdit();
 	void flash(int times);
@@ -76,7 +80,7 @@ private:
 	/* Authoring, while a paint tool is chosen. */
 	bool paintPress(QPoint pos, zaccard::Tool tool);
 	void paintMove(QPoint pos);
-	void paintRelease();
+	void paintRelease(QPoint pos = QPoint(-1, -1));
 	zaccard::Layer &editLayer();
 	zaccard::MaskedBitmap *paintBitmap();
 	void plot(int x, int y, bool erase);
@@ -87,7 +91,8 @@ private:
 	void shape(int x0, int y0, int x1, int y1, zaccard::Tool tool, bool erase);
 	void bucket(int x, int y, bool erase);
 	void spray(int x, int y, bool erase);
-	void paintText(int x, int y);
+	void redrawPaintText();
+	void cancelPaintText();
 	void polygonPress(QPoint pos);
 	void finishPolygon();
 	void regularPolygon(QPoint pos);
@@ -129,6 +134,10 @@ private:
 	bool m_paintErase = false;
 	zaccard::MaskedBitmap m_snapshot;
 	QPoint m_paintStart, m_paintLast;
+	QPoint m_multiLast, m_shapeLast;
+	bool m_shapeMoved = false;
+	bool m_paintTextActive = false;
+	std::string m_paintText;
 	zaccard::Tool m_paintTool = zaccard::Tool::Pencil;
 
 	bool m_creatingPart = false;

@@ -48,6 +48,8 @@
 #include <QTextLayout>
 #include <QTextOption>
 #include <QVBoxLayout>
+#include <thread>
+#include <chrono>
 #include <QDate>
 #include <QTime>
 #include <QWindow>
@@ -1981,6 +1983,11 @@ bool ZacCardWindow::paintProperty(const std::string &rawName, std::string &value
 	else if (name == "multispace") value = std::to_string(m_state.multiSpace);
 	else if (name == "polysides") value = std::to_string(m_state.polySides);
 	else if (name == "dragspeed") value = std::to_string(m_state.dragSpeed);
+	else if (name == "textfont") value = m_state.textFont;
+	else if (name == "textsize") value = std::to_string(m_state.textSize);
+	else if (name == "textstyle") value = styleString(m_state.textStyle);
+	else if (name == "textalign") value = kAlign[int(m_state.textAlign)];
+	else if (name == "textheight") value = std::to_string(m_state.textHeight);
 	else return false;
 	return true;
 }
@@ -2004,6 +2011,19 @@ bool ZacCardWindow::setPaintProperty(const std::string &rawName, const std::stri
 		}
 	} else if (name == "dragspeed") {
 		if (numeric) m_state.dragSpeed = std::max(0, int(n));
+	} else if (name == "textfont") {
+		m_state.textFont = value;
+	} else if (name == "textsize") {
+		if (numeric) m_state.textSize = std::clamp(int(n), 1, 127);
+	} else if (name == "textstyle") {
+		m_state.textStyle = parseStyleBits(value);
+	} else if (name == "textalign") {
+		const std::string l = lowerAscii(value);
+		if (l == "left") m_state.textAlign = Align::Left;
+		else if (l == "center") m_state.textAlign = Align::Center;
+		else if (l == "right") m_state.textAlign = Align::Right;
+	} else if (name == "textheight") {
+		if (numeric) m_state.textHeight = std::max(m_state.textSize, int(n));
 	} else if (name == "filled") {
 		bool b = false;
 		if (parseBool(value, b)) m_state.filled = b;
@@ -2034,6 +2054,11 @@ void ZacCardWindow::resetPaintProperties() {
 	m_state.multiSpace = 1;
 	m_state.polySides = 4;
 	m_state.dragSpeed = 0;
+	m_state.textFont = "Geneva";
+	m_state.textSize = 12;
+	m_state.textStyle = 0;
+	m_state.textAlign = Align::Left;
+	m_state.textHeight = 16;
 	refresh();
 }
 
@@ -2063,6 +2088,10 @@ void ZacCardWindow::typeText(const std::string &text, bool commandKey) {
 		const Result r = sendMessage(thisCard(), "commandKeyDown", { key });
 		if (r.ok && r.handled) return;
 		triggerMenuShortcut(key);
+		return;
+	}
+	if (tool() == Tool::Text && m_view && m_view->paintTextActive()) {
+		m_view->typePaintText(text);
 		return;
 	}
 	if (m_view) m_view->typeIntoEditor(text);
@@ -2146,16 +2175,37 @@ void ZacCardWindow::drag(int fromH, int fromV, int toH, int toV, bool shiftKey,
 	if (optionKey) modifiers |= Qt::AltModifier;
 	if (commandKey) modifiers |= Qt::ControlModifier;
 	const QPoint from(fromH, fromV), to(toH, toV);
+	const int dx = to.x() - from.x(), dy = to.y() - from.y();
+	const int steps = std::clamp(std::max(std::abs(dx), std::abs(dy)), 1, 512);
+	const double distance = std::hypot(double(dx), double(dy));
+	const Tool dragTool = tool();
+	const bool throttle = m_state.dragSpeed > 0 && dragTool != Tool::Bucket && dragTool != Tool::Text;
+	const int durationMs = throttle
+		? int(std::min(5000.0, distance * 1000.0 / double(m_state.dragSpeed))) : 0;
 	m_syntheticModifiers = modifiers;
 	QMouseEvent press(QEvent::MouseButtonPress, QPointF(from), QPointF(m_view->mapToGlobal(from)),
 		Qt::LeftButton, Qt::LeftButton, modifiers);
 	QApplication::sendEvent(m_view, &press);
-	const int steps = std::clamp((to - from).manhattanLength() / 8, 1, 64);
+	QElapsedTimer timer;
+	timer.start();
 	for (int i = 1; i <= steps; i++) {
 		const QPoint at = from + (to - from) * i / steps;
+		if (durationMs > 0) {
+			const int target = durationMs * i / steps;
+			while (timer.elapsed() < target) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				QApplication::processEvents(QEventLoop::AllEvents, 2);
+			}
+		}
 		QMouseEvent move(QEvent::MouseMove, QPointF(at), QPointF(m_view->mapToGlobal(at)),
 			Qt::NoButton, Qt::LeftButton, modifiers);
 		QApplication::sendEvent(m_view, &move);
+	}
+	if (durationMs > 0) {
+		while (timer.elapsed() < durationMs) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			QApplication::processEvents(QEventLoop::AllEvents, 2);
+		}
 	}
 	QMouseEvent release(QEvent::MouseButtonRelease, QPointF(to), QPointF(m_view->mapToGlobal(to)),
 		Qt::LeftButton, Qt::NoButton, modifiers);
@@ -2165,6 +2215,21 @@ void ZacCardWindow::drag(int fromH, int fromV, int toH, int toV, bool shiftKey,
 
 bool ZacCardWindow::clickAt(int h, int v) {
 	if (!m_view) return false;
+	const Tool current = tool();
+	if (current == Tool::Pencil || current == Tool::Brush || current == Tool::Eraser
+			|| current == Tool::Spray || current == Tool::Line || current == Tool::Curve
+			|| current == Tool::Rectangle || current == Tool::RoundRect || current == Tool::Oval
+			|| current == Tool::Bucket || current == Tool::Text || current == Tool::RegularPolygon
+			|| current == Tool::Polygon) {
+		const QPoint pos(h, v);
+		QMouseEvent press(QEvent::MouseButtonPress, QPointF(pos), QPointF(m_view->mapToGlobal(pos)),
+			Qt::LeftButton, Qt::LeftButton, m_syntheticModifiers);
+		QApplication::sendEvent(m_view, &press);
+		QMouseEvent release(QEvent::MouseButtonRelease, QPointF(pos), QPointF(m_view->mapToGlobal(pos)),
+			Qt::LeftButton, Qt::NoButton, m_syntheticModifiers);
+		QApplication::sendEvent(m_view, &release);
+		return true;
+	}
 	bool backgroundPart = false;
 	const Part *part = m_view->partAt(QPoint(h, v), backgroundPart);
 	if (!part) return false;
@@ -5919,6 +5984,7 @@ bool ZacCardWindow::createStackFromBackground(const std::string &path, int backg
 }
 
 void ZacCardWindow::chooseTool(const std::string &name) {
+	if (m_view) m_view->commitPaintText();
 	const std::string t = lowerAscii(name);
 	auto has = [&t](const char *word) { return t.find(word) != std::string::npos; };
 	if (has("browse")) setTool(Tool::Browse);

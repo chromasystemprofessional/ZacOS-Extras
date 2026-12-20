@@ -61,6 +61,12 @@ struct RenderState {
 	int multiSpace = 1;
 	int polySides = 4;
 	int dragSpeed = 0;
+	/* Paint Text properties. */
+	std::string textFont = "Geneva";
+	int textSize = 12;
+	uint8_t textStyle = 0;
+	Align textAlign = Align::Left;
+	int textHeight = 16;
 };
 
 class CardRenderer {

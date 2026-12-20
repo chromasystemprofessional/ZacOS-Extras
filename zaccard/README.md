@@ -236,9 +236,15 @@ at a local copy (test `zaccard-render`).
     pixel selection; drag it to move it, Cut/Copy/Paste it, Delete to clear
     it, or Escape to drop it.
   - Paint properties (`pattern`, `brush`, `lineSize`, `filled`, `centered`,
-    `grid`, `polySides`, `multiple`, `multiSpace`, `dragSpeed`) are readable
-    and settable; `reset paint` restores defaults. Filled shapes and brushes
-    use the stack's 8×8 patterns.
+    `grid`, `polySides`, `multiple`, `multiSpace`, `dragSpeed`, `textFont`,
+    `textSize`, `textStyle`, `textAlign`, `textHeight`) are readable and
+    settable; `reset paint` restores defaults. Filled shapes, brushes and
+    the Bucket use the stack's 8×8 patterns (with an internal fallback for
+    stacks without a pattern table); `multiple` leaves nested copies
+    `multiSpace` pixels apart, `dragSpeed` throttles scripted drags, and
+    the 32 brushes select distinct original stamps. The Paint Text tool sets
+    an insertion point on the card and types with the paint text properties;
+    `click at` and `type` drive it from scripts.
   - Button and Field tools: drag out a new part, move it, double-click for
     an editable Info box (name, style, icon, family, rectangle, font, text
     size/style/alignment, flags, script, field text), Delete to remove it,
@@ -364,12 +370,10 @@ at a local copy (test `zaccard-render`).
 
 ## Known gaps
 
-- Painting supports the HyperCard `pattern`, `brush`, `lineSize`, `filled`,
-  `centered`, `grid`, `polySides`, `multiSpace`, `multiple`, `dragSpeed` and
-  `reset paint` painting properties, with pattern-filled shapes, thicker
-  lines and snap-to-grid. Brush shapes use size classes rather than all 32
-  sprites; `multiple`/`multiSpace` and `dragSpeed` are accepted as settings
-  but don't repeat shapes or throttle scripted drags.
+- Painting covers all 32 brush IDs with original stamps; Apple's exact
+  brush sprites and the stack's custom pattern editor UI are not copied.
+  Paint text supports typing/flush-left/multi-line editing; the full
+  quick-draw caret/mouse selection editing UI is simplified.
 - `open` can open stacks and PICT files and read text files. It cannot
   launch classic Macintosh applications or documents with a particular Mac
   application; self-running Farallon MediaTracks tutorial applications show

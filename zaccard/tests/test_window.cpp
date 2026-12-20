@@ -1345,6 +1345,97 @@ int main(int argc, char **argv) {
 		QApplication::processEvents();
 	}
 
+	/* Paint Text, bucket patterns, multiple shapes and brush stamps. */
+	{
+		ZacCardWindow *paint = ZacCardWindow::createBlank(320, 200);
+		CHECK(paint != nullptr);
+		if (paint) {
+			CardView *pv = paint->cardView();
+			CHECK(paint->runMessageBox("set the textFont to \"Geneva\"").ok);
+			CHECK(paint->runMessageBox("set the textSize to 12").ok);
+			CHECK(paint->runMessageBox("set the textStyle to bold,italic").ok);
+			CHECK(paint->runMessageBox("set the textAlign to left").ok);
+			CHECK(paint->runMessageBox("set the textHeight to 18").ok);
+			CHECK(paint->runMessageBox("the textFont").value == "Geneva");
+			CHECK(paint->runMessageBox("the textStyle").value == "bold,italic");
+			CHECK(paint->runMessageBox("the textAlign").value == "left");
+			CHECK(paint->runMessageBox("the textHeight").value == "18");
+			CHECK(paint->runMessageBox("choose text tool").ok);
+			CHECK(paint->runMessageBox("click at 20,20").ok);
+			CHECK(pv->paintTextActive());
+			CHECK(paint->runMessageBox("type \"Hi\"").ok);
+			const int bitmapId = paint->stack().cards[0].bitmapId;
+			auto findBitmap = [&]() -> MaskedBitmap * {
+				auto it = paint->stack().bitmaps.find(bitmapId);
+				return it == paint->stack().bitmaps.end() ? nullptr : &it->second;
+			};
+			MaskedBitmap *painted = findBitmap();
+			CHECK(painted != nullptr);
+			int textPixels = 0;
+			if (painted) {
+				for (int y = 15; y < 45; y++) for (int x = 15; x < 80; x++) {
+					if (painted->image[size_t(y) * 320 + size_t(x)]) textPixels++;
+				}
+			}
+			CHECK(textPixels > 5);
+			CHECK(paint->runMessageBox("choose brush tool").ok);
+			CHECK(!pv->paintTextActive());
+			CHECK(paint->runMessageBox("reset paint").ok);
+			CHECK(paint->runMessageBox("the textFont").value == "Geneva");
+			CHECK(paint->runMessageBox("the textStyle").value == "plain");
+			CHECK(paint->runMessageBox("the textHeight").value == "16");
+			/* Bucket fill uses the current pattern inside a closed outline. */
+			CHECK(paint->runMessageBox("choose rectangle tool").ok);
+			CHECK(paint->runMessageBox("set the pattern to 12").ok);
+			CHECK(paint->runMessageBox("drag from 200,20 to 280,100").ok);
+			CHECK(paint->runMessageBox("choose bucket tool").ok);
+			CHECK(paint->runMessageBox("set the pattern to 22").ok);
+			CHECK(paint->runMessageBox("click at 240,60").ok);
+			painted = findBitmap();
+			if (painted) {
+				CHECK(painted->image[size_t(60) * 320 + 240] == 0);
+				CHECK(painted->image[size_t(60) * 320 + 241] == 1);
+				CHECK(painted->image[size_t(61) * 320 + 240] == 1);
+				CHECK(painted->image[size_t(105) * 320 + 240] == 0);
+			}
+			/* Draw Multiple leaves nested outlines multiSpace pixels apart. */
+			CHECK(paint->runMessageBox("reset paint").ok);
+			CHECK(paint->runMessageBox("set the multiple to true").ok);
+			CHECK(paint->runMessageBox("set the multiSpace to 5").ok);
+			CHECK(paint->runMessageBox("choose rectangle tool").ok);
+			CHECK(paint->runMessageBox("drag from 10,110 to 40,140").ok);
+			painted = findBitmap();
+			if (painted) {
+				int edges = 0;
+				for (int x = 10; x <= 40; x++) {
+					if (painted->image[size_t(125) * 320 + size_t(x)]) edges++;
+				}
+				CHECK(edges >= 5);
+				CHECK(painted->image[size_t(125) * 320 + 15] == 1);
+				CHECK(painted->image[size_t(125) * 320 + 20] == 1);
+			}
+			/* Brush IDs choose distinct stamps. */
+			CHECK(paint->runMessageBox("reset paint").ok);
+			CHECK(paint->runMessageBox("choose brush tool").ok);
+			CHECK(paint->runMessageBox("set the brush to 1").ok);
+			CHECK(paint->runMessageBox("click at 100,150").ok);
+			CHECK(paint->runMessageBox("set the brush to 8").ok);
+			CHECK(paint->runMessageBox("click at 130,150").ok);
+			painted = findBitmap();
+			if (painted) {
+				int one = 0, eight = 0;
+				for (int y = 140; y < 165; y++) for (int x = 90; x < 145; x++) {
+					if (!painted->image[size_t(y) * 320 + size_t(x)]) continue;
+					if (x < 115) one++; else eight++;
+				}
+				CHECK(one == 1);
+				CHECK(eight > 1);
+			}
+			delete paint;
+			QApplication::processEvents();
+		}
+	}
+
 	/* AddColor's database: a red rectangle, read back and rendered under
 	 * the black-and-white card. */
 	CHECK(w->runMessageBox("addColor addRect,\"cd\",\"300,200,340,230\",\"65535,0,0\",0,-1").ok);
