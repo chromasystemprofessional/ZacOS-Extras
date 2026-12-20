@@ -166,6 +166,78 @@ int main(int argc, char **argv) {
 		}
 	}
 
+	/* Button families: hilite is exclusive within a family, set hilite
+	 * clears the rest, clicking an autoHilite family button selects it, and
+	 * selectedButton reads it back as a descriptor in property and
+	 * function forms (HyperCard 2.4 Reference p. 334, p. 379/405). */
+	{
+		StackOptions options;
+		options.stackScript = "on openStack\rend openStack";
+		options.firstCardScript = "on mouseUp\rend mouseUp";
+		options.extraFirstCardParts = {
+			{ true, 9, 0, { 20, 350, 50, 420 }, 0, 0x25, 0, "Alpha", "" },
+			{ true, 10, 0, { 20, 440, 50, 500 }, 0, 0x25, 0, "Beta", "" },
+		};
+		options.extraBackgroundParts = {
+			{ true, 8, 0, { 60, 20, 90, 100 }, 0, 0x27, 0, "Back", "" },
+		};
+		const Bytes familyBytes = buildStack(options);
+		const QString familyPath = dir.path() + "/Families.stack";
+		QFile familyFile(familyPath);
+		CHECK(familyFile.open(QIODevice::WriteOnly));
+		familyFile.write(reinterpret_cast<const char *>(familyBytes.data()),
+			qint64(familyBytes.size()));
+		familyFile.close();
+		ZacCardWindow *families = ZacCardWindow::open(familyPath);
+		CHECK(families != nullptr);
+		if (families) {
+			CHECK(families->runMessageBox("the selectedButton of card family 5").ok);
+			CHECK(families->runMessageBox("the selectedButton of card family 5").value.empty());
+			CHECK(families->runMessageBox("set the hilite of card button \"Alpha\" to true").ok);
+			CHECK(families->runMessageBox("the selectedButton of card family 5").value
+				== "card button \"Alpha\"");
+			CHECK(families->runMessageBox("the selectedButton of family 5").value
+				== "card button \"Alpha\"");
+			CHECK(families->runMessageBox("selectedButton(5)").value
+				== "card button \"Alpha\"");
+			CHECK(families->runMessageBox("selectedButton(card family 5)").value
+				== "card button \"Alpha\"");
+			CHECK(families->runMessageBox("set the hilite of card button \"Beta\" to true").ok);
+			CHECK(families->runMessageBox("the hilite of card button \"Alpha\"").value == "false");
+			CHECK(families->runMessageBox("the selectedButton of card family 5").value
+				== "card button \"Beta\"");
+			click(families->cardView(), QPoint(380, 30));
+			CHECK(families->runMessageBox("the selectedButton of card family 5").value
+				== "card button \"Alpha\"");
+			CHECK(families->runMessageBox("the hilite of card button \"Beta\"").value == "false");
+
+			/* Assigning a family turns autoHilite on; going back to 0
+			 * restores the previous autoHilite setting. */
+			CHECK(families->runMessageBox("set the family of card button \"Alpha\" to 0").ok);
+			CHECK(families->runMessageBox("set the autoHilite of card button \"Alpha\" to false").ok);
+			CHECK(families->runMessageBox("set the family of card button \"Alpha\" to 6").ok);
+			CHECK(families->runMessageBox("the autoHilite of card button \"Alpha\"").value == "true");
+			CHECK(families->runMessageBox("set the family of card button \"Alpha\" to 0").ok);
+			CHECK(families->runMessageBox("the autoHilite of card button \"Alpha\"").value == "false");
+
+			/* Background families report their background-button descriptor. */
+			CHECK(families->runMessageBox("set the family of bg btn \"Next\" to 7").ok);
+			CHECK(families->runMessageBox("the autoHilite of bg btn \"Next\"").value == "true");
+			CHECK(families->runMessageBox("set the hilite of bg btn \"Next\" to true").ok);
+			CHECK(families->runMessageBox("the selectedButton of bg family 7").value
+				== "bkgnd button \"Next\"");
+			CHECK(families->runMessageBox("selectedButton(bg family 7)").value
+				== "bkgnd button \"Next\"");
+			CHECK(families->runMessageBox("selectedButton(7)").value.empty());
+			CHECK(families->runMessageBox("set the hilite of bg btn \"Back\" to true").ok);
+			CHECK(families->runMessageBox("the hilite of bg btn \"Next\"").value == "false");
+			CHECK(families->runMessageBox("the selectedButton of bg family 7").value
+				== "bkgnd button \"Back\"");
+			families->close();
+			QApplication::processEvents();
+		}
+	}
+
 	/* A scripted "click at loc of ..." presses a button (History of
 	 * Psychology's Travel button uses it for its Time Machine easter egg). */
 	{

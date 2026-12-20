@@ -1785,6 +1785,38 @@ bool ZacCardWindow::resolveIn(const ObjectSpec &spec, const ObjectRef *owner, Ob
 			contextCard ? contextCard->id : 0 };
 		return true;
 	}
+	case Type::Family: {
+		const Card *contextCard = &card();
+		const Background *contextBg = &background();
+		if (owner) {
+			if (owner->kind == ObjectRef::Kind::Card) {
+				const int i = m_stack->cardIndexById(owner->layerId);
+				if (i < 0) return false;
+				contextCard = &m_stack->cards[size_t(i)];
+				contextBg = m_stack->background(contextCard->backgroundId);
+			} else if (owner->kind == ObjectRef::Kind::Background) {
+				contextCard = nullptr;
+				contextBg = m_stack->background(owner->layerId);
+			} else {
+				return false;
+			}
+			if (!contextBg) return false;
+		}
+		/* Families live on the card layer unless background is named. */
+		const bool background = spec.layer == ObjectSpec::Layer::Background;
+		if (!background && !contextCard) return false;
+		int family = -1;
+		double number = 0;
+		if (spec.by != ObjectSpec::By::Number || !toNumber(spec.value, number)
+				|| number != std::floor(number) || number < 0 || number > 15) {
+			return false;
+		}
+		family = int(number);
+		out = ObjectRef{ ObjectRef::Kind::Family, background,
+			background ? contextBg->id : contextCard->id, family,
+			contextCard ? contextCard->id : 0 };
+		return true;
+	}
 	}
 	return false;
 }
@@ -1910,9 +1942,44 @@ bool ZacCardWindow::property(const ObjectRef &o, const std::string &rawName, std
 		else return false;
 		return true;
 	}
+	case ObjectRef::Kind::Family: {
+		if (name != "selectedbutton") return false;
+		const Layer *layer = nullptr;
+		if (o.backgroundPart) {
+			layer = m_stack->background(o.layerId);
+		} else {
+			const int i = m_stack->cardIndexById(o.layerId);
+			if (i >= 0) layer = &m_stack->cards[size_t(i)];
+		}
+		if (!layer) return false;
+		value = selectedButtonIn(cardForRef(o), *layer, o.partId, o.backgroundPart);
+		return true;
+	}
 	default:
 		return false;
 	}
+}
+
+std::string ZacCardWindow::selectedButtonIn(const Card &context, const Layer &layer,
+		int family, bool isBackground) const {
+	if (family < 1 || family > 15) return {};
+	for (const Part &part : layer.parts) {
+		if (!part.isButton || part.family != family
+				|| !partHilite(context, part, isBackground)) {
+			continue;
+		}
+		const std::string kind = std::string(isBackground ? "bkgnd " : "card ") + "button";
+		if (part.name.empty()) return kind + " id " + std::to_string(part.id);
+		return kind + " " + quote(part.name);
+	}
+	return {};
+}
+
+std::string ZacCardWindow::selectedButton(int family, bool isBackground) {
+	const Card &context = card();
+	const Layer &layer = isBackground ? static_cast<const Layer &>(background())
+		: static_cast<const Layer &>(context);
+	return selectedButtonIn(context, layer, family, isBackground);
 }
 
 bool ZacCardWindow::setProperty(const ObjectRef &o, const std::string &rawName, const std::string &value,
@@ -2008,8 +2075,9 @@ bool ZacCardWindow::setProperty(const ObjectRef &o, const std::string &rawName, 
 		error = "ZacCard can't set the " + rawName + " of that object yet.";
 		return false;
 	}
-	Part *p = findPart(o);
-	if (!p) {
+	Layer *partLayer = nullptr;
+	Part *p = findPart(o, &partLayer);
+	if (!p || !partLayer) {
 		error = "No such part.";
 		return false;
 	}
@@ -2036,7 +2104,17 @@ bool ZacCardWindow::setProperty(const ObjectRef &o, const std::string &rawName, 
 		else if (name == "locktext") p->lockText = b;
 		else if (name == "dontwrap") p->dontWrap = b;
 		else if (name == "showlines") p->showLines = b;
-		else setPartHilite(cardForRef(o), *p, o.backgroundPart, b);
+		else {
+			Card &context = cardForRef(o);
+			setPartHilite(context, *p, o.backgroundPart, b);
+			if (b && p->isButton && p->family != 0) {
+				for (Part &other : partLayer->parts) {
+					if (&other != p && other.isButton && other.family == p->family) {
+						setPartHilite(context, other, o.backgroundPart, false);
+					}
+				}
+			}
+		}
 	} else if (name == "name") {
 		p->name = value;
 	} else if (name == "script") {
@@ -2108,8 +2186,23 @@ bool ZacCardWindow::setProperty(const ObjectRef &o, const std::string &rawName, 
 		if (l.find("extend") != std::string::npos) p->textStyle |= StyleExtend;
 	} else if (name == "family") {
 		double v = 0;
-		if (!toNumber(value, v)) { error = "Expected a number here."; return false; }
-		p->family = int(v);
+		if (!toNumber(value, v) || v != std::floor(v) || v < 0 || v > 15) {
+			error = "Expected a family number from 0 to 15 here.";
+			return false;
+		}
+		const int family = int(v);
+		if (p->isButton) {
+			if (family != 0 && p->family == 0) {
+				p->savedAutoHilite = p->autoHilite;
+				p->hasSavedAutoHilite = true;
+			}
+			if (family == 0 && p->family != 0 && p->hasSavedAutoHilite) {
+				p->autoHilite = p->savedAutoHilite;
+				p->hasSavedAutoHilite = false;
+			}
+			if (family != 0) p->autoHilite = true;
+		}
+		p->family = family;
 	} else if (name == "scroll" && !p->isButton) {
 		double v = 0;
 		if (!toNumber(value, v)) { error = "Expected a number here."; return false; }

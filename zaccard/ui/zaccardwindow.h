@@ -153,6 +153,7 @@ public:
 	bool goTo(const zaccard::hypertalk::ObjectRef &card) override;
 	bool goBack() override;
 	int count(zaccard::hypertalk::ObjectSpec::Type type, zaccard::hypertalk::ObjectSpec::Layer layer) override;
+	std::string selectedButton(int family, bool isBackground) override;
 	std::string answer(const std::string &prompt, const std::vector<std::string> &buttons) override;
 	bool ask(const std::string &prompt, const std::string &initial, std::string &reply) override;
 	void beep() override;
@@ -268,6 +269,8 @@ private:
 	void autoSave();
 	bool resolveIn(const zaccard::hypertalk::ObjectSpec &spec,
 		const zaccard::hypertalk::ObjectRef *owner, zaccard::hypertalk::ObjectRef &out);
+	std::string selectedButtonIn(const zaccard::Card &context, const zaccard::Layer &layer,
+		int family, bool isBackground) const;
 	zaccard::Part *findPart(const zaccard::hypertalk::ObjectRef &ref, zaccard::Layer **layer = nullptr);
 	/* The card whose background-field contents an object reference means. */
 	const zaccard::Card &cardForRef(const zaccard::hypertalk::ObjectRef &ref) const;

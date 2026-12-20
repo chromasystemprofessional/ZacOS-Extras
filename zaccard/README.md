@@ -178,6 +178,12 @@ at a local copy (test `zaccard-render`).
 - Messages: `mouseDown`/`mouseUp` (with autoHilite, check-box and radio
   families, pop-ups), `keyDown`, `arrowKey`, `mouseEnter`/`mouseWithin`,
   `idle`, and open/close for stack, background and card.
+- Button families: assigning a 1–15 `family` turns autoHilite on, setting
+  `hilite` true or clicking any autoHilite member leaves only that button
+  highlighted, and `selectedButton` returns its `card`/`bkgnd button`
+  descriptor through both `the selectedButton of family N` and
+  `selectedButton(family)` forms. Assigning family 0 restores the prior
+  autoHilite state.
 - `picture` windows: PICT files and `PICT` resources decode with the native
   decoder. The borderless `rect` style is drawn over the card in card
   coordinates; framed styles such as `zoom` open a separate viewer with
@@ -302,9 +308,8 @@ at a local copy (test `zaccard-render`).
   and color PICT objects in the AddColor database are still missing.
 - Object references can name another card or background in the same open
   stack, but not an object in a different stack (Home's `of stack "Home"`
-  works while Home is the current stack). HyperCard's `destination()` and
-  the 2.4 button-family `selectedButton` are not implemented, and the
-  New Features stack's AddColor XCMD is not loaded.
+  works while Home is the current stack). HyperCard's `destination()` is
+  not implemented, and the New Features stack's AddColor XCMD is not loaded.
 - No script debugger, tracing or variable watcher (scripts are edited and
   checked in the Info boxes). The remaining HyperTalk commands are
   `edit`, `drag`, `type`, `dial`, `flash`, `palette`, `convert`, `export`,

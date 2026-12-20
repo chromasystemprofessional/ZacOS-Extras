@@ -56,7 +56,7 @@ Script compile(const std::string &text);
 
 /* A HyperCard object, as the host identifies it. */
 struct ObjectRef {
-	enum class Kind { None, Button, Field, Card, Background, Stack };
+	enum class Kind { None, Button, Field, Card, Background, Stack, Family };
 	Kind kind = Kind::None;
 	bool backgroundPart = false; /* a part on the background layer */
 	int layerId = 0;             /* the card or background (holding the part) */
@@ -74,7 +74,7 @@ struct ObjectRef {
 /* "card field 2", "next card", "background id 3": an object as a script
  * names it, resolved by the host against the current card. */
 struct ObjectSpec {
-	enum class Type { Button, Field, Card, Background, Stack };
+	enum class Type { Button, Field, Card, Background, Stack, Family };
 	enum class Layer { Unspecified, Card, Background };
 	enum class By { Number, Id, Name, This, Next, Prev, First, Last, Middle, Any };
 	Type type = Type::Card;
@@ -109,6 +109,12 @@ public:
 	virtual bool goBack() = 0;
 	/* "the number of cards", "the number of bg fields", ... */
 	virtual int count(ObjectSpec::Type type, ObjectSpec::Layer layer) = 0;
+	/* selectedButton(family): the highlighted button in a card or
+	 * background family, as an object descriptor, or empty. */
+	virtual std::string selectedButton(int family, bool background) {
+		(void)family; (void)background;
+		return {};
+	}
 	/* Returns the button clicked. */
 	virtual std::string answer(const std::string &prompt, const std::vector<std::string> &buttons) = 0;
 	virtual bool ask(const std::string &prompt, const std::string &initial, std::string &reply) = 0;

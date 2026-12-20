@@ -58,6 +58,10 @@ struct Part {
 	bool autoHilite = false;
 	bool sharedHilite = true;
 	int family = 0;
+	/* HyperCard turned autoHilite on when a family was assigned and put
+	 * the old setting back when family returned to 0 (not saved). */
+	bool savedAutoHilite = false;
+	bool hasSavedAutoHilite = false;
 	int iconId = 0;
 	int titleWidth = 0;
 	int selectedLine = 0; /* pop-up buttons */

@@ -1507,13 +1507,14 @@ void CardView::mouseReleaseEvent(QMouseEvent *e) {
 		Card &card = m_window->card();
 		if (part->style == PartStyle::CheckBox) {
 			setPartHilite(card, *part, m_trackBackground, !partHilite(card, *part, m_trackBackground));
-		} else if (part->style == PartStyle::Radio) {
-			/* radio buttons in a family: only one is on */
+		} else if (part->family != 0) {
+			/* Any button style in a family: only the clicked one stays on. */
 			for (Part &other : layer.parts) {
-				if (other.isButton && part->family != 0 && other.family == part->family) {
-					setPartHilite(card, other, m_trackBackground, false);
+				if (other.isButton && other.family == part->family) {
+					setPartHilite(card, other, m_trackBackground, &other == part);
 				}
 			}
+		} else if (part->style == PartStyle::Radio) {
 			setPartHilite(card, *part, m_trackBackground, true);
 		}
 	}

@@ -1107,6 +1107,7 @@ struct Engine::Impl {
 			if (w == "button" || w == "btn") { type = ObjectSpec::Type::Button; return true; }
 			if (w == "field" || w == "fld") { type = ObjectSpec::Type::Field; return true; }
 			if (w == "stack") { type = ObjectSpec::Type::Stack; return true; }
+			if (w == "family") { type = ObjectSpec::Type::Family; return true; }
 			return false;
 		};
 		c.accept("the");
@@ -1126,7 +1127,8 @@ struct Engine::Impl {
 		if (spec.type == ObjectSpec::Type::Card || spec.type == ObjectSpec::Type::Background) {
 			ObjectSpec::Type partType;
 			if (c.peek() && typeWord(c.peek()->lower, partType)
-					&& (partType == ObjectSpec::Type::Button || partType == ObjectSpec::Type::Field)) {
+					&& (partType == ObjectSpec::Type::Button || partType == ObjectSpec::Type::Field
+						|| partType == ObjectSpec::Type::Family)) {
 				spec.layer = spec.type == ObjectSpec::Type::Card ? ObjectSpec::Layer::Card
 					: ObjectSpec::Layer::Background;
 				spec.type = partType;
@@ -1226,7 +1228,7 @@ struct Engine::Impl {
 			return false;
 		}
 		if (!host.resolve(spec, out)) {
-			static const char *names[] = { "button", "field", "card", "background", "stack" };
+			static const char *names[] = { "button", "field", "card", "background", "stack", "family" };
 			fail(std::string("No such ") + names[int(spec.type)] + ".");
 		}
 		return true;
@@ -1580,6 +1582,25 @@ struct Engine::Impl {
 			}
 		}
 		if (c.peek(1) && c.peek(1)->kind == Token::Op && c.peek(1)->text == "(") {
+			if (w == "selectedbutton") {
+				/* selectedButton(card family 1) / (background family 2)
+				 * names a family object; the numeric form defaults to a
+				 * card family. */
+				const size_t start = c.pos;
+				c.pos += 2;
+				if (!c.accept(")")) {
+					ObjectRef family;
+					if (objectReference(c, f, family, false)
+							&& family.kind == ObjectRef::Kind::Family && c.accept(")")) {
+						std::string value;
+						if (!host.property(family, "selectedButton", value)) {
+							fail("ZacCard can't get the selectedButton of that family yet.");
+						}
+						return value;
+					}
+				}
+				c.pos = start;
+			}
 			c.pos += 2;
 			std::vector<std::string> args;
 			if (!c.accept(")")) {
@@ -1853,6 +1874,7 @@ struct Engine::Impl {
 			return values;
 		};
 		if (name == "mouseclick") return boolean(mouseClick(f));
+		if (name == "selectedbutton") return host.selectedButton(int(num(0)), false);
 		if (name == "fontexists") return boolean(host.fontExists(arg(0), arg(1)));
 		if (name == "resources") return {}; /* names come from the XCMD list */
 		if (name == "length") return std::to_string(arg(0).size());
