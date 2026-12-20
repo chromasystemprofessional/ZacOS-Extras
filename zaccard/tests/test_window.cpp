@@ -614,25 +614,78 @@ int main(int argc, char **argv) {
 		const QString crossB = dir.path() + "/CrossB.stack";
 		QFile fileB(crossB);
 		CHECK(fileB.open(QIODevice::WriteOnly));
-		const Bytes plain = buildStack();
-		fileB.write(reinterpret_cast<const char *>(plain.data()), qint64(plain.size()));
+		StackOptions bOptions;
+		bOptions.stackScript =
+			"on closeStack\r  global crossStackDest\r  put the destination into crossStackDest\rend closeStack\r"
+			"on suspendStack\r  global crossSuspendDest\r  put destination() into crossSuspendDest\rend suspendStack\r"
+			"function crossStackDestValue\r  global crossStackDest\r  return crossStackDest\rend crossStackDestValue\r"
+			"function crossSuspendDestValue\r  global crossSuspendDest\r  return crossSuspendDest\rend crossSuspendDestValue";
+		bOptions.firstCardScript =
+			"on closeCard\r  global crossDest\r  put the destination into crossDest\rend closeCard\r"
+			"function crossCardDest\r  global crossDest\r  return crossDest\rend crossCardDest";
+		const Bytes bBytes = buildStack(bOptions);
+		fileB.write(reinterpret_cast<const char *>(bBytes.data()), qint64(bBytes.size()));
 		fileB.close();
 		ZacCardWindow *a = ZacCardWindow::open(crossA);
 		CHECK(a != nullptr);
 		if (a) {
 			CHECK(a->currentCard() == 0);
+			QString expectedA = crossA;
+			expectedA.replace('/', ':');
+			CHECK(a->runMessageBox("the destination").value == expectedA.toStdString());
+			CHECK(a->runMessageBox("destination()").value == expectedA.toStdString());
 			ZacCardWindow *b = ZacCardWindow::open(crossB);
 			CHECK(b != nullptr);
 			if (b) {
+				QString expectedB = crossB;
+				expectedB.replace('/', ':');
 				CHECK(b->runMessageBox("go to card \"Two\" of stack \"CrossA\" in a new window").ok);
 				CHECK(ZacCardWindow::active() == a);
 				CHECK(a->currentCard() == 1);
 				CHECK(a->runMessageBox("put crossValue() into msg").ok);
 				CHECK(MessageBox::instance()->text() == "OPENED");
+				CHECK(b->runMessageBox("crossCardDest()").value == expectedA.toStdString());
+				CHECK(b->runMessageBox("crossStackDestValue()").value == expectedA.toStdString());
+				CHECK(b->runMessageBox("crossSuspendDestValue()").value == expectedA.toStdString());
+				CHECK(b->runMessageBox("the destination").value == expectedB.toStdString());
 				b->close();
 				QApplication::processEvents();
 			}
 			a->close();
+			QApplication::processEvents();
+		}
+	}
+
+	/* Going to another stack by name sends closeStack with the target's
+	 * path in `the destination`, then restores the current stack path. */
+	{
+		StackOptions leave;
+		leave.stackScript =
+			"on closeStack\r  global leaveDest\r  put the destination into leaveDest\rend closeStack\r"
+			"function leaveDestValue\r  global leaveDest\r  return leaveDest\rend leaveDestValue";
+		const QString leavePath = dir.path() + "/LeaveA.stack";
+		const QString targetPath = dir.path() + "/GoTarget.stack";
+		for (const auto &[filePath, options] : {
+				std::pair<QString, StackOptions>{ leavePath, leave },
+				std::pair<QString, StackOptions>{ targetPath, StackOptions{} } }) {
+			const Bytes data = buildStack(options);
+			QFile file(filePath);
+			CHECK(file.open(QIODevice::WriteOnly));
+			file.write(reinterpret_cast<const char *>(data.data()), qint64(data.size()));
+			file.close();
+		}
+		ZacCardWindow *leaving = ZacCardWindow::open(leavePath);
+		CHECK(leaving != nullptr);
+		if (leaving) {
+			QString expectedTarget = targetPath;
+			expectedTarget.replace('/', ':');
+			CHECK(leaving->runMessageBox("go stack \"GoTarget\"").ok);
+			CHECK(ZacCardWindow::active() != leaving);
+			CHECK(leaving->runMessageBox("leaveDestValue()").value == expectedTarget.toStdString());
+			ZacCardWindow *target = ZacCardWindow::active();
+			if (target && target != leaving) target->close();
+			QApplication::processEvents();
+			leaving->close();
 			QApplication::processEvents();
 		}
 	}

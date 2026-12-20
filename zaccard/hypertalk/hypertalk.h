@@ -115,6 +115,10 @@ public:
 		(void)family; (void)background;
 		return {};
 	}
+	/* the destination / destination(): the stack being moved to during
+	 * closeCard, closeBackground, closeStack and suspendStack, else the
+	 * current stack's Mac path. */
+	virtual std::string destination() { return {}; }
 	/* Returns the button clicked. */
 	virtual std::string answer(const std::string &prompt, const std::vector<std::string> &buttons) = 0;
 	virtual bool ask(const std::string &prompt, const std::string &initial, std::string &reply) = 0;

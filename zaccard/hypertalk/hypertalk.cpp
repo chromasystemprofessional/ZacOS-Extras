@@ -1794,6 +1794,7 @@ struct Engine::Impl {
 		if (prop == "ticks") return formatNumber(std::floor(double(clock()) / CLOCKS_PER_SEC * 60));
 		if (prop == "seconds" || prop == "secs") return formatNumber(double(time(nullptr)) + 2082844800.0);
 		if (prop == "result") return e.m_result;
+		if (prop == "destination") return host.destination();
 		if (prop == "target") return objectName(f.target);
 		if (prop == "paramcount") return std::to_string(f.params.size());
 		if (prop == "params") {
@@ -1875,6 +1876,7 @@ struct Engine::Impl {
 		};
 		if (name == "mouseclick") return boolean(mouseClick(f));
 		if (name == "selectedbutton") return host.selectedButton(int(num(0)), false);
+		if (name == "destination") return host.destination();
 		if (name == "fontexists") return boolean(host.fontExists(arg(0), arg(1)));
 		if (name == "resources") return {}; /* names come from the XCMD list */
 		if (name == "length") return std::to_string(arg(0).size());

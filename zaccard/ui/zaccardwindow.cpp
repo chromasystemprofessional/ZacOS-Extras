@@ -1982,6 +1982,10 @@ std::string ZacCardWindow::selectedButton(int family, bool isBackground) {
 	return selectedButtonIn(context, layer, family, isBackground);
 }
 
+std::string ZacCardWindow::destination() {
+	return m_destination.empty() ? macPath(m_path) : m_destination;
+}
+
 bool ZacCardWindow::setProperty(const ObjectRef &o, const std::string &rawName, const std::string &value,
 		std::string &error) {
 	if (o.stackWindow != 0 && o.stackWindow != m_windowId) {
@@ -4922,9 +4926,24 @@ bool ZacCardWindow::openStack(const std::string &name) {
 			stackName().compare(wanted, Qt::CaseInsensitive) == 0) {
 		return true;
 	}
+	/* Going to another stack sends the current stack's close messages, with
+	 * `the destination` naming the stack being entered. */
+	const auto leaveFor = [&](const QString &destination) {
+		if (m_engine.messagesLocked()) return;
+		if (m_view) m_view->commitFieldEdit();
+		const std::string previous = m_destination;
+		m_destination = macPath(destination);
+		sendMessage(thisCard(), "closeCard", {}, true);
+		sendMessage(parent(thisCard()), "closeBackground", {}, true);
+		sendMessage(ObjectRef{ ObjectRef::Kind::Stack }, "closeStack", {}, true);
+		sendMessage(ObjectRef{ ObjectRef::Kind::Stack }, "suspendStack", {}, true);
+		m_destination = previous;
+	};
 	for (ZacCardWindow *w : s_windows) {
+		if (w == this) continue;
 		if (w->shortStackName().compare(wanted, Qt::CaseInsensitive) == 0 ||
 				w->stackName().compare(wanted, Qt::CaseInsensitive) == 0) {
+			leaveFor(w->m_path);
 			w->show();
 			w->raise();
 			w->activateWindow();
@@ -4934,6 +4953,7 @@ bool ZacCardWindow::openStack(const std::string &name) {
 	}
 	const QString path = findStackFile(wanted);
 	if (path.isEmpty()) return false;
+	leaveFor(path);
 	return open(path) != nullptr;
 }
 
@@ -4974,11 +4994,17 @@ bool ZacCardWindow::goTo(const ObjectRef &target) {
 			if (index < 0) return false;
 		}
 		/* Going to another stack leaves the current card, so HyperCard sends
-		 * its close messages before switching windows. */
+		 * its close messages before switching windows.  `the destination`
+		 * names the stack being entered for those handlers. */
 		if (!m_engine.messagesLocked()) {
 			if (m_view) m_view->commitFieldEdit();
+			const std::string previous = m_destination;
+			m_destination = macPath(other->m_path);
 			sendMessage(thisCard(), "closeCard", {}, true);
 			sendMessage(parent(thisCard()), "closeBackground", {}, true);
+			sendMessage(ObjectRef{ ObjectRef::Kind::Stack }, "closeStack", {}, true);
+			sendMessage(ObjectRef{ ObjectRef::Kind::Stack }, "suspendStack", {}, true);
+			m_destination = previous;
 		}
 		ObjectRef local = target;
 		local.stackWindow = 0;

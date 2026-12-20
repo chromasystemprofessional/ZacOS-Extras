@@ -154,6 +154,7 @@ public:
 	bool goBack() override;
 	int count(zaccard::hypertalk::ObjectSpec::Type type, zaccard::hypertalk::ObjectSpec::Layer layer) override;
 	std::string selectedButton(int family, bool isBackground) override;
+	std::string destination() override;
 	std::string answer(const std::string &prompt, const std::vector<std::string> &buttons) override;
 	bool ask(const std::string &prompt, const std::string &initial, std::string &reply) override;
 	void beep() override;
@@ -290,6 +291,7 @@ private:
 	void armMenuItem(QAction *action, const std::string &message);
 
 	QString m_path;
+	std::string m_destination; /* stack being left for during close messages */
 	int m_windowId = 0;
 	bool m_modified = false;
 	std::unique_ptr<zaccard::XcmdClient> m_xcmd;
