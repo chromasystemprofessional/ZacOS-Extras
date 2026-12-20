@@ -5,6 +5,7 @@
  * stack window, as in HyperCard. */
 
 #include <QDialog>
+#include <QImage>
 #include <QString>
 #include <QWidget>
 #include <functional>
@@ -109,3 +110,19 @@ bool editInfoDialog(QWidget *parent, const QString &title, const QString &facts,
 /* Edit a part's text font, size, style bits and alignment. */
 bool editTextStyleDialog(QWidget *parent, const QString &title, zaccard::Part &part,
 	const std::map<int, std::string> &fonts);
+
+/* A small native Color Paint/PICT editor window: draw on a color image and
+ * save it back to the PICT resource or file it came from. */
+class PictEditorWindow : public QWidget {
+public:
+	PictEditorWindow(QWidget *parent, const QString &title, const QImage &image);
+	QImage image() const;
+	QWidget *canvasWidget() const;
+	/* Called by Save; returns false and fills `error` when saving failed. */
+	std::function<bool(const QImage &, QString &error)> saveCallback;
+
+private:
+	void save();
+	class PictCanvas *m_canvas = nullptr;
+	class QLabel *m_status = nullptr;
+};

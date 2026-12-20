@@ -1204,6 +1204,78 @@ QImage decodePict(const QByteArray &data, QString *error) {
 	return image;
 }
 
+QByteArray encodePict(const QImage &source, bool fileHeader) {
+	if (source.isNull() || source.width() <= 0 || source.height() <= 0) return {};
+	const int width = source.width(), height = source.height();
+	if (width > MAX_SIDE || height > MAX_SIDE || qint64(width) * height > MAX_PIXELS) {
+		return {};
+	}
+	const int rowBytes = width * 3;
+	if (rowBytes > 0x3FFF) return {};
+	QByteArray body;
+	body.reserve(120 + rowBytes * height);
+	auto put16 = [&body](quint16 value) {
+		body.append(char(value >> 8));
+		body.append(char(value));
+	};
+	auto put32 = [&body](quint32 value) {
+		body.append(char(value >> 24));
+		body.append(char(value >> 16));
+		body.append(char(value >> 8));
+		body.append(char(value));
+	};
+	auto putRect = [&put16](int top, int left, int bottom, int right) {
+		put16(quint16(qint16(top)));
+		put16(quint16(qint16(left)));
+		put16(quint16(qint16(bottom)));
+		put16(quint16(qint16(right)));
+	};
+	put16(0); /* picSize (ignored) */
+	putRect(0, 0, height, width);
+	put16(0x0011);
+	put16(0x02FF);
+	put16(0x0C00);
+	body.append(24, '\0');
+	put16(0x009A); /* DirectBitsRect */
+	put32(0); /* baseAddr */
+	put16(quint16(0x8000 | rowBytes));
+	putRect(0, 0, height, width);
+	put16(0); /* pmVersion */
+	put16(1); /* packType: unpacked */
+	put32(0); /* packSize */
+	put32(0); /* hRes */
+	put32(0); /* vRes */
+	put16(0); /* pixelType */
+	put16(24); /* pixelSize */
+	put16(3); /* components */
+	put16(8); /* componentSize */
+	put32(0); /* planeBytes */
+	put32(0); /* pmTable */
+	put32(0); /* pmReserved */
+	putRect(0, 0, height, width); /* srcRect */
+	putRect(0, 0, height, width); /* dstRect */
+	put16(0); /* mode: srcCopy */
+	const QImage rgb = source.format() == QImage::Format_RGB32
+		? source : source.convertToFormat(QImage::Format_RGB32);
+	for (int y = 0; y < height; y++) {
+		const QRgb *line = reinterpret_cast<const QRgb *>(rgb.constScanLine(y));
+		for (int x = 0; x < width; x++) {
+			const QRgb pixel = line[x];
+			body.append(char(qRed(pixel)));
+			body.append(char(qGreen(pixel)));
+			body.append(char(qBlue(pixel)));
+		}
+	}
+	if (body.size() & 1) body.append('\0');
+	put16(0x00FF);
+	if (fileHeader) {
+		QByteArray file(512, '\0');
+		file.append(body);
+		return file;
+	}
+	return body;
+}
+
 QImage loadPictureFile(const QString &path, QString *error) {
 	if (error) {
 		error->clear();

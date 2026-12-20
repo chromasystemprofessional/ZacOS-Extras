@@ -9,6 +9,7 @@
 #include "xcmd.h"
 
 #include <QApplication>
+#include <QBuffer>
 #include <QCheckBox>
 #include <QClipboard>
 #include <QColorDialog>
@@ -4955,6 +4956,131 @@ void ZacCardWindow::editAddColorSelectionInfo() {
 	}
 }
 
+void ZacCardWindow::openPictEditor() {
+	ColorObject *selected = selectedAddColorObject();
+	const bool hasPicture = selected && selected->type == ColorObject::Type::Picture;
+	QImage image;
+	bool isResource = false;
+	int resourceId = 0;
+	std::string resourceName;
+	QString filePath;
+	QString title = "PICT Editor - Untitled";
+	if (hasPicture) {
+		ColorObject probe = *selected;
+		image = resolveColorPicture(probe, &isResource);
+		if (image.isNull()) {
+			Alert::ask("The picture couldn't be opened.", "OK", QString());
+			return;
+		}
+		title = "PICT Editor - " + toQString(selected->picture);
+		if (isResource) {
+			const Resource *res = m_stack->resources.findNamed(fourCC("PICT"), selected->picture);
+			if (!res) {
+				char *end = nullptr;
+				const long id = std::strtol(selected->picture.c_str(), &end, 10);
+				if (end && *end == 0 && end != selected->picture.c_str()) {
+					res = m_stack->resources.find(fourCC("PICT"), int(id));
+				}
+			}
+			if (res) {
+				resourceId = res->id;
+				resourceName = res->name;
+			} else {
+				isResource = false;
+			}
+		}
+		if (!isResource) {
+			filePath = resolveMacFile(toQString(selected->picture));
+			if (filePath.isEmpty()) {
+				Alert::ask("The picture file couldn't be found.", "OK", QString());
+				return;
+			}
+		}
+	} else {
+		image = QImage(200, 150, QImage::Format_ARGB32);
+		image.fill(Qt::white);
+	}
+	const bool newPicture = !hasPicture;
+	if (newPicture) {
+		int maxId = 127;
+		for (const Resource &res : m_stack->resources.all()) {
+			if (res.type == fourCC("PICT")) maxId = std::max(maxId, int(res.id));
+		}
+		resourceId = maxId + 1;
+		int n = 1;
+		while (m_stack->resources.findNamed(fourCC("PICT"), "Picture " + std::to_string(n))) n++;
+		resourceName = "Picture " + std::to_string(n);
+		title = "PICT Editor - " + toQString(resourceName);
+	}
+	QPointer<ZacCardWindow> self(this);
+	auto *editor = new PictEditorWindow(this, title, image);
+	if (newPicture || isResource) {
+		editor->saveCallback = [self, resourceId, resourceName](const QImage &img,
+				QString &error) -> bool {
+			if (!self) return false;
+			const QByteArray data = encodePict(img, false);
+			if (data.isEmpty()) {
+				error = "The picture is empty or too large.";
+				return false;
+			}
+			self->m_stack->resources.set(fourCC("PICT"), resourceId, resourceName,
+				Bytes(data.begin(), data.end()));
+			self->m_colorDirty = true;
+			self->touch();
+			self->m_renderer.clearCache();
+			self->refresh();
+			self->updateAddColorPalette();
+			return true;
+		};
+	} else {
+		const bool pictFile = isPictFile(filePath);
+		editor->saveCallback = [self, filePath, pictFile](const QImage &img,
+				QString &error) -> bool {
+			if (!self) return false;
+			QSaveFile file(filePath);
+			if (!file.open(QIODevice::WriteOnly)) {
+				error = file.errorString();
+				return false;
+			}
+			if (pictFile) {
+				const QByteArray data = encodePict(img, true);
+				if (data.isEmpty()) {
+					error = "The picture is empty or too large.";
+					return false;
+				}
+				if (file.write(data) != data.size()) {
+					error = file.errorString();
+					return false;
+				}
+			} else {
+				QBuffer buffer;
+				buffer.open(QIODevice::WriteOnly);
+				const QByteArray suffix = QFileInfo(filePath).suffix().toLower().toLatin1();
+				if (!img.save(&buffer, suffix.isEmpty() ? "PNG" : suffix.constData())) {
+					error = "This image format can't be written.";
+					return false;
+				}
+				if (file.write(buffer.data()) != buffer.data().size()) {
+					error = file.errorString();
+					return false;
+				}
+			}
+			if (!file.commit()) {
+				error = file.errorString();
+				return false;
+			}
+			self->m_colorDirty = true;
+			self->touch();
+			self->m_renderer.clearCache();
+			self->refresh();
+			return true;
+		};
+	}
+	editor->show();
+	editor->raise();
+	editor->activateWindow();
+}
+
 void ZacCardWindow::addColorDoubleClick(QPoint at) {
 	if (!m_addColorActive) return;
 	addColorClick(at);
@@ -5051,6 +5177,8 @@ void ZacCardWindow::showAddColorPalette() {
 		[this] { moveAddColorSelection("moveForward"); }), 3, 0);
 	actions->addWidget(addAction("Backward", "addColorBackward",
 		[this] { moveAddColorSelection("moveBackward"); }), 3, 1);
+	actions->addWidget(addAction("Paint…", "addColorPaint",
+		[this] { openPictEditor(); }), 4, 0, 1, 2);
 	layout->addLayout(actions);
 	auto *grid = new QGridLayout;
 	grid->setSpacing(0);

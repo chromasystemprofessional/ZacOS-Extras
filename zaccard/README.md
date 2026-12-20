@@ -390,7 +390,12 @@ at a local copy (test `zaccard-render`).
   selected overlay, and New Rect, Place Picture…, Delete, Front/Back,
   Forward/Backward and Item Info… drive the color database directly.
   Double-clicking the Pict/Rect mode buttons or empty card creates or places
-  an overlay; double-clicking a selected overlay opens Item Info.
+  an overlay; double-clicking a selected overlay opens Item Info. Paint opens
+  a native PICT editor for the selected PICT resource/file (or a new picture)
+  with pencil, brush, eraser, line, rectangle, oval, bucket fill, color
+  palette/color picker and undo; Save writes the edited image back as a
+  version-2 PICT resource or file, and new pictures are saved as stack PICT
+  resources.
 
 ## Known gaps
 
@@ -406,9 +411,10 @@ at a local copy (test `zaccard-render`).
   Home script marker, and every stack window has a Color menu with Open
   Color Tools, Close Color Tools and overlay control. The native Color
   Editor palette selects and edits button/field/rectangle/picture overlays
-  and drives the color database; the Color Paint/PICT editor UI for painting
-  into PICT resources/files is simplified, while the AddColor scripting
-  database, PICT display/previews and color-redraw transitions work.
+  and drives the color database; the native PICT editor paints into PICT
+  resources/files with the basic color paint tools, while the AddColor
+  scripting database, PICT display/previews and color-redraw transitions
+  work.
 - Native Message Watcher/Variable Watcher windows are implemented, but
   interactive breakpoint stepping/pausing is not: `debug checkpoint` is a
   no-op and the `debugger`, `messageWatcher`, `variableWatcher` and
@@ -418,10 +424,11 @@ at a local copy (test `zaccard-render`).
   names and points as no-ops; `start`/`stop using` are accepted, as is
   screen locking. `choose` switches ZacCard's tool. `doMenu` drives a
   stack's own menu and the common built-in card commands.
-- `picture` decodes PICT v1/v2 bitmaps, indexed and direct-colour PixMaps;
-  AddColor pictures draw resources and files with scaling and transparency,
-  while animated/vector-only PICT nuances remain simplified. `open` cannot
-  launch classic Mac applications.
+- `picture` decodes PICT v1/v2 bitmaps, indexed and direct-colour PixMaps,
+  and edited pictures are encoded as direct-colour v2 PICTs; AddColor
+  pictures draw resources and files with scaling and transparency, while
+  animated/vector-only PICT nuances remain simplified. `open` cannot launch
+  classic Mac applications.
 - Saved pictures are written uncompressed, so an edited stack can be larger
   than HyperCard's own. Round-trip through ZacCard is tested; opening a
   saved stack in HyperCard 2.4.1 itself has not been checked here.

@@ -444,6 +444,7 @@ private:
 	void deleteAddColorSelection();
 	void moveAddColorSelection(const std::string &selector);
 	void editAddColorSelectionInfo();
+	void openPictEditor();
 	std::map<int, std::vector<zaccard::ColorObject>> m_colorCardPreviews;
 	std::map<int, std::vector<zaccard::ColorObject>> m_colorBackgroundPreviews;
 	int m_addColorDepth = 8;

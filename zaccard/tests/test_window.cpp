@@ -3,6 +3,7 @@
 
 #include "cardview.h"
 #include "palettes.h"
+#include "pictimage.h"
 #include "stackbuilder.h"
 #include "zaccardwindow.h"
 
@@ -116,6 +117,33 @@ static void drag(QWidget *w, QPoint from, QPoint to) {
 int main(int argc, char **argv) {
 	QApplication app(argc, argv);
 	QTemporaryDir dir;
+
+	/* PICT encoding round-trips through the native decoder for both a
+	 * resource body and a 512-byte-headed PICT file, including odd widths. */
+	{
+		QImage source(5, 3, QImage::Format_RGB32);
+		for (int y = 0; y < 3; y++) {
+			for (int x = 0; x < 5; x++) {
+				source.setPixel(x, y, qRgb(x * 40, y * 80, (x + y) * 30));
+			}
+		}
+		for (bool header : { false, true }) {
+			const QByteArray encoded = encodePict(source, header);
+			CHECK(!encoded.isEmpty());
+			CHECK(encoded.size() == (header ? 512 : 0) + encoded.mid(header ? 512 : 0).size());
+			QString error;
+			const QImage decoded = decodePict(encoded, &error);
+			CHECK(decoded.size() == source.size());
+			if (decoded.size() == source.size()) {
+				for (int y = 0; y < 3; y++) {
+					for (int x = 0; x < 5; x++) {
+						CHECK((decoded.pixel(x, y) & 0xFFFFFF)
+							== (source.pixel(x, y) & 0xFFFFFF));
+					}
+				}
+			}
+		}
+	}
 
 	/* HyperCard sends startUp once to the first visible stack at launch
 	 * (not to stacks opened later); Click Me relies on this to initialise
@@ -1707,6 +1735,83 @@ int main(int argc, char **argv) {
 			CHECK(iw->runMessageBox("the result").value == "pictType");
 			CHECK(iw->runMessageBox("addColor getPictName,cd,3").ok);
 			CHECK(iw->runMessageBox("the result").value == "Dot2");
+
+			/* Paint opens a new picture editor when no overlay is selected;
+			 * painting and saving adds a PICT resource. */
+			auto *paintButton = palette
+				? palette->findChild<QPushButton *>("addColorPaint") : nullptr;
+			CHECK(paintButton != nullptr);
+			if (rectMode) rectMode->click();
+			click(iw->cardView(), QPoint(400, 300));
+			if (paintButton) paintButton->click();
+			QWidget *editor = nullptr;
+			for (QWidget *top : QApplication::topLevelWidgets()) {
+				if (top->objectName() == "pictEditorWindow" && top->isVisible()) editor = top;
+			}
+			CHECK(editor != nullptr);
+			if (editor) {
+				auto *canvas = editor->findChild<QWidget *>("pictEditorCanvas");
+				auto *red = editor->findChild<QPushButton *>("pictEditorColor_ff0000");
+				auto *save = editor->findChild<QPushButton *>("pictEditorSave");
+				CHECK(canvas != nullptr && red != nullptr && save != nullptr);
+				if (red) red->click();
+				if (canvas) click(canvas, QPoint(10, 10));
+				if (save) save->click();
+				const Resource *made = iw->stack().resources.findNamed(fourCC("PICT"), "Picture 1");
+				CHECK(made != nullptr);
+				if (made) {
+					QString error;
+					const QImage decoded = decodePict(QByteArray(
+						reinterpret_cast<const char *>(made->data.data()),
+						qsizetype(made->data.size())), &error);
+					CHECK(decoded.size() == QSize(200, 150));
+					if (decoded.size() == QSize(200, 150)) {
+						CHECK((decoded.pixel(10, 10) & 0xFFFFFF) == 0xFF0000);
+						CHECK((decoded.pixel(11, 10) & 0xFFFFFF) == 0xFFFFFF);
+					}
+				}
+				auto *closeEditor = editor->findChild<QPushButton *>("pictEditorClose");
+				if (closeEditor) closeEditor->click();
+				QApplication::processEvents();
+			}
+
+			/* Editing a selected PICT resource writes back to the same resource
+			 * and updates the overlay on the card. */
+			if (pictMode) pictMode->click();
+			click(iw->cardView(), QPoint(200, 100));
+			if (paintButton) paintButton->click();
+			QWidget *resourceEditor = nullptr;
+			for (QWidget *top : QApplication::topLevelWidgets()) {
+				if (top->objectName() == "pictEditorWindow" && top->isVisible()
+						&& top->windowTitle().contains("Dot")) resourceEditor = top;
+			}
+			CHECK(resourceEditor != nullptr);
+			if (resourceEditor) {
+				auto *canvas = resourceEditor->findChild<QWidget *>("pictEditorCanvas");
+				auto *blue = resourceEditor->findChild<QPushButton *>("pictEditorColor_0000ff");
+				auto *save = resourceEditor->findChild<QPushButton *>("pictEditorSave");
+				CHECK(canvas != nullptr && blue != nullptr && save != nullptr);
+				if (blue) blue->click();
+				if (canvas) click(canvas, QPoint(0, 0));
+				if (save) save->click();
+				const Resource *res = iw->stack().resources.find(fourCC("PICT"), 502);
+				CHECK(res != nullptr);
+				if (res) {
+					QString error;
+					const QImage decoded = decodePict(QByteArray(
+						reinterpret_cast<const char *>(res->data.data()),
+						qsizetype(res->data.size())), &error);
+					CHECK(decoded.size() == QSize(2, 2));
+					if (decoded.size() == QSize(2, 2)) {
+						CHECK((decoded.pixel(0, 0) & 0xFFFFFF) == 0x0000FF);
+					}
+				}
+				frame = iw->renderer().render(iw->currentCard(), iw->renderState());
+				CHECK((frame.pixel(200, 100) & 0xFFFFFF) == 0x0000FF);
+				auto *closeEditor = resourceEditor->findChild<QPushButton *>("pictEditorClose");
+				if (closeEditor) closeEditor->click();
+				QApplication::processEvents();
+			}
 
 			CHECK(iw->runMessageBox("addColor close").ok);
 			CHECK(!iw->addColorActive());

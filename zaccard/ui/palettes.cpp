@@ -5,6 +5,9 @@
 #include "stack.h"
 
 #include <QApplication>
+#include <QColor>
+#include <QColorDialog>
+#include <QScrollArea>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -705,4 +708,259 @@ InfoDialog::InfoDialog(QWidget *parent, const QString &title,
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok, this);
 	connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
 	layout->addWidget(buttons);
+}
+
+/* ---- Color Paint/PICT editor ---- */
+
+#include <QColor>
+#include <QColorDialog>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QVBoxLayout>
+#include <algorithm>
+#include <vector>
+
+namespace {
+
+enum class PaintTool { Pencil, Brush, Eraser, Line, Rectangle, Oval, Bucket };
+
+void drawSegment(QImage &image, QPoint from, QPoint to, const QColor &color, int width) {
+	QPainter p(&image);
+	p.setRenderHint(QPainter::Antialiasing, false);
+	p.setPen(QPen(color, width, Qt::SolidLine, Qt::SquareCap));
+	p.drawLine(from, to);
+}
+
+void drawShape(QImage &image, QPoint from, QPoint to, PaintTool tool, const QColor &color) {
+	QPainter p(&image);
+	p.setRenderHint(QPainter::Antialiasing, false);
+	p.setPen(QPen(color, 1, Qt::SolidLine));
+	p.setBrush(Qt::NoBrush);
+	const QRect r = QRect(from, to).normalized();
+	if (tool == PaintTool::Line) p.drawLine(from, to);
+	else if (tool == PaintTool::Rectangle) p.drawRect(r);
+	else if (tool == PaintTool::Oval) p.drawEllipse(r);
+}
+
+void floodFill(QImage &image, int startX, int startY, QRgb replacement) {
+	if (startX < 0 || startY < 0 || startX >= image.width() || startY >= image.height()) return;
+	const QRgb target = image.pixel(startX, startY);
+	if (target == replacement) return;
+	std::vector<QPoint> stack;
+	stack.push_back(QPoint(startX, startY));
+	while (!stack.empty()) {
+		const QPoint at = stack.back();
+		stack.pop_back();
+		if (at.x() < 0 || at.y() < 0 || at.x() >= image.width() || at.y() >= image.height()) continue;
+		QRgb *line = reinterpret_cast<QRgb *>(image.scanLine(at.y()));
+		if (line[at.x()] != target) continue;
+		line[at.x()] = replacement;
+		stack.push_back(QPoint(at.x() + 1, at.y()));
+		stack.push_back(QPoint(at.x() - 1, at.y()));
+		stack.push_back(QPoint(at.x(), at.y() + 1));
+		stack.push_back(QPoint(at.x(), at.y() - 1));
+	}
+}
+
+}
+
+class PictCanvas : public QWidget {
+public:
+	explicit PictCanvas(const QImage &image, QWidget *parent) : QWidget(parent) {
+		setObjectName("pictEditorCanvas");
+		m_image = image.convertToFormat(QImage::Format_ARGB32);
+		if (m_image.isNull()) {
+			m_image = QImage(200, 150, QImage::Format_ARGB32);
+			m_image.fill(Qt::white);
+		}
+		setFixedSize(m_image.size());
+		setCursor(Qt::CrossCursor);
+	}
+	QImage image() const { return m_image; }
+	void setTool(PaintTool tool) { m_tool = tool; }
+	void setColor(const QColor &color) { m_color = color; }
+	void undo() {
+		if (m_undo.empty()) return;
+		m_image = m_undo.back();
+		m_undo.pop_back();
+		update();
+	}
+	QColor color() const { return m_color; }
+	void setColorFromPicker(const QColor &color) { m_color = color; }
+	void resetColor(const QColor &color) { m_color = color; }
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		QPainter p(this);
+		p.drawImage(0, 0, m_image);
+	}
+	void mousePressEvent(QMouseEvent *event) override {
+		if (event->button() != Qt::LeftButton) return;
+		const QPoint pos = event->position().toPoint();
+		if (!QRect(QPoint(0, 0), m_image.size()).contains(pos)) return;
+		m_undo.push_back(m_image);
+		if (m_undo.size() > 20) m_undo.erase(m_undo.begin());
+		m_start = pos;
+		m_last = pos;
+		m_drawing = true;
+		if (m_tool == PaintTool::Bucket) {
+			floodFill(m_image, pos.x(), pos.y(), m_color.rgb());
+			m_drawing = false;
+			update();
+			return;
+		}
+		if (m_tool == PaintTool::Pencil || m_tool == PaintTool::Brush
+				|| m_tool == PaintTool::Eraser) {
+			const QColor ink = m_tool == PaintTool::Eraser ? QColor(Qt::white) : m_color;
+			const int width = m_tool == PaintTool::Brush ? 4 : 1;
+			drawSegment(m_image, pos, pos, ink, width);
+		}
+		update();
+	}
+	void mouseMoveEvent(QMouseEvent *event) override {
+		if (!m_drawing) return;
+		const QPoint pos = event->position().toPoint();
+		if (m_tool == PaintTool::Pencil || m_tool == PaintTool::Brush
+				|| m_tool == PaintTool::Eraser) {
+			const QColor ink = m_tool == PaintTool::Eraser ? QColor(Qt::white) : m_color;
+			const int width = m_tool == PaintTool::Brush ? 4 : 1;
+			drawSegment(m_image, m_last, pos, ink, width);
+			m_last = pos;
+		} else if (m_tool == PaintTool::Line || m_tool == PaintTool::Rectangle
+				|| m_tool == PaintTool::Oval) {
+			if (!m_undo.empty()) m_image = m_undo.back();
+			drawShape(m_image, m_start, pos, m_tool, m_color);
+		}
+		update();
+	}
+	void mouseReleaseEvent(QMouseEvent *event) override {
+		if (event->button() != Qt::LeftButton || !m_drawing) return;
+		const QPoint pos = event->position().toPoint();
+		if (m_tool == PaintTool::Line || m_tool == PaintTool::Rectangle
+				|| m_tool == PaintTool::Oval) {
+			if (!m_undo.empty()) m_image = m_undo.back();
+			drawShape(m_image, m_start, pos, m_tool, m_color);
+		}
+		m_drawing = false;
+		update();
+	}
+
+private:
+	QImage m_image;
+	QPoint m_start, m_last;
+	bool m_drawing = false;
+	PaintTool m_tool = PaintTool::Pencil;
+	QColor m_color = QColor(Qt::black);
+	std::vector<QImage> m_undo;
+};
+
+PictEditorWindow::PictEditorWindow(QWidget *parent, const QString &title, const QImage &image)
+	: QWidget(parent, Qt::Window) {
+	setAttribute(Qt::WA_DeleteOnClose);
+	setObjectName("pictEditorWindow");
+	setWindowTitle(title);
+	auto *layout = new QVBoxLayout(this);
+	layout->setContentsMargins(5, 5, 5, 5);
+	layout->setSpacing(4);
+	auto *tools = new QHBoxLayout;
+	const auto addTool = [&](const char *text, const char *name, PaintTool tool) {
+		auto *button = new QPushButton(QString::fromLatin1(text), this);
+		button->setObjectName(name);
+		button->setCheckable(true);
+		QObject::connect(button, &QPushButton::clicked, this, [this, button, tool] {
+			for (QPushButton *other : findChildren<QPushButton *>()) {
+				if (other->objectName().startsWith("pictEditorTool")) other->setChecked(other == button);
+			}
+			m_canvas->setTool(tool);
+		});
+		tools->addWidget(button);
+		return button;
+	};
+	PictCanvas *canvas = new PictCanvas(image, this);
+	m_canvas = canvas;
+	auto *pencil = addTool("Pencil", "pictEditorToolPencil", PaintTool::Pencil);
+	pencil->setChecked(true);
+	addTool("Brush", "pictEditorToolBrush", PaintTool::Brush);
+	addTool("Eraser", "pictEditorToolEraser", PaintTool::Eraser);
+	addTool("Line", "pictEditorToolLine", PaintTool::Line);
+	addTool("Rect", "pictEditorToolRect", PaintTool::Rectangle);
+	addTool("Oval", "pictEditorToolOval", PaintTool::Oval);
+	addTool("Fill", "pictEditorToolFill", PaintTool::Bucket);
+	tools->addStretch(1);
+	layout->addLayout(tools);
+
+	auto *colors = new QHBoxLayout;
+	const std::vector<QColor> palette = {
+		QColor(0, 0, 0), QColor(255, 255, 255), QColor(255, 0, 0), QColor(0, 255, 0),
+		QColor(0, 0, 255), QColor(255, 255, 0), QColor(0, 255, 255), QColor(255, 0, 255),
+		QColor(128, 128, 128), QColor(255, 128, 0), QColor(128, 0, 128), QColor(0, 128, 128),
+	};
+	for (const QColor &color : palette) {
+		auto *swatch = new QPushButton(this);
+		swatch->setObjectName(QString("pictEditorColor_%1").arg(color.name().mid(1)));
+		swatch->setFixedSize(16, 16);
+		swatch->setFlat(true);
+		swatch->setStyleSheet(QString("background:%1; border:1px solid #808080;").arg(color.name()));
+		QObject::connect(swatch, &QPushButton::clicked, this, [this, color] {
+			m_canvas->setColor(color);
+		});
+		colors->addWidget(swatch);
+	}
+	auto *custom = new QPushButton("Color…", this);
+	custom->setObjectName("pictEditorColorCustom");
+	QObject::connect(custom, &QPushButton::clicked, this, [this] {
+		const QColor color = QColorDialog::getColor(m_canvas->color(), this, "Color");
+		if (color.isValid()) m_canvas->setColor(color);
+	});
+	colors->addWidget(custom);
+	colors->addStretch(1);
+	layout->addLayout(colors);
+
+	auto *scroll = new QScrollArea(this);
+	scroll->setWidget(canvas);
+	scroll->setMinimumSize(std::min(image.width() + 4, 420), std::min(image.height() + 4, 320));
+	layout->addWidget(scroll, 1);
+
+	auto *bottom = new QHBoxLayout;
+	auto *undoButton = new QPushButton("Undo", this);
+	undoButton->setObjectName("pictEditorUndo");
+	QObject::connect(undoButton, &QPushButton::clicked, this, [this] { m_canvas->undo(); });
+	bottom->addWidget(undoButton);
+	auto *saveButton = new QPushButton("Save", this);
+	saveButton->setObjectName("pictEditorSave");
+	QObject::connect(saveButton, &QPushButton::clicked, this, [this] { save(); });
+	bottom->addWidget(saveButton);
+	auto *closeButton = new QPushButton("Close", this);
+	closeButton->setObjectName("pictEditorClose");
+	QObject::connect(closeButton, &QPushButton::clicked, this, [this] { close(); });
+	bottom->addWidget(closeButton);
+	m_status = new QLabel(QString("%1 x %2").arg(image.width()).arg(image.height()), this);
+	m_status->setObjectName("pictEditorStatus");
+	bottom->addWidget(m_status, 1);
+	layout->addLayout(bottom);
+}
+
+QImage PictEditorWindow::image() const {
+	return m_canvas ? m_canvas->image() : QImage();
+}
+
+QWidget *PictEditorWindow::canvasWidget() const {
+	return m_canvas;
+}
+
+void PictEditorWindow::save() {
+	if (!saveCallback) {
+		if (m_status) m_status->setText("This picture can't be saved.");
+		return;
+	}
+	QString error;
+	if (saveCallback(image(), error)) {
+		if (m_status) m_status->setText("Saved.");
+	} else {
+		if (m_status) m_status->setText("Couldn't save: " + error);
+	}
 }
