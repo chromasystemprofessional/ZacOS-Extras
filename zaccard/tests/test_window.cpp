@@ -853,6 +853,10 @@ int main(int argc, char **argv) {
 		QApplication::processEvents();
 	}
 
+	/* Other palette names and optional palette points are accepted. */
+	CHECK(w->runMessageBox("palette \"Navigator\",\"50,100\"").ok);
+	CHECK(w->runMessageBox("palette \"CustomPalette\"").ok);
+
 	/* Native Window Manager. */
 	CHECK(w->runMessageBox("palette \"Window Mgr.\"").ok);
 	QWidget *windows = nullptr;

@@ -1022,7 +1022,7 @@ bool formatDateTime(const DateTimeValue &v, const FormatSpec &fmt, std::string &
 const std::set<std::string> kUnsupportedCommands = {
 	"print", "create", "delete",
 	"select", "play",
-	"palette", "start",
+	"start",
 	"stop", "enterinfield", "returninfield", "tabkey", "arrowkey", "enterkey", "returnkey",
 	"functionkey", "commandkeydown", "controlkey", "request", "reply",
 };
@@ -1033,7 +1033,7 @@ const std::set<std::string> kBuiltinCommands = {
 	"global", "exit", "pass", "return", "next", "save", "mark", "unmark", "edit", "debug",
 	"help", "reset", "close", "sort", "find", "choose", "create", "delete", "domenu",
 	"enable", "disable", "click", "drag", "type", "flash", "dial", "picture", "open", "read", "write", "convert",
-	"export", "import",
+	"export", "import", "palette",
 	"addcolor", "addcolorpalette", "addcolormode", "addcolorclose",
 	"opencolortools",
 };
@@ -3250,10 +3250,12 @@ struct Engine::Impl {
 		 * NewPalette windows. */
 		if (name == "palette") {
 			const std::string which = expression(c, f);
+			if (c.accept(",") && !c.atEnd()) (void)expression(c, f);
 			endOfCommand(c, name);
-			if (!host.showPowerPalette(which)) {
-				fail("ZacCard can't do the \"palette\" command yet.");
-			}
+			/* Custom PLTE/PICT palettes (Navigator, ClickPoints, ...) are
+			 * not drawn; native palettes show their window. */
+			(void)host.showPowerPalette(which);
+			e.m_result = "";
 			return Flow::Normal;
 		}
 		/* Color Tools' non-AddColor helpers.  There is no separate 32-bit

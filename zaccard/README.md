@@ -294,7 +294,9 @@ at a local copy (test `zaccard-render`).
     form.
   - `push recent card` keeps the current card, and the commands original
     stacks use while opening — `choose`, and `start`/`stop using` — are
-    accepted; screen locking is a no-op.
+    accepted; screen locking is a no-op. `palette` shows the native Super
+    Grouper and Window Manager palettes and accepts other palette names
+    (custom PLTE/PICT palettes are not drawn) and optional point arguments.
   - `visual [effect]` queues transitions for the next `go`: dissolve,
     checkerboard, wipes, pushes, scrolls, iris, barn door, venetian blinds,
     zoom and shrink/stretch effects, optionally to black, white, gray or the
@@ -342,11 +344,12 @@ at a local copy (test `zaccard-render`).
 - The New Features stack's AddColor XCMD is not loaded.
 - No script debugger, tracing or variable watcher (scripts are edited and
   checked in the Info boxes); `edit script of object` opens the object's
-  Info box for its script. The remaining HyperTalk commands are
-  `palette`; `debug checkpoint` is accepted as a no-op without a debugger,
-  `start`/`stop using` are accepted, as is screen locking. `choose` switches ZacCard's
-  tool. `doMenu` drives a stack's own menu and the common built-in card
-  commands.
+  Info box for its script. `palette` opens the native Super Grouper and
+  Window Manager palettes and accepts other palette names and points as
+  no-ops; `debug checkpoint` is accepted as a no-op without a debugger,
+  `start`/`stop using` are accepted, as is screen locking. `choose` switches
+  ZacCard's tool. `doMenu` drives a stack's own menu and the common built-in
+  card commands.
 - `picture` decodes PICT v1/v2 bitmaps, indexed and direct-colour PixMaps;
   AddColor rectangles, buttons and fields are drawn, but color PICT objects
   in the AddColor database and animated/vector-only PICT nuances remain
