@@ -86,6 +86,9 @@ int main() {
 	CHECK(blank->width == 320 && blank->height == 200);
 	Bytes blankBytes = writeStack(*blank, error);
 	CHECK(error.empty());
+	/* WOBA row compression keeps a blank 320 x 200 stack small instead of
+	 * writing every row raw. */
+	CHECK(blankBytes.size() < 6000);
 	auto blankAgain = parse(blankBytes, error);
 	CHECK(blankAgain != nullptr && blankAgain->cards.size() == 1);
 	if (!blankAgain) {

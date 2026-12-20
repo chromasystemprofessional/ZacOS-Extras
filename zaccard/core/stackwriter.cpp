@@ -173,8 +173,9 @@ Bytes bitmapBytes(int id, const MaskedBitmap &bitmap, std::string &error) {
 	const int rowBytes = ((width + 31) / 32) * 4;
 	auto plane = [&](const std::vector<uint8_t> &pixels) {
 		W data;
+		std::vector<uint8_t> previous, beforePrevious;
 		for (int y = 0; y < height; y++) {
-			data.u8(0x80); /* raw row */
+			std::vector<uint8_t> row(size_t(rowBytes), 0);
 			for (int x = 0; x < rowBytes; x++) {
 				uint8_t byte = 0;
 				for (int bit = 0; bit < 8; bit++) {
@@ -185,8 +186,31 @@ Bytes bitmapBytes(int id, const MaskedBitmap &bitmap, std::string &error) {
 					}
 					if (on) byte |= uint8_t(0x80 >> bit);
 				}
-				data.u8(byte);
+				row[size_t(x)] = byte;
 			}
+			const bool allZero = std::all_of(row.begin(), row.end(),
+				[](uint8_t v) { return v == 0; });
+			const bool allOnes = std::all_of(row.begin(), row.end(),
+				[](uint8_t v) { return v == 0xFF; });
+			const bool sameByte = std::all_of(row.begin(), row.end(),
+				[&](uint8_t v) { return v == row[0]; });
+			if (allZero) {
+				data.u8(0x81); /* white row */
+			} else if (allOnes) {
+				data.u8(0x82); /* black row */
+			} else if (sameByte) {
+				data.u8(0x83); /* repeated byte */
+				data.u8(row[0]);
+			} else if (y >= 1 && row == previous) {
+				data.u8(0x85); /* copy previous row */
+			} else if (y >= 2 && row == beforePrevious) {
+				data.u8(0x86); /* copy row before previous */
+			} else {
+				data.u8(0x80); /* raw row */
+				data.bytes(row);
+			}
+			beforePrevious = std::move(previous);
+			previous = std::move(row);
 		}
 		return data.b;
 	};
