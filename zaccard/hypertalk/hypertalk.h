@@ -303,6 +303,51 @@ public:
 		return false;
 	}
 	virtual void resetPaintProperties() {}
+	/* HyperCard printing.  beginPrinting starts a job (`report` chooses report
+	 * printing; `templateName` empty uses the saved/active template or dialog);
+	 * the return value is the HyperTalk `the result`. printCard receives card
+	 * coordinates for an optional clipped rectangle. endPrinting sends the
+	 * queued pages to the printer and returns `the result`. */
+	virtual std::string beginPrinting(bool report, bool withDialog,
+		const std::string &templateName) {
+		(void)report; (void)withDialog; (void)templateName;
+		return "ZacCard can't print yet.";
+	}
+	virtual std::string endPrinting() { return {}; }
+	virtual void printCard(const ObjectRef &card, bool hasRect,
+		int left, int top, int right, int bottom) {
+		(void)card; (void)hasRect; (void)left; (void)top; (void)right; (void)bottom;
+	}
+	virtual void printAllCards() {}
+	virtual void printMarkedCards() {}
+	virtual void printNextCards(int count) { (void)count; }
+	virtual void printPart(const ObjectRef &part) { (void)part; }
+	virtual void printText(const std::string &text) { (void)text; }
+	virtual std::string printFileWithApp(const std::string &file, const std::string &app) {
+		(void)file; (void)app;
+		return "Couldn't open that application.";
+	}
+	virtual std::string copyTemplate(const std::string &name, const std::string &stackName) {
+		(void)name; (void)stackName;
+		return "ZacCard can't copy report templates yet.";
+	}
+	virtual bool printProperty(const std::string &name, std::string &value) {
+		if (name == "printmargins") value = "0,0,0,0";
+		else if (name == "printtextalign") value = "left";
+		else if (name == "printtextfont") value = "Geneva";
+		else if (name == "printtextheight") value = "13";
+		else if (name == "printtextsize") value = "10";
+		else if (name == "printtextstyle") value = "plain";
+		else return false;
+		return true;
+	}
+	virtual bool setPrintProperty(const std::string &name, const std::string &value,
+		std::string &error) {
+		(void)name; (void)value;
+		error = "ZacCard can't set that printing property yet.";
+		return false;
+	}
+	virtual void resetPrintProperties() {}
 	/* `dial number [with modem [commands]]`. */
 	virtual void dial(const std::string &number, bool modem,
 			const std::string &modemCommands) {

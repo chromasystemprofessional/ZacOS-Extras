@@ -227,6 +227,10 @@ QFont CardRenderer::font(int fontId, int size, int style) const {
 	} else if (auto s = standard.find(fontId); s != standard.end()) {
 		name = s->second;
 	}
+	return fontNamed(name, size, style);
+}
+
+QFont CardRenderer::fontNamed(const std::string &name, int size, int style) const {
 	QString family = fontFamily(name);
 	std::string lowerName = name;
 	for (char &c : lowerName) c = char(std::tolower(uint8_t(c)));

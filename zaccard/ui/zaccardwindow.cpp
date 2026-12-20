@@ -45,7 +45,11 @@
 #include <QSpinBox>
 #include <QStandardPaths>
 #include <QStorageInfo>
+#include <QTextLayout>
+#include <QTextOption>
 #include <QVBoxLayout>
+#include <QDate>
+#include <QTime>
 #include <QWindow>
 #include <algorithm>
 #include <cctype>
@@ -191,6 +195,58 @@ std::string styleString(uint8_t bits) {
 		if (bits & (1 << i)) s += (s.empty() ? "" : ",") + std::string(names[i]);
 	}
 	return s.empty() ? "plain" : s;
+}
+
+uint8_t parseStyleBits(const std::string &value) {
+	const std::string l = lowerAscii(value);
+	if (l.empty() || l == "plain") return 0;
+	uint8_t bits = 0;
+	if (l.find("bold") != std::string::npos) bits |= StyleBold;
+	if (l.find("italic") != std::string::npos) bits |= StyleItalic;
+	if (l.find("underline") != std::string::npos) bits |= StyleUnderline;
+	if (l.find("outline") != std::string::npos) bits |= StyleOutline;
+	if (l.find("shadow") != std::string::npos) bits |= StyleShadow;
+	if (l.find("condense") != std::string::npos) bits |= StyleCondense;
+	if (l.find("extend") != std::string::npos) bits |= StyleExtend;
+	return bits;
+}
+
+/* Print pages are laid out at 72 dpi in points (US Letter). */
+constexpr int kPrintPageWidth = 612, kPrintPageHeight = 792;
+
+QRect printAreaForMargins(const std::string &margins) {
+	std::vector<int> v;
+	if (parseInts(margins, v) && v.size() == 4) {
+		const int w = std::max(1, kPrintPageWidth - v[0] - v[2]);
+		const int h = std::max(1, kPrintPageHeight - v[1] - v[3]);
+		return QRect(std::max(0, v[0]), std::max(0, v[1]), w, h);
+	}
+	return QRect(0, 0, kPrintPageWidth, kPrintPageHeight);
+}
+
+void drawPrintText(QPainter &p, const QRect &area, const std::string &text,
+		const QFont &font, int lineHeight, int align) {
+	if (area.width() <= 0 || area.height() <= 0 || text.empty()) return;
+	QString s = toQString(text);
+	s.replace('\r', '\n');
+	QTextLayout layout(s, font);
+	QTextOption option;
+	option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+	option.setAlignment(align == 1 ? Qt::AlignHCenter : align == 2 ? Qt::AlignRight : Qt::AlignLeft);
+	layout.setTextOption(option);
+	layout.beginLayout();
+	const int step = std::max(1, lineHeight);
+	qreal y = area.top();
+	while (true) {
+		QTextLine line = layout.createLine();
+		if (!line.isValid()) break;
+		line.setLineWidth(area.width());
+		line.setPosition(QPointF(area.left(), y));
+		y += step;
+		if (y > area.bottom() + step) break;
+	}
+	layout.endLayout();
+	layout.draw(&p, QPointF(0, 0));
 }
 
 void erasePart(Stack &stack, Layer &layer, int id, bool background) {
@@ -1206,6 +1262,468 @@ void ZacCardWindow::printCards(bool all) {
 		const QRect target(page.center() - QPoint(size.width() / 2, size.height() / 2), size);
 		painter.drawImage(target, image);
 	}
+}
+
+namespace {
+std::string findReportTemplateName(const PrintSettings &settings, const std::string &wanted) {
+	for (const auto &[id, name] : settings.templateRefs) {
+		if (lowerAscii(name) == lowerAscii(wanted)) return name;
+	}
+	return {};
+}
+}
+
+std::string ZacCardWindow::beginPrinting(bool report, bool withDialog,
+		const std::string &templateName) {
+	PrintJob job;
+	job.active = true;
+	job.report = report;
+	job.withDialog = withDialog;
+	if (report) {
+		std::string chosen = templateName;
+		if (chosen.empty() && !m_lastReportTemplate.empty()) chosen = m_lastReportTemplate;
+		if (chosen.empty() && withDialog) {
+			const std::vector<std::pair<int, std::string>> &refs = m_stack->printSettings.templateRefs;
+			if (!refs.empty()) {
+				if (QGuiApplication::platformName() != "offscreen" && refs.size() > 1) {
+					QStringList names;
+					for (const auto &ref : refs) names << toQString(ref.second);
+					bool ok = false;
+					const QString picked = QInputDialog::getItem(this, "Print Report",
+						"Report template:", names, 0, false, &ok);
+					if (!ok) return "Cancel";
+					chosen = fromQString(picked);
+				} else {
+					chosen = refs.front().second;
+				}
+			}
+		}
+		if (!chosen.empty()) {
+			const std::string resolved = findReportTemplateName(m_stack->printSettings, chosen);
+			if (resolved.empty()) return "no such report template";
+			/* Confirm the template block exists too. */
+			bool haveBlock = false;
+			for (const auto &[id, name] : m_stack->printSettings.templateRefs) {
+				if (lowerAscii(name) == lowerAscii(resolved)
+						&& m_stack->reportTemplates.count(id)) { haveBlock = true; break; }
+			}
+			if (!haveBlock) return "no such report template";
+			m_lastReportTemplate = resolved;
+			job.templateName = resolved;
+		}
+	}
+	m_printJob = std::move(job);
+	return {};
+}
+
+void ZacCardWindow::appendPrintEntry(PrintJobEntry entry) {
+	const bool implicit = !m_printJob.active;
+	if (implicit) {
+		m_printJob = PrintJob{};
+		m_printJob.active = true;
+	}
+	m_printJob.entries.push_back(std::move(entry));
+	if (implicit) {
+		(void)endPrinting();
+	}
+}
+
+void ZacCardWindow::printCard(const ObjectRef &cardRef, bool hasRect,
+		int left, int top, int right, int bottom) {
+	if (cardRef.stackWindow != 0 && cardRef.stackWindow != m_windowId) {
+		for (ZacCardWindow *w : s_windows) {
+			if (w->m_windowId != cardRef.stackWindow) continue;
+			ObjectRef local = cardRef;
+			local.stackWindow = 0;
+			w->printCard(local, hasRect, left, top, right, bottom);
+			return;
+		}
+		return;
+	}
+	const int index = m_stack->cardIndexById(cardRef.layerId);
+	if (index < 0) return;
+	PrintJobEntry entry;
+	entry.kind = PrintJobEntry::Kind::Card;
+	entry.cardIndex = index;
+	entry.hasRect = hasRect;
+	entry.left = left; entry.top = top; entry.right = right; entry.bottom = bottom;
+	appendPrintEntry(std::move(entry));
+}
+
+void ZacCardWindow::printAllCards() {
+	const bool implicit = !m_printJob.active;
+	if (implicit) { m_printJob = PrintJob{}; m_printJob.active = true; }
+	for (int i = 0; i < int(m_stack->cards.size()); i++) {
+		PrintJobEntry entry;
+		entry.kind = PrintJobEntry::Kind::Card;
+		entry.cardIndex = i;
+		m_printJob.entries.push_back(std::move(entry));
+	}
+	if (implicit) (void)endPrinting();
+}
+
+void ZacCardWindow::printMarkedCards() {
+	const bool implicit = !m_printJob.active;
+	if (implicit) { m_printJob = PrintJob{}; m_printJob.active = true; }
+	for (int i = 0; i < int(m_stack->cards.size()); i++) {
+		if (!m_stack->cards[size_t(i)].marked) continue;
+		PrintJobEntry entry;
+		entry.kind = PrintJobEntry::Kind::Card;
+		entry.cardIndex = i;
+		m_printJob.entries.push_back(std::move(entry));
+	}
+	if (implicit) (void)endPrinting();
+}
+
+void ZacCardWindow::printNextCards(int count) {
+	if (count <= 0) return;
+	const int first = m_current;
+	const int last = std::min(int(m_stack->cards.size()), first + count);
+	const bool implicit = !m_printJob.active;
+	if (implicit) { m_printJob = PrintJob{}; m_printJob.active = true; }
+	for (int i = first; i < last; i++) {
+		PrintJobEntry entry;
+		entry.kind = PrintJobEntry::Kind::Card;
+		entry.cardIndex = i;
+		m_printJob.entries.push_back(std::move(entry));
+	}
+	if (implicit) (void)endPrinting();
+}
+
+void ZacCardWindow::printPart(const ObjectRef &partRef) {
+	if (partRef.stackWindow != 0 && partRef.stackWindow != m_windowId) {
+		for (ZacCardWindow *w : s_windows) {
+			if (w->m_windowId != partRef.stackWindow) continue;
+			ObjectRef local = partRef;
+			local.stackWindow = 0;
+			w->printPart(local);
+			return;
+		}
+		return;
+	}
+	const Part *found = findPart(partRef);
+	if (!found) return;
+	PrintJobEntry entry;
+	entry.kind = PrintJobEntry::Kind::Part;
+	entry.text = text(partRef);
+	entry.fontId = found->fontId;
+	if (auto it = m_stack->fonts.find(found->fontId); it != m_stack->fonts.end()) {
+		entry.fontName = it->second;
+	}
+	entry.textSize = found->textSize;
+	entry.textHeight = found->lineHeight > 0 ? found->lineHeight : found->textSize + 4;
+	entry.textStyle = found->textStyle;
+	entry.align = int(found->textAlign);
+	appendPrintEntry(std::move(entry));
+}
+
+void ZacCardWindow::printText(const std::string &text) {
+	PrintJobEntry entry;
+	entry.kind = PrintJobEntry::Kind::Text;
+	entry.text = text;
+	entry.fontName = m_printStyle.textFont;
+	entry.textSize = m_printStyle.textSize;
+	entry.textHeight = m_printStyle.textHeight;
+	entry.textStyle = m_printStyle.textStyle;
+	entry.align = m_printStyle.textAlign == "center" ? 1 : m_printStyle.textAlign == "right" ? 2 : 0;
+	appendPrintEntry(std::move(entry));
+}
+
+std::string ZacCardWindow::printFileWithApp(const std::string &file, const std::string &app) {
+	(void)file; (void)app;
+	return "Couldn't open that application.";
+}
+
+std::vector<QImage> ZacCardWindow::buildPrintPages() {
+	std::vector<QImage> pages;
+	if (!m_printJob.active) return pages;
+	if (m_printJob.report) {
+		const std::string name = m_printJob.templateName;
+		if (name.empty()) return pages;
+		int templateId = 0;
+		for (const auto &[id, refName] : m_stack->printSettings.templateRefs) {
+			if (lowerAscii(refName) == lowerAscii(name)) { templateId = id; break; }
+		}
+		auto it = m_stack->reportTemplates.find(templateId);
+		if (it == m_stack->reportTemplates.end()) return pages;
+		const ReportTemplate &tmpl = it->second;
+		const int marginLeft = std::max(0, tmpl.margins.left);
+		const int marginTop = std::max(0, tmpl.margins.top);
+		const int marginRight = std::max(0, tmpl.margins.right);
+		const int marginBottom = std::max(0, tmpl.margins.bottom);
+		const int usableW = std::max(1, kPrintPageWidth - marginLeft - marginRight);
+		const int usableH = std::max(1, kPrintPageHeight - marginTop - marginBottom);
+		const int cellW = std::max(1, tmpl.cellWidth > 0 ? tmpl.cellWidth : usableW);
+		const int cellH = std::max(1, tmpl.cellHeight > 0 ? tmpl.cellHeight : usableH);
+		const int gapH = std::max(0, tmpl.spacingHeight);
+		const int gapW = std::max(0, tmpl.spacingWidth);
+		const int cols = std::max(1, (usableW + gapW) / std::max(1, cellW + gapW));
+		const int rows = std::max(1, (usableH + gapH) / std::max(1, cellH + gapH));
+		const int perPage = std::max(1, cols * rows);
+		const bool leftToRight = (tmpl.flags & 0x100) != 0;
+		std::vector<PrintJobEntry> cardEntries;
+		for (const PrintJobEntry &entry : m_printJob.entries) {
+			if (entry.kind == PrintJobEntry::Kind::Card && entry.cardIndex >= 0) {
+				cardEntries.push_back(entry);
+			}
+		}
+		if (cardEntries.empty()) return pages;
+		const int pageCount = (int(cardEntries.size()) + perPage - 1) / perPage;
+		for (int pageNumber = 1; pageNumber <= pageCount; pageNumber++) {
+			QImage page(kPrintPageWidth, kPrintPageHeight, QImage::Format_RGB32);
+			page.fill(Qt::white);
+			QPainter p(&page);
+			p.setRenderHint(QPainter::Antialiasing, false);
+			/* Header with HyperCard's control characters. */
+			if (!tmpl.header.empty()) {
+				QString header;
+				for (unsigned char c : tmpl.header) {
+					if (c == 0x01) header += QDate::currentDate().toString(QStringLiteral("M/d/yy"));
+					else if (c == 0x02) header += QTime::currentTime().toString("h:mm AP");
+					else if (c == 0x03) header += fromQString(shortStackName());
+					else if (c == 0x04) header += QString::number(pageNumber);
+					else header += QString(QChar(macRomanToUnicode(c)));
+				}
+				if (!header.isEmpty()) {
+					const QFont hf = m_renderer.fontNamed(m_printStyle.textFont,
+						std::max(6, m_printStyle.textSize - 1), m_printStyle.textStyle);
+					p.setFont(hf);
+					p.setPen(Qt::black);
+					p.drawText(QRect(marginLeft, std::max(0, marginTop - 15), usableW, 14),
+						Qt::AlignLeft | Qt::AlignVCenter, header);
+				}
+			}
+			for (int index = 0; index < perPage; index++) {
+				const int entryIndex = (pageNumber - 1) * perPage + index;
+				if (entryIndex >= int(cardEntries.size())) break;
+				int col = 0, row = 0;
+				if (leftToRight) { col = index % cols; row = index / cols; }
+				else { col = index / rows; row = index % rows; }
+				const int cellX = marginLeft + col * (cellW + gapW);
+				const int cellY = marginTop + row * (cellH + gapH);
+				const QRect cellRect(cellX, cellY, cellW, cellH);
+				const PrintJobEntry &entry = cardEntries[size_t(entryIndex)];
+				p.save();
+				p.setClipRect(cellRect);
+				for (const ReportItem &item : tmpl.items) {
+					const QRect itemRect(cellX + item.rect.left, cellY + item.rect.top,
+						std::max(1, item.rect.width()), std::max(1, item.rect.height()));
+					const int savedCurrent = m_current;
+					m_current = std::clamp(entry.cardIndex, 0, int(m_stack->cards.size()) - 1);
+					const Result evaluated = item.content.empty() ? Result{} : m_engine.evaluate(item.content);
+					m_current = savedCurrent;
+					const std::string value = evaluated.ok ? evaluated.value : std::string();
+					const bool inverted = (item.flags & 0x0010) != 0;
+					if (inverted) p.fillRect(itemRect, Qt::black);
+					const std::string fontName = !item.font.empty() ? item.font : m_printStyle.textFont;
+					const int fontSize = item.textSize > 0 ? item.textSize : m_printStyle.textSize;
+					const int fontHeight = item.textHeight > 0 ? item.textHeight : m_printStyle.textHeight;
+					const uint8_t bits = item.textStyle ? uint8_t(item.textStyle >> 8) : m_printStyle.textStyle;
+					const QFont font = m_renderer.fontNamed(fontName, fontSize, bits);
+					p.setPen(inverted ? Qt::white : Qt::black);
+					const int align = item.textAlign == Align::Center ? 1 : item.textAlign == Align::Right ? 2 : 0;
+					drawPrintText(p, itemRect, value, font, fontHeight, align);
+					p.setPen(Qt::black);
+					if (item.flags & 0x0001) p.drawLine(itemRect.topLeft(), itemRect.topRight());
+					if (item.flags & 0x0008) p.drawLine(itemRect.topRight(), itemRect.bottomRight());
+					if (item.flags & 0x0004) p.drawLine(itemRect.bottomLeft(), itemRect.bottomRight());
+					if (item.flags & 0x0002) p.drawLine(itemRect.topLeft(), itemRect.bottomLeft());
+				}
+				p.restore();
+			}
+			p.end();
+			pages.push_back(std::move(page));
+		}
+		return pages;
+	}
+	const QRect area = printAreaForMargins(m_printStyle.margins);
+	for (const PrintJobEntry &entry : m_printJob.entries) {
+		QImage page(kPrintPageWidth, kPrintPageHeight, QImage::Format_RGB32);
+		page.fill(Qt::white);
+		QPainter p(&page);
+		if (entry.kind == PrintJobEntry::Kind::Card) {
+			if (entry.cardIndex < 0 || entry.cardIndex >= int(m_stack->cards.size())) { p.end(); continue; }
+			RenderState state;
+			QImage cardImage = m_renderer.render(entry.cardIndex, state);
+			if (entry.hasRect) {
+				const int left = std::clamp(std::min(entry.left, entry.right), 0, cardImage.width());
+				const int top = std::clamp(std::min(entry.top, entry.bottom), 0, cardImage.height());
+				const int right = std::clamp(std::max(entry.left, entry.right), left, cardImage.width());
+				const int bottom = std::clamp(std::max(entry.top, entry.bottom), top, cardImage.height());
+				cardImage = cardImage.copy(QRect(left, top, std::max(1, right - left), std::max(1, bottom - top)));
+			}
+			const QSize scaled = cardImage.size().scaled(area.size(), Qt::KeepAspectRatio);
+			const QRect target(area.center() - QPoint(scaled.width() / 2, scaled.height() / 2), scaled);
+			p.drawImage(target, cardImage);
+		} else {
+			const std::string fontName = entry.kind == PrintJobEntry::Kind::Part && !entry.fontName.empty()
+				? entry.fontName : (entry.kind == PrintJobEntry::Kind::Text ? m_printStyle.textFont : m_printStyle.textFont);
+			const QFont font = m_renderer.fontNamed(fontName, entry.textSize, entry.textStyle);
+			p.setPen(Qt::black);
+			drawPrintText(p, area, entry.text, font, entry.textHeight, entry.align);
+		}
+		p.end();
+		pages.push_back(std::move(page));
+	}
+	return pages;
+}
+
+std::string ZacCardWindow::endPrinting() {
+	if (!m_printJob.active) return {};
+	const std::vector<QImage> pages = buildPrintPages();
+	PrintJob job = std::move(m_printJob);
+	m_printJob = PrintJob{};
+	if (pages.empty()) return {};
+	const QString platform = QGuiApplication::platformName();
+	const QString outputFile = qEnvironmentVariable("ZACCARD_PRINT_FILE");
+	if (platform == "offscreen" && outputFile.isEmpty()) {
+		return {}; /* headless tests exercise the job without a printer */
+	}
+	QPrinter printer(QPrinter::HighResolution);
+	printer.setColorMode(QPrinter::Color);
+	if (!outputFile.isEmpty()) {
+		printer.setOutputFormat(QPrinter::PdfFormat);
+		printer.setOutputFileName(outputFile);
+	} else if (job.withDialog) {
+		QPrintDialog dialog(&printer, this);
+		dialog.setWindowTitle(job.report ? "Print Report" : "Print");
+		if (dialog.exec() != QDialog::Accepted) return "Cancel";
+	}
+	QPainter painter(&printer);
+	if (!painter.isActive()) return "The printer couldn't be opened.";
+	const QRect page = printer.pageLayout().paintRectPixels(printer.resolution());
+	for (size_t i = 0; i < pages.size(); i++) {
+		if (i > 0) printer.newPage();
+		const QImage &image = pages[i];
+		const QSize scaled = image.size().scaled(page.size(), Qt::KeepAspectRatio);
+		const QRect target(page.center() - QPoint(scaled.width() / 2, scaled.height() / 2), scaled);
+		painter.drawImage(target, image);
+	}
+	return {};
+}
+
+bool ZacCardWindow::printProperty(const std::string &name, std::string &value) {
+	if (name == "printmargins") value = m_printStyle.margins;
+	else if (name == "printtextalign") value = m_printStyle.textAlign;
+	else if (name == "printtextfont") value = m_printStyle.textFont;
+	else if (name == "printtextheight") value = std::to_string(m_printStyle.textHeight);
+	else if (name == "printtextsize") value = std::to_string(m_printStyle.textSize);
+	else if (name == "printtextstyle") value = styleString(m_printStyle.textStyle);
+	else return false;
+	return true;
+}
+
+bool ZacCardWindow::setPrintProperty(const std::string &name, const std::string &value,
+		std::string &error) {
+	if (name == "printmargins") {
+		std::vector<int> v;
+		if (!parseInts(value, v) || v.size() != 4) {
+			error = "Expected a rectangle for printMargins.";
+			return false;
+		}
+		std::string normalized = std::to_string(v[0]);
+		for (int i = 1; i < 4; i++) normalized += "," + std::to_string(v[i]);
+		m_printStyle.margins = normalized;
+		return true;
+	}
+	if (name == "printtextalign") {
+		const std::string l = lowerAscii(value);
+		if (l != "left" && l != "center" && l != "right") {
+			error = "Expected left, center or right for printTextAlign.";
+			return false;
+		}
+		m_printStyle.textAlign = l;
+		return true;
+	}
+	if (name == "printtextfont") {
+		m_printStyle.textFont = value;
+		return true;
+	}
+	if (name == "printtextheight" || name == "printtextsize") {
+		double number = 0;
+		if (!toNumber(value, number) || number < 1) {
+			error = "Expected a positive integer.";
+			return false;
+		}
+		if (name == "printtextheight") m_printStyle.textHeight = int(number);
+		else m_printStyle.textSize = int(number);
+		return true;
+	}
+	if (name == "printtextstyle") {
+		m_printStyle.textStyle = parseStyleBits(value);
+		return true;
+	}
+	error = "Unknown printing property.";
+	return false;
+}
+
+void ZacCardWindow::resetPrintProperties() {
+	m_printStyle = PrintStyleState{};
+}
+
+std::string ZacCardWindow::copyTemplate(const std::string &name, const std::string &stackName) {
+	int sourceId = 0;
+	std::string sourceName;
+	for (const auto &[id, refName] : m_stack->printSettings.templateRefs) {
+		if (lowerAscii(refName) == lowerAscii(name)) {
+			sourceId = id;
+			sourceName = refName;
+			break;
+		}
+	}
+	if (!sourceId || !m_stack->reportTemplates.count(sourceId)) return "no such report template";
+	ZacCardWindow *target = nullptr;
+	if (shortStackName().compare(toQString(stackName), Qt::CaseInsensitive) == 0
+			|| this->stackName().compare(toQString(stackName), Qt::CaseInsensitive) == 0) {
+		target = this;
+	}
+	if (!target) {
+		for (ZacCardWindow *w : s_windows) {
+			if (w != this && (w->shortStackName().compare(toQString(stackName), Qt::CaseInsensitive) == 0
+					|| w->stackName().compare(toQString(stackName), Qt::CaseInsensitive) == 0)) {
+				target = w;
+				break;
+			}
+		}
+	}
+	if (!target) {
+		const QString path = findStackFile(toQString(stackName));
+		if (!path.isEmpty()) target = ZacCardWindow::open(path);
+	}
+	if (!target) return "No such stack.";
+	ReportTemplate copied = m_stack->reportTemplates[sourceId];
+	copied.name = sourceName;
+	Stack &dest = *target->m_stack;
+	int destId = 0;
+	for (const auto &[id, refName] : dest.printSettings.templateRefs) {
+		if (lowerAscii(refName) == lowerAscii(sourceName)) { destId = id; break; }
+	}
+	if (destId && dest.reportTemplates.count(destId)) {
+		copied.id = destId;
+		dest.reportTemplates[destId] = std::move(copied);
+	} else {
+		for (int candidate = 0x4000; candidate < 0x7F00; candidate++) {
+			if (dest.blocks.count({ fourCC("PRFT"), candidate })) continue;
+			if (dest.reportTemplates.count(candidate)) continue;
+			if (dest.printSettings.id == candidate) continue;
+			destId = candidate;
+			break;
+		}
+		if (!destId) destId = 0x4F00;
+		copied.id = destId;
+		dest.reportTemplates[destId] = std::move(copied);
+		dest.printSettings.templateRefs.push_back({ destId, sourceName });
+	}
+	if (!dest.printSettings.id) {
+		for (int candidate = 0x4F00; candidate < 0x7F00; candidate++) {
+			if (dest.blocks.count({ fourCC("PRNT"), candidate })) continue;
+			if (dest.reportTemplates.count(candidate)) continue;
+			dest.printSettings.id = candidate;
+			break;
+		}
+	}
+	target->touch();
+	return {};
 }
 
 void ZacCardWindow::refresh() {
@@ -2291,7 +2809,15 @@ bool ZacCardWindow::property(const ObjectRef &o, const std::string &rawName, std
 		else if (name == "short name") value = fromQString(shortStackName());
 		else if (name == "long name") value = "stack " + quote(macPath(m_path));
 		else if (name == "script") value = m_stack->script;
-		else if (name == "size") value = std::to_string(m_stack->fileSize);
+		else if (name == "reporttemplates") {
+			std::string names;
+			for (const auto &[id, refName] : m_stack->printSettings.templateRefs) {
+				if (!m_stack->reportTemplates.count(id)) continue;
+				if (!names.empty()) names += "\r";
+				names += refName;
+			}
+			value = names;
+		} else if (name == "size") value = std::to_string(m_stack->fileSize);
 		else if (name == "freesize") value = std::to_string(m_stack->freeSize);
 		else if (name == "cantmodify") value = m_stack->cantModify ? "true" : "false";
 		else if (name == "cantpeek") value = m_stack->cantPeek ? "true" : "false";

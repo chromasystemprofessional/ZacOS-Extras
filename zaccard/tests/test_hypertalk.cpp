@@ -88,6 +88,16 @@ struct MockHost : Host {
 	std::vector<VisualEffect> visualEffects;
 	int keyCommandCalls = 0;
 	std::string lastKeyCommand, lastKeyArg;
+	int printBeginCalls = 0, printEndCalls = 0, printResetCalls = 0;
+	bool printReport = false, printWithDialog = false;
+	std::string printTemplate;
+	std::string printBeginResult, printEndResult;
+	std::vector<std::string> printCalls;
+	std::string printTextValue, printPartText, printFile, printApp, copiedTemplate, copiedTarget;
+	int printCardLeft = 0, printCardTop = 0, printCardRight = 0, printCardBottom = 0;
+	bool printCardRect = false;
+	int printNextCount = 0;
+	std::map<std::string, std::string> printProps;
 	int selectRangeCalls = 0, selectStart = -1, selectEnd = -1;
 	ObjectRef selectRangePart, selectedPartObject;
 	int selectPartCalls = 0;
@@ -388,6 +398,51 @@ struct MockHost : Host {
 		lastKeyCommand = command;
 		lastKeyArg = arg;
 	}
+	std::string beginPrinting(bool report, bool withDialog, const std::string &templateName) override {
+		printBeginCalls++;
+		printReport = report;
+		printWithDialog = withDialog;
+		printTemplate = templateName;
+		return printBeginResult;
+	}
+	std::string endPrinting() override {
+		printEndCalls++;
+		return printEndResult;
+	}
+	void printCard(const ObjectRef &card, bool hasRect, int left, int top, int right, int bottom) override {
+		printCalls.push_back("card:" + std::to_string(card.layerId));
+		printCardRect = hasRect;
+		printCardLeft = left; printCardTop = top; printCardRight = right; printCardBottom = bottom;
+	}
+	void printAllCards() override { printCalls.push_back("all"); }
+	void printMarkedCards() override { printCalls.push_back("marked"); }
+	void printNextCards(int count) override { printNextCount = count; printCalls.push_back("next:" + std::to_string(count)); }
+	void printPart(const ObjectRef &part) override {
+		printCalls.push_back("part:" + std::to_string(part.partId));
+		printPartText = text(part);
+	}
+	void printText(const std::string &value) override { printCalls.push_back("text"); printTextValue = value; }
+	std::string printFileWithApp(const std::string &file, const std::string &app) override {
+		printFile = file; printApp = app;
+		return "Couldn't open that application.";
+	}
+	std::string copyTemplate(const std::string &name, const std::string &stackName) override {
+		copiedTemplate = name; copiedTarget = stackName;
+		return {};
+	}
+	bool printProperty(const std::string &name, std::string &value) override {
+		auto it = printProps.find(name);
+		if (it == printProps.end()) return Host::printProperty(name, value);
+		value = it->second;
+		return true;
+	}
+	bool setPrintProperty(const std::string &name, const std::string &value, std::string &error) override {
+		if (name.rfind("print", 0) != 0) { error = "Unknown printing property."; return false; }
+		printProps[name] = value;
+		error.clear();
+		return true;
+	}
+	void resetPrintProperties() override { printResetCalls++; printProps.clear(); }
 	void selectFieldRange(const ObjectRef &part, int start, int end) override {
 		selectRangeCalls++;
 		selectRangePart = part;
@@ -1059,9 +1114,67 @@ static void testHandlers() {
 	CHECK(!r.ok && r.error == "Can't delete that part.");
 	host.deletePartResult.clear();
 
-	host.buttonScript = "on mouseUp\r  print\rend mouseUp";
+	/* Printing commands queue pages and close printing never closes the stack. */
+	host.printBeginCalls = host.printEndCalls = host.closes = 0;
+	host.printCalls.clear();
+	host.fieldText = "alpha beta";
+	host.msg.clear();
+	host.buttonScript =
+		"on mouseUp\r"
+		"  open printing\r"
+		"  print card\r"
+		"  print card from 1,2 to 30,40\r"
+		"  print all cards\r"
+		"  print marked cards\r"
+		"  print 3 cards\r"
+		"  print field 1\r"
+		"  print \"hello\"\r"
+		"  print \"doc\" with \"Teach\"\r"
+		"  put the result into msg\r"
+		"  close printing\r"
+		"end mouseUp";
 	r = e.send(host.button(), "mouseUp");
-	CHECK(!r.ok && r.error.find("can't do") != std::string::npos);
+	CHECK(r.ok);
+	CHECK(host.printBeginCalls == 1 && host.printEndCalls == 1 && host.closes == 0);
+	CHECK(host.printCalls.size() == 7);
+	CHECK(host.printCalls[0] == "card:101" && host.printCalls[1] == "card:101");
+	CHECK(host.printCardRect && host.printCardLeft == 1 && host.printCardTop == 2
+		&& host.printCardRight == 30 && host.printCardBottom == 40);
+	CHECK(host.printCalls[2] == "all" && host.printCalls[3] == "marked");
+	CHECK(host.printCalls[4] == "next:3" && host.printNextCount == 3);
+	CHECK(host.printCalls[5] == "part:1" && host.printPartText == "alpha beta");
+	CHECK(host.printCalls[6] == "text" && host.printTextValue == "hello");
+	CHECK(host.printFile == "doc" && host.printApp == "Teach");
+	CHECK(host.msg == "Couldn't open that application.");
+	host.printBeginResult = "no such report template";
+	host.printCalls.clear();
+	r = e.runMessageBox("open report printing with template \"Labels\"");
+	CHECK(r.ok && host.printReport && host.printTemplate == "Labels");
+	CHECK(e.evaluate("the result").value == "no such report template");
+	host.printBeginResult.clear();
+	r = e.runMessageBox("open printing with dialog");
+	CHECK(r.ok && host.printWithDialog && !host.printReport);
+	r = e.runMessageBox("close printing");
+	CHECK(r.ok && host.closes == 0);
+	host.stackScript = "on doCopy\r  copy template \"Labels\" to stack \"Target\"\rend doCopy";
+	r = e.send(host.stack(), "doCopy");
+	CHECK(r.ok && host.copiedTemplate == "Labels" && host.copiedTarget == "Target");
+	r = e.runMessageBox("set the printMargins to 10,20,30,40");
+	CHECK(r.ok && host.printProps["printmargins"] == "10,20,30,40");
+	r = e.runMessageBox("the printTextSize");
+	CHECK(r.ok && r.value == "10");
+	r = e.runMessageBox("reset printing");
+	CHECK(r.ok && host.printResetCalls == 1);
+	r = e.runMessageBox("run");
+	CHECK(r.ok && r.value.empty());
+	host.msg.clear();
+	host.buttonScript = "on mouseUp\r  request \"the number of cards\" from this program\r  put it into msg\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.msg == "3");
+	r = e.runMessageBox("request appleEvent data");
+	CHECK(r.ok && e.evaluate("the result").value == "No current Apple event");
+	r = e.runMessageBox("reply \"hello\"");
+	CHECK(r.ok && e.evaluate("the result").value == "No current Apple event");
 
 	/* runaway scripts stop */
 	host.buttonScript = "on mouseUp\r  repeat forever\r    add 1 to x\r  end repeat\rend mouseUp";

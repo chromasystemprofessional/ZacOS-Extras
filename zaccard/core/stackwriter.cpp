@@ -12,6 +12,7 @@ namespace {
 constexpr uint32_t kSTAK = fourCC("STAK"), kMAST = fourCC("MAST"), kLIST = fourCC("LIST"),
 	kPAGE = fourCC("PAGE"), kCARD = fourCC("CARD"), kBKGD = fourCC("BKGD"),
 	kBMAP = fourCC("BMAP"), kSTBL = fourCC("STBL"), kFTBL = fourCC("FTBL"),
+	kPRNT = fourCC("PRNT"), kPRFT = fourCC("PRFT"), kPRST = fourCC("PRST"),
 	kTAIL = fourCC("TAIL");
 
 constexpr int kListId = 100, kPageId = 200, kStyleTableId = 600, kFontTableId = 700;
@@ -248,6 +249,65 @@ Bytes fontTable(const Stack &stack) {
 	return finish(w);
 }
 
+Bytes printSettingsBlock(const Stack &stack, int id) {
+	W w;
+	header(w, kPRNT, id);
+	w.pad(0x20); /* 0x10..0x30 unknown */
+	w.u16(uint32_t(stack.printSettings.pageSetupId));
+	w.pad(0x102); /* 0x32..0x134 unknown */
+	w.u16(uint32_t(stack.printSettings.templateRefs.size()));
+	for (const auto &[templateId, name] : stack.printSettings.templateRefs) {
+		const size_t start = w.size();
+		w.u32(uint32_t(templateId));
+		w.u8(uint32_t(std::min<size_t>(name.size(), 31)));
+		const size_t length = std::min<size_t>(name.size(), 31);
+		w.b.insert(w.b.end(), name.begin(), name.begin() + ptrdiff_t(length));
+		while (w.size() < start + 36) w.u8(0);
+	}
+	return finish(w);
+}
+
+Bytes reportTemplateBlock(const ReportTemplate &tmpl) {
+	W w;
+	header(w, kPRFT, tmpl.id);
+	w.u8(uint32_t(tmpl.unit));
+	w.u8(uint32_t(tmpl.unknown));
+	auto putRect = [&](W &dst, const Rect &r) {
+		dst.u16(uint32_t(uint16_t(int16_t(r.top))));
+		dst.u16(uint32_t(uint16_t(int16_t(r.left))));
+		dst.u16(uint32_t(uint16_t(int16_t(r.bottom))));
+		dst.u16(uint32_t(uint16_t(int16_t(r.right))));
+	};
+	putRect(w, tmpl.margins);
+	w.u16(uint32_t(tmpl.spacingHeight));
+	w.u16(uint32_t(tmpl.spacingWidth));
+	w.u16(uint32_t(tmpl.cellHeight));
+	w.u16(uint32_t(tmpl.cellWidth));
+	w.u16(uint32_t(tmpl.flags));
+	const size_t headerLength = std::min<size_t>(tmpl.header.size(), 255);
+	w.u8(uint32_t(headerLength));
+	w.b.insert(w.b.end(), tmpl.header.begin(), tmpl.header.begin() + ptrdiff_t(headerLength));
+	while (w.size() < 0x124) w.u8(0);
+	w.u16(uint32_t(tmpl.items.size()));
+	for (const ReportItem &item : tmpl.items) {
+		W it;
+		it.u16(0); /* size patched below */
+		putRect(it, item.rect);
+		it.u16(uint32_t(item.columns));
+		it.u16(uint32_t(item.flags));
+		it.u16(uint32_t(item.textSize));
+		it.u16(uint32_t(item.textHeight));
+		it.u16(uint32_t(item.textStyle));
+		it.u16(item.textAlign == Align::Center ? 1 : item.textAlign == Align::Right ? 0xFFFF : 0);
+		it.str(item.content);
+		it.str(item.font);
+		while (it.size() % 2) it.u8(0);
+		it.put16(0, uint32_t(it.size()));
+		w.bytes(it.b);
+	}
+	return finish(w);
+}
+
 Bytes tailBlock(const Stack &stack) {
 	W w;
 	header(w, kTAIL, -1);
@@ -418,6 +478,39 @@ Bytes writeStack(Stack &stack, std::string &error) {
 
 	blocks.push_back({ kSTBL, kStyleTableId, styleTable(stack) });
 	blocks.push_back({ kFTBL, kFontTableId, fontTable(stack) });
+	/* Print settings and report templates (PRNT/PRFT/PRST). */
+	auto allocatePrintId = [&](uint32_t type) {
+		for (int candidate = 0x4000; candidate < 0x7F00; candidate++) {
+			if (stack.blocks.count({ type, candidate })) continue;
+			if (stack.printSettings.id == candidate) continue;
+			if (stack.reportTemplates.count(candidate)) continue;
+			if (stack.pageSetupBlocks.count(candidate)) continue;
+			bool used = false;
+			for (const auto &[id, tmpl] : stack.reportTemplates) {
+				(void)tmpl;
+				if (id == candidate) used = true;
+			}
+			if (!used) return candidate;
+		}
+		return 0x4F00;
+	};
+	int printId = stack.printSettings.id;
+	if (!printId && (!stack.reportTemplates.empty()
+			|| !stack.printSettings.templateRefs.empty())) {
+		printId = allocatePrintId(kPRNT);
+		stack.printSettings.id = printId;
+	}
+	if (printId) {
+		blocks.push_back({ kPRNT, printId, printSettingsBlock(stack, printId) });
+	}
+	for (const auto &[id, raw] : stack.pageSetupBlocks) {
+		blocks.push_back({ kPRST, id, raw });
+	}
+	for (const auto &[id, tmpl] : stack.reportTemplates) {
+		ReportTemplate copy = tmpl;
+		copy.id = id;
+		blocks.push_back({ kPRFT, id, reportTemplateBlock(copy) });
+	}
 	blocks.push_back({ kTAIL, -1, tailBlock(stack) });
 
 	/* Lay the blocks out, then fill the master map and the STAK fields. */
@@ -458,6 +551,7 @@ Bytes writeStack(Stack &stack, std::string &error) {
 	};
 	put32(stakBlock.data, 0x18, uint32_t(blockOffsets[1]));
 	put32(stakBlock.data, 0x14, uint32_t(total));
+	if (printId) put32(stakBlock.data, 0x40, uint32_t(printId));
 	/* The header's 32-bit words sum to zero. */
 	uint32_t sum = 0;
 	for (size_t i = 0; i < 0x600; i += 4) {

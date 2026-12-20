@@ -12,6 +12,7 @@ namespace {
 constexpr uint32_t kSTAK = fourCC("STAK"), kLIST = fourCC("LIST"),
 	kPAGE = fourCC("PAGE"), kCARD = fourCC("CARD"), kBKGD = fourCC("BKGD"),
 	kBMAP = fourCC("BMAP"), kSTBL = fourCC("STBL"), kFTBL = fourCC("FTBL"),
+	kPRNT = fourCC("PRNT"), kPRFT = fourCC("PRFT"), kPRST = fourCC("PRST"),
 	kFREE = fourCC("FREE"), kTAIL = fourCC("TAIL");
 
 /* Limits well past anything HyperCard produced, so damage can't make us
@@ -23,6 +24,7 @@ constexpr int kMaxBitmapSide = 8192;
 bool knownBlockType(uint32_t type) {
 	return type == kSTAK || type == kLIST || type == kPAGE || type == kCARD
 		|| type == kBKGD || type == kBMAP || type == kSTBL || type == kFTBL
+		|| type == kPRNT || type == kPRFT || type == kPRST
 		|| type == kFREE || type == kTAIL;
 }
 
@@ -128,6 +130,91 @@ struct Parser {
 			style.style = bits == -1 ? -1 : (uint16_t(bits) >> 8) & 0xFF;
 			style.size = r.s16(o + 0x10);
 			stack.styles[int(r.u32(o))] = style;
+		}
+	}
+
+	bool parseReportTemplate(int id, ReportTemplate &out) {
+		Reader r;
+		if (!find(kPRFT, id, r) || !r.has(0x126, 1)) return false;
+		out.id = id;
+		out.unit = r.u8(0x10);
+		out.unknown = r.u8(0x11);
+		out.margins = readRect(r, 0x12);
+		out.spacingHeight = r.u16(0x1A);
+		out.spacingWidth = r.u16(0x1C);
+		out.cellHeight = r.u16(0x1E);
+		out.cellWidth = r.u16(0x20);
+		out.flags = r.u16(0x22);
+		if (r.has(0x24, 1)) out.header = r.pString(0x24);
+		if (!r.has(0x124, 2)) return true;
+		const int count = r.u16(0x124);
+		size_t off = 0x126;
+		for (int i = 0; i < count; i++) {
+			if (!r.has(off, 2)) break;
+			const uint16_t size = r.u16(off);
+			if (size < 0x16 || !r.has(off, size)) break;
+			const Reader item = r.sub(off, size);
+			ReportItem outItem;
+			outItem.rect = readRect(item, 2);
+			outItem.columns = item.u16(0xA);
+			outItem.flags = item.u16(0xC);
+			outItem.textSize = item.u16(0xE);
+			outItem.textHeight = item.u16(0x10);
+			outItem.textStyle = item.u16(0x12);
+			const int16_t align = item.s16(0x14);
+			outItem.textAlign = align == 1 ? Align::Center : align == -1 ? Align::Right : Align::Left;
+			size_t next = 0;
+			outItem.content = item.cString(0x16, &next);
+			if (next < item.size()) outItem.font = item.cString(next);
+			out.items.push_back(std::move(outItem));
+			off += size;
+		}
+		return true;
+	}
+
+	void parsePrintBlocks() {
+		/* PRST blocks are preserved byte for byte; PRFT blocks are parsed
+		 * whether or not PRNT references them. */
+		for (const auto &entry : stack.blocks) {
+			if (entry.first.first == kPRST) {
+				stack.pageSetupBlocks[entry.first.second] =
+					file.bytes(entry.second.offset, entry.second.size);
+			}
+		}
+		for (const auto &entry : stack.blocks) {
+			if (entry.first.first != kPRFT) continue;
+			ReportTemplate tmpl;
+			if (parseReportTemplate(entry.first.second, tmpl)) {
+				stack.reportTemplates[entry.first.second] = std::move(tmpl);
+			}
+		}
+		Reader pr;
+		int printId = file.s32(0x40);
+		if (printId == 0 || !find(kPRNT, printId, pr)) {
+			printId = 0;
+			for (const auto &entry : stack.blocks) {
+				if (entry.first.first == kPRNT) {
+					printId = entry.first.second;
+					if (find(kPRNT, printId, pr)) break;
+				}
+			}
+			if (printId == 0) return;
+		}
+		stack.printSettings.id = printId;
+		stack.printSettings.pageSetupId = pr.u16(0x30);
+		if (!pr.has(0x134, 2)) return;
+		const int count = pr.u16(0x134);
+		size_t off = 0x136;
+		for (int i = 0; i < count; i++) {
+			if (!pr.has(off, 36)) break;
+			const int id = pr.s32(off);
+			const size_t length = std::min<size_t>(pr.u8(off + 4), 31);
+			const std::string name(reinterpret_cast<const char *>(pr.data() + off + 5), length);
+			stack.printSettings.templateRefs.push_back({ id, name });
+			if (auto it = stack.reportTemplates.find(id); it != stack.reportTemplates.end()) {
+				it->second.name = name;
+			}
+			off += 36;
 		}
 	}
 
@@ -466,6 +553,7 @@ struct Parser {
 			parseFonts(r.s32(0x1B0));
 			parseStyles(r.s32(0x1B4));
 		}
+		parsePrintBlocks();
 		parseBackgrounds();
 		if (stack.backgrounds.empty()) {
 			error = "The stack has no backgrounds; it is damaged.";

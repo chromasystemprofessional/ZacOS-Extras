@@ -237,6 +237,22 @@ public:
 	void typeText(const std::string &text, bool commandKey) override;
 	void flash(int times) override;
 	void keyCommand(const std::string &command, const std::string &arg) override;
+	std::string beginPrinting(bool report, bool withDialog,
+		const std::string &templateName) override;
+	std::string endPrinting() override;
+	void printCard(const zaccard::hypertalk::ObjectRef &card, bool hasRect,
+		int left, int top, int right, int bottom) override;
+	void printAllCards() override;
+	void printMarkedCards() override;
+	void printNextCards(int count) override;
+	void printPart(const zaccard::hypertalk::ObjectRef &part) override;
+	void printText(const std::string &text) override;
+	std::string printFileWithApp(const std::string &file, const std::string &app) override;
+	std::string copyTemplate(const std::string &name, const std::string &stackName) override;
+	bool printProperty(const std::string &name, std::string &value) override;
+	bool setPrintProperty(const std::string &name, const std::string &value,
+		std::string &error) override;
+	void resetPrintProperties() override;
 	void setVisualEffects(const std::vector<zaccard::hypertalk::VisualEffect> &effects) override;
 	bool paintProperty(const std::string &name, std::string &value) override;
 	bool setPaintProperty(const std::string &name, const std::string &value) override;
@@ -375,6 +391,39 @@ private:
 	void showAddColorPalette();
 	void installColorTools(bool install);
 	zaccard::hypertalk::ObjectRef m_addColorTarget;
+	struct PrintStyleState {
+		std::string margins = "0,0,0,0";
+		std::string textAlign = "left";
+		std::string textFont = "Geneva";
+		int textSize = 10;
+		int textHeight = 13;
+		uint8_t textStyle = 0;
+	};
+	struct PrintJobEntry {
+		enum class Kind { Card, Part, Text } kind = Kind::Text;
+		int cardIndex = -1;
+		bool hasRect = false;
+		int left = 0, top = 0, right = 0, bottom = 0;
+		std::string text;
+		int fontId = 0;
+		std::string fontName;
+		int textSize = 10;
+		int textHeight = 13;
+		uint8_t textStyle = 0;
+		int align = 0; /* 0 left, 1 center, 2 right */
+	};
+	struct PrintJob {
+		bool active = false;
+		bool report = false;
+		bool withDialog = false;
+		std::string templateName;
+		std::vector<PrintJobEntry> entries;
+	};
+	PrintStyleState m_printStyle;
+	PrintJob m_printJob;
+	std::string m_lastReportTemplate;
+	void appendPrintEntry(PrintJobEntry entry);
+	std::vector<QImage> buildPrintPages();
 	void updateGroupPalette();
 	void refreshWindowList();
 	ZacCardWindow *selectedWindow();

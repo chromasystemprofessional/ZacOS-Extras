@@ -1501,6 +1501,82 @@ int main(int argc, char **argv) {
 		}
 	}
 
+	/* Printing properties, report templates, copy template and print jobs. */
+	{
+		w->stack().printSettings.id = 0x4F00;
+		ReportTemplate labels;
+		labels.id = 0x4000;
+		labels.name = "Labels";
+		labels.margins = Rect{ 40, 30, 30, 30 };
+		labels.cellWidth = 500;
+		labels.cellHeight = 150;
+		labels.flags = 0x0100;
+		labels.header = "Report \x04";
+		ReportItem item;
+		item.rect = Rect{ 5, 5, 60, 200 };
+		item.flags = 0x3c03;
+		item.textSize = 10;
+		item.textHeight = 13;
+		item.textStyle = 0;
+		item.content = "field \"Title\"";
+		item.font = "Geneva";
+		labels.items.push_back(item);
+		w->stack().reportTemplates[0x4000] = labels;
+		w->stack().printSettings.templateRefs.push_back({ 0x4000, "Labels" });
+		CHECK(w->runMessageBox("the reportTemplates of this stack").value == "Labels");
+		CHECK(w->runMessageBox("set the printMargins to 10,20,30,40").ok);
+		CHECK(w->runMessageBox("the printMargins").value == "10,20,30,40");
+		CHECK(w->runMessageBox("set the printTextAlign to center").ok);
+		CHECK(w->runMessageBox("the printTextAlign").value == "center");
+		CHECK(w->runMessageBox("set the printTextFont to \"Times\"").ok);
+		CHECK(w->runMessageBox("set the printTextSize to 14").ok);
+		CHECK(w->runMessageBox("set the printTextHeight to 18").ok);
+		CHECK(w->runMessageBox("set the printTextStyle to \"bold,italic\"").ok);
+		CHECK(w->runMessageBox("the printTextFont").value == "Times");
+		CHECK(w->runMessageBox("the printTextSize").value == "14");
+		CHECK(w->runMessageBox("the printTextStyle").value == "bold,italic");
+		CHECK(w->runMessageBox("reset printing").ok);
+		CHECK(w->runMessageBox("the printMargins").value == "0,0,0,0");
+		CHECK(w->runMessageBox("the printTextStyle").value == "plain");
+		/* Copy a template into another open stack window. */
+		StackOptions targetOptions;
+		const Bytes targetBytes = buildStack(targetOptions);
+		const QString targetPath = dir.path() + "/PrintTarget.stack";
+		QFile targetFile(targetPath);
+		CHECK(targetFile.open(QIODevice::WriteOnly));
+		targetFile.write(reinterpret_cast<const char *>(targetBytes.data()), qint64(targetBytes.size()));
+		targetFile.close();
+		ZacCardWindow *targetWindow = ZacCardWindow::open(targetPath);
+		CHECK(targetWindow != nullptr);
+		if (targetWindow) {
+			CHECK(w->runMessageBox("copy template \"Labels\" to stack \"PrintTarget\"").ok);
+			CHECK(targetWindow->stack().reportTemplates.size() == 1);
+			CHECK(targetWindow->stack().printSettings.templateRefs.size() == 1);
+			CHECK(targetWindow->stack().printSettings.templateRefs[0].second == "Labels");
+			CHECK(targetWindow->runMessageBox("the reportTemplates of this stack").value == "Labels");
+			targetWindow->close();
+			QApplication::processEvents();
+		}
+		/* Headless print jobs produce PDF pages when ZACCARD_PRINT_FILE is set. */
+		const QString pdfPath = dir.path() + "/print.pdf";
+		qputenv("ZACCARD_PRINT_FILE", pdfPath.toUtf8());
+		CHECK(w->runMessageBox("open printing").ok);
+		CHECK(w->runMessageBox("print card").ok);
+		CHECK(w->runMessageBox("print \"hello\"").ok);
+		CHECK(w->runMessageBox("close printing").ok);
+		CHECK(QFileInfo(pdfPath).size() > 0);
+		QFile::remove(pdfPath);
+		CHECK(w->runMessageBox("open report printing with template \"Labels\"").ok);
+		CHECK(w->runMessageBox("print card").ok);
+		CHECK(w->runMessageBox("close printing").ok);
+		CHECK(QFileInfo(pdfPath).size() > 0);
+		QFile::remove(pdfPath);
+		CHECK(w->runMessageBox("open report printing with template \"Nope\"").ok);
+		CHECK(w->runMessageBox("put the result into msg").ok);
+		CHECK(MessageBox::instance()->text() == "no such report template");
+		qunsetenv("ZACCARD_PRINT_FILE");
+	}
+
 	w->close();
 	QApplication::processEvents();
 	if (failures) {

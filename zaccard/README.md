@@ -249,7 +249,16 @@ at a local copy (test `zaccard-render`).
     the selected text (or the whole field when nothing is selected).
   - Edit > New Card, Delete Card, Cut/Copy/Paste Card and Text Style;
     Objects > New Background; File > Compact, Protect and Delete Stack.
-  - Printing the current card or every card in the stack.
+  - Printing the current card or every card in the stack, through the Print
+    menu or HyperTalk's `print card`, `print all cards`, `print marked cards`,
+    `print N cards`, `print field`/`button`, `print expression` and
+    `open/close printing`. `open report printing` lays out cards using a
+    stack's PRNT/PRFT report templates (with per-item HyperTalk expressions,
+    frames, inversion and fonts); `copy template` copies a template to
+    another stack, and `the reportTemplates` lists them. The printing
+    properties `printMargins`, `printTextAlign`, `printTextFont`,
+    `printTextSize`, `printTextHeight`, `printTextStyle` and
+    `reset printing` work.
   - Undo and Redo keep the last twenty changes.
 - Card, Background and Stack Info show their facts with an editable name
   (card/background) and script. The Info boxes' **Check Script** button
@@ -260,10 +269,13 @@ at a local copy (test `zaccard-render`).
   - `go`, `answer` (including `answer file`), `ask`, `put`, `get`,
     `add`/`subtract`/`multiply`/`divide`, `show`/`hide`, `set` (common part
     properties), `wait`, `beep`, `push`/`pop`, `find`, `sort`,
-    `save`, `mark`/`unmark`, `help`, `reset`, `close`, `delete` chunks,
+    `save`, `mark`/`unmark`, `help`, `reset` (painting and printing),
+    `close` (stack, file, window and printing), `delete` chunks,
     `delete button`/`delete field` parts (sending `deleteButton` or
-    `deleteField` first), and
-    `enable`/`disable` for buttons and menu items.
+    `deleteField` first), `copy template`, `run`, `request`/`reply`, and
+    `enable`/`disable` for buttons and menu items. `open printing` and
+    `close printing` queue and emit a real print job instead of closing the
+    stack.
   - Object references chain with `of` as in the handbook (page 400):
     `bg fld "Paths" of cd "Stacks" of bg "Paths"`, and background-field
     contents follow the named card; fields and properties in another open

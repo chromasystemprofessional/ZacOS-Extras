@@ -92,6 +92,7 @@ public:
 	/* A Macintosh font name → the family ZacOS draws it with. */
 	static QString fontFamily(const std::string &macName);
 	QFont font(int fontId, int size, int styleBits) const;
+	QFont fontNamed(const std::string &macName, int size, int styleBits) const;
 
 private:
 	struct Layout;

@@ -159,6 +159,38 @@ struct ColorObject {
 	std::string picture; /* PICT resource or file name */
 };
 
+struct ReportItem {
+	Rect rect;
+	int columns = 1;
+	uint16_t flags = 0;
+	int textSize = 0;
+	int textHeight = 0;
+	uint16_t textStyle = 0; /* PRFT bit layout, high byte holds TextStyleBits */
+	Align textAlign = Align::Left;
+	std::string content;
+	std::string font;
+};
+
+struct ReportTemplate {
+	int id = 0;
+	std::string name;
+	int unit = 0;
+	int unknown = 0;
+	Rect margins;
+	int spacingHeight = 0, spacingWidth = 0;
+	int cellHeight = 0, cellWidth = 0;
+	uint16_t flags = 0;
+	std::string header;
+	std::vector<ReportItem> items;
+};
+
+struct PrintSettings {
+	int id = 0;
+	int pageSetupId = 0;
+	/* Report template IDs and their names, in menu order. */
+	std::vector<std::pair<int, std::string>> templateRefs;
+};
+
 struct Stack {
 	int formatVersion = 0;  /* 8: HyperCard 1.x, 10: 2.x */
 	bool isV2() const { return formatVersion >= 9; }
@@ -186,6 +218,11 @@ struct Stack {
 	std::map<int, std::vector<ColorObject>> colorBackgrounds;
 	/* Replace the HCcd/HCbg resources from the maps above. */
 	void syncColorResources();
+	/* Print settings (PRNT), report templates (PRFT), and preserved page
+	 * setup blocks (PRST). */
+	PrintSettings printSettings;
+	std::map<int, ReportTemplate> reportTemplates;
+	std::map<int, Bytes> pageSetupBlocks;
 	std::vector<std::string> warnings;   /* what was skipped or doubtful */
 
 	const Background *background(int id) const;

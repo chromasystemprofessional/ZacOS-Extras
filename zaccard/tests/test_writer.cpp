@@ -116,6 +116,64 @@ int main() {
 		CHECK(px.image[10 * 320 + 21] == 0);
 	}
 
+	/* Print settings and report templates (PRNT/PRFT) survive a write,
+	 * including their item text, fonts, alignment, flags and names. */
+	{
+		original->printSettings.id = 0x4F00;
+		original->printSettings.templateRefs = { { 0x4000, "Labels" }, { 0x4001, "Empty" } };
+		ReportTemplate labels;
+		labels.id = 0x4000;
+		labels.name = "Labels";
+		labels.unit = 2;
+		labels.unknown = 0x97;
+		labels.margins = Rect{ 52, 46, 28, 28 };
+		labels.spacingHeight = 8;
+		labels.spacingWidth = 9;
+		labels.cellHeight = 74;
+		labels.cellWidth = 460;
+		labels.flags = 0x0100;
+		labels.header = "Title";
+		ReportItem item;
+		item.rect = Rect{ 7, 5, 21, 142 };
+		item.columns = 1;
+		item.flags = 0x3c1f;
+		item.textSize = 10;
+		item.textHeight = 13;
+		item.textStyle = 0x0100;
+		item.textAlign = Align::Center;
+		item.content = "field \"Title\"";
+		item.font = "Geneva";
+		labels.items.push_back(item);
+		original->reportTemplates[0x4000] = labels;
+		ReportTemplate empty;
+		empty.id = 0x4001;
+		empty.name = "Empty";
+		empty.unit = 3;
+		empty.margins = Rect{ 10, 20, 30, 40 };
+		empty.cellHeight = 40;
+		empty.cellWidth = 60;
+		original->reportTemplates[0x4001] = empty;
+		const Bytes printBytes = writeStack(*original, error);
+		CHECK(error.empty());
+		auto printed = parse(printBytes, error);
+		CHECK(printed != nullptr);
+		if (printed) {
+			CHECK(printed->warnings.empty());
+			CHECK(printed->printSettings.id != 0);
+			CHECK(printed->printSettings.templateRefs.size() == 2);
+			CHECK(printed->printSettings.templateRefs[0].second == "Labels");
+			CHECK(printed->printSettings.templateRefs[1].second == "Empty");
+			CHECK(printed->reportTemplates.size() == 2);
+			const auto &out = printed->reportTemplates[0x4000];
+			CHECK(out.name == "Labels" && out.unit == 2 && out.cellWidth == 460 && out.cellHeight == 74);
+			CHECK(out.margins.left == 46 && out.margins.top == 52 && out.header == "Title");
+			CHECK(out.items.size() == 1 && out.items[0].content == "field \"Title\"");
+			CHECK(out.items[0].font == "Geneva" && out.items[0].textAlign == Align::Center);
+			CHECK(out.items[0].flags == 0x3c1f && out.items[0].textStyle == 0x0100);
+			CHECK(printed->reportTemplates[0x4001].name == "Empty");
+		}
+	}
+
 	/* MacBinary and AppleSingle saves keep both forks and the type. */
 	const Bytes dataFork = { 1, 2, 3, 4, 5 };
 	const Bytes resourceFork = { 9, 8, 7 };

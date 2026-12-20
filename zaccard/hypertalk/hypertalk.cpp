@@ -1020,10 +1020,10 @@ bool formatDateTime(const DateTimeValue &v, const FormatSpec &fmt, std::string &
 /* Commands HyperCard had that ZacCard doesn't do yet: an honest error,
  * not "Can't understand". */
 const std::set<std::string> kUnsupportedCommands = {
-	"print", "create", "delete",
+	"create", "delete",
 	"select", "play",
 	"start",
-	"stop", "request", "reply",
+	"stop",
 };
 
 const std::set<std::string> kBuiltinCommands = {
@@ -1035,6 +1035,7 @@ const std::set<std::string> kBuiltinCommands = {
 	"keydown", "commandkeydown", "controlkey", "functionkey", "arrowkey",
 	"enterinfield", "returninfield", "enterkey", "returnkey", "tabkey",
 	"export", "import", "palette",
+	"print", "copy", "run", "request", "reply",
 	"addcolor", "addcolorpalette", "addcolormode", "addcolorclose",
 	"opencolortools",
 };
@@ -2264,6 +2265,8 @@ struct Engine::Impl {
 		if (prop == "commandkey" || prop == "optionkey" || prop == "shiftkey") {
 			return host.modifierDown(prop) ? "down" : "up";
 		}
+		std::string printed;
+		if (host.printProperty(prop, printed)) return printed;
 		std::string painted;
 		if (host.paintProperty(prop, painted)) return painted;
 		if (kQuietGlobals.count(prop)) return "false"; /* not changed here */
@@ -2595,6 +2598,33 @@ struct Engine::Impl {
 			return Flow::Normal;
 		}
 		if (name == "open") {
+			if (c.accept("printing")) {
+				bool withDialog = false;
+				if (c.accept("with")) {
+					if (!c.accept("dialog")) fail("Expected dialog after \"with\" in open printing.");
+					withDialog = true;
+				}
+				endOfCommand(c, name);
+				e.m_result = host.beginPrinting(false, withDialog, {});
+				return Flow::Normal;
+			}
+			if (c.accept("report")) {
+				c.expect("printing", "Expected printing after report.");
+				bool withDialog = false;
+				std::string templateName;
+				if (c.accept("with")) {
+					if (c.accept("dialog")) {
+						withDialog = true;
+					} else if (c.accept("template")) {
+						templateName = expression(c, f);
+					} else {
+						fail("Expected dialog or template after \"with\" in open report printing.");
+					}
+				}
+				endOfCommand(c, name);
+				e.m_result = host.beginPrinting(true, withDialog, templateName);
+				return Flow::Normal;
+			}
 			bool fileOnly = false, stackOnly = false;
 			if (c.accept("file")) fileOnly = true;
 			else if (c.accept("stack")) stackOnly = true;
@@ -2898,11 +2928,17 @@ struct Engine::Impl {
 		}
 		if (name == "reset") {
 			if (c.accept("paint")) host.resetPaintProperties();
-			c.pos = c.t.size(); /* menus and printing have nothing to reset */
+			else if (c.accept("printing")) host.resetPrintProperties();
+			c.pos = c.t.size(); /* menus have nothing to reset */
 			e.m_result = "";
 			return Flow::Normal;
 		}
 		if (name == "close") {
+			if (c.accept("printing")) {
+				endOfCommand(c, name);
+				e.m_result = host.endPrinting();
+				return Flow::Normal;
+			}
 			if (c.accept("window")) {
 				const std::string window = expression(c, f);
 				endOfCommand(c, name);
@@ -2985,6 +3021,169 @@ struct Engine::Impl {
 					return Flow::Normal;
 				}
 			}
+		}
+		if (name == "print") {
+			if (c.atEnd()) fail("Expected what to print.");
+			if (c.accept("all")) {
+				c.expect("cards", "Expected cards after \"print all\".");
+				endOfCommand(c, name);
+				host.printAllCards();
+				e.m_result = "";
+				return Flow::Normal;
+			}
+			if (c.accept("marked")) {
+				c.expect("cards", "Expected cards after \"print marked\".");
+				endOfCommand(c, name);
+				host.printMarkedCards();
+				e.m_result = "";
+				return Flow::Normal;
+			}
+			auto parsePoint = [&](int &x, int &y) {
+				std::string text = expression(c, f);
+				while (c.accept(",")) text += "," + expression(c, f);
+				std::vector<double> values;
+				size_t start = 0;
+				for (size_t i = 0; i <= text.size(); i++) {
+					if (i != text.size() && text[i] != ',') continue;
+					double n = 0;
+					if (!toNumber(text.substr(start, i - start), n)) fail("Expected a point here.");
+					values.push_back(n);
+					start = i + 1;
+				}
+				if (values.size() < 2) fail("Expected a point here.");
+				x = int(values[0]);
+				y = int(values[1]);
+			};
+			const size_t startPos = c.pos;
+			static const std::set<std::string> kObjectWords = {
+				"card", "cd", "this", "background", "bkgnd", "bg", "button", "btn",
+				"field", "fld", "first", "second", "third", "fourth", "fifth", "sixth",
+				"seventh", "eighth", "ninth", "tenth", "last", "next", "prev", "previous",
+				"middle", "mid", "any",
+			};
+			const bool startsObject = c.peek() && c.peek()->kind == Token::Word
+				&& kObjectWords.count(c.peek()->lower);
+			if (startsObject) {
+				ObjectRef ref;
+				bool got = false;
+				try {
+					got = objectReference(c, f, ref, false);
+				} catch (const ScriptError &err) {
+					if (err.message.rfind("No such", 0) == 0) {
+						e.m_result = err.message;
+						c.pos = c.t.size();
+						return Flow::Normal;
+					}
+					throw;
+				}
+				if (got && (ref.kind == ObjectRef::Kind::Field || ref.kind == ObjectRef::Kind::Button)
+						&& c.atEnd()) {
+					host.printPart(ref);
+					e.m_result = "";
+					return Flow::Normal;
+				}
+				if (got && ref.kind == ObjectRef::Kind::Card) {
+					bool hasRect = false;
+					int left = 0, top = 0, right = 0, bottom = 0;
+					if (c.accept("from")) {
+						int x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+						parsePoint(x1, y1);
+						c.expect("to", "Expected \"to\" after print rectangle start.");
+						parsePoint(x2, y2);
+						hasRect = true;
+						left = std::min(x1, x2);
+						top = std::min(y1, y2);
+						right = std::max(x1, x2);
+						bottom = std::max(y1, y2);
+					}
+					endOfCommand(c, name);
+					host.printCard(ref, hasRect, left, top, right, bottom);
+					e.m_result = "";
+					return Flow::Normal;
+				}
+				c.pos = startPos;
+			}
+			const std::string value = expression(c, f);
+			if (c.accept("with")) {
+				const std::string app = expression(c, f);
+				endOfCommand(c, name);
+				e.m_result = host.printFileWithApp(value, app);
+				return Flow::Normal;
+			}
+			if (c.accept("cards")) {
+				const int count = int(number(value));
+				endOfCommand(c, name);
+				host.printNextCards(count);
+				e.m_result = "";
+				return Flow::Normal;
+			}
+			endOfCommand(c, name);
+			host.printText(value);
+			e.m_result = "";
+			return Flow::Normal;
+		}
+		if (name == "copy") {
+			if (!c.accept("template")) fail("Expected template after copy.");
+			const std::string templ = expression(c, f);
+			c.expect("to", "Expected \"to stack\" in copy template.");
+			c.accept("the");
+			c.accept("stack");
+			const std::string target = expression(c, f);
+			endOfCommand(c, name);
+			e.m_result = host.copyTemplate(templ, target);
+			return Flow::Normal;
+		}
+		if (name == "run") {
+			c.pos = c.t.size();
+			e.m_result = "";
+			return Flow::Normal;
+		}
+		if (name == "request") {
+			if (c.accept("appleevent")) {
+				c.pos = c.t.size();
+				setVariable(f, "it", "");
+				e.m_result = "No current Apple event";
+				return Flow::Normal;
+			}
+			const std::string expr = expression(c, f);
+			bool local = false;
+			std::string program;
+			if (c.accept("from") || c.accept("of")) {
+				if (c.accept("this")) {
+					c.expect("program", "Expected program after this in request.");
+					local = true;
+				} else if (c.accept("program")) {
+					program = expression(c, f);
+					const std::string l = lower(program);
+					local = l == "hypercard" || l == "zaccard" || l == "zaccard 9";
+				} else {
+					fail("Expected program after of/from in request.");
+				}
+			} else {
+				local = true;
+			}
+			endOfCommand(c, name);
+			if (local) {
+				setVariable(f, "it", evaluateText(expr, f));
+				e.m_result = "";
+			} else {
+				setVariable(f, "it", "");
+				e.m_result = "Couldn't find that program.";
+			}
+			return Flow::Normal;
+		}
+		if (name == "reply") {
+			c.accept("error");
+			if (!c.atEnd()) {
+				(void)expression(c, f);
+				if (c.accept("with")) {
+					c.accept("keyword");
+					(void)expression(c, f);
+				}
+			}
+			c.pos = c.t.size();
+			e.m_result = "No current Apple event";
+			return Flow::Normal;
 		}
 		if (name == "domenu") {
 			/* `doMenu menuItem[, menuName]` is both a command and a message:
@@ -3901,6 +4100,17 @@ struct Engine::Impl {
 			if (prop == "blindtyping") { e.m_blindTyping = truth(full); return; }
 			if (prop == "powerkeys") { e.m_powerKeys = truth(full); return; }
 			if (prop == "textarrows") { e.m_textArrows = truth(full); return; }
+			static const std::set<std::string> kPrintProperties = {
+				"printmargins", "printtextalign", "printtextfont", "printtextheight",
+				"printtextsize", "printtextstyle",
+			};
+			if (kPrintProperties.count(prop)) {
+				std::string error;
+				if (!host.setPrintProperty(prop, full, error)) {
+					fail(error.empty() ? "ZacCard can't set the " + prop + " yet." : error);
+				}
+				return;
+			}
 			if (host.setPaintProperty(prop, full)) return;
 			if (kQuietGlobals.count(prop)) return;
 			fail("ZacCard can't set the " + prop + " yet.");
