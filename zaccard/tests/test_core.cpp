@@ -209,6 +209,39 @@ static void testResources() {
 	Bytes truncated = buildResourceFork();
 	truncated.resize(truncated.size() - 20);
 	CHECK(!bad.parse(truncated, error));
+	/* A fork with the four-byte "\x01src" marker inserted after every
+	 * 64K of the original stream still yields intact resources. */
+	{
+		Bytes big(70000);
+		for (size_t i = 0; i < big.size(); i++) big[i] = uint8_t(i * 7 + 3);
+		W data;
+		data.u32(uint32_t(big.size()));
+		data.raw(big);
+		W map;
+		map.pad(16 + 4 + 2 + 2);
+		map.u16(28);
+		map.u16(28 + 2 + 8 + 12);
+		map.u16(0);
+		map.u32(fourCC("DATA")); map.u16(0); map.u16(2 + 8);
+		map.u16(77); map.u16(0xFFFF); map.u8(0); map.u8(0); map.u16(0); map.u32(0);
+		W fork;
+		fork.u32(256);
+		fork.u32(uint32_t(256 + data.size()));
+		fork.u32(uint32_t(data.size()));
+		fork.u32(uint32_t(map.size()));
+		fork.pad(256 - 16);
+		fork.raw(data.b);
+		fork.raw(map.b);
+		Bytes damaged(fork.b.begin(), fork.b.begin() + 0x10000);
+		const char marker[] = { '\x01', 's', 'r', 'c' };
+		damaged.insert(damaged.end(), marker, marker + 4);
+		damaged.insert(damaged.end(), fork.b.begin() + 0x10000, fork.b.end());
+		ResourceFork marked;
+		CHECK(marked.parse(damaged, error));
+		const Resource *res = marked.find(fourCC("DATA"), 77);
+		CHECK(res && res->data == big);
+	}
+
 	/* A shifted map (eight extra data bytes without updated header
 	 * lengths) is recovered by its header copy. */
 	{

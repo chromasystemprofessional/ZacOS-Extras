@@ -857,6 +857,14 @@ bool handleOpcode(Reader &r, int opcode, bool v2, PictState &st, QImage &image, 
 		drew = true;
 		return true;
 	}
+	case 0x002C: case 0x002D: case 0x002E:
+	case 0x002F: case 0x0024: case 0x0025: case 0x0026: case 0x0027: {
+		/* fontName, lineJustify, glyphState and reserved opcodes: a
+		 * word data length followed by that many bytes. */
+		const int length = r.u16();
+		if (!r.ok) return false;
+		return r.skip(length);
+	}
 	case 0x0030: case 0x0031: case 0x0032: case 0x0033: case 0x0034:
 	case 0x0035: case 0x0036: case 0x0037:
 	case 0x0040: case 0x0041: case 0x0042: case 0x0043: case 0x0044:
@@ -978,14 +986,41 @@ bool handleOpcode(Reader &r, int opcode, bool v2, PictState &st, QImage &image, 
 		const int size = r.u16();
 		return r.skip(size);
 	}
+	case 0x0092: case 0x0093: case 0x0094: case 0x0095:
+	case 0x0096: case 0x0097: case 0x009C: case 0x009D:
+	case 0x009E: case 0x009F: case 0x00A2: case 0x00A3:
+	case 0x00A4: case 0x00A5: case 0x00A6: case 0x00A7:
+	case 0x00A8: case 0x00A9: case 0x00AA: case 0x00AB:
+	case 0x00AC: case 0x00AD: case 0x00AE: case 0x00AF: {
+		const int length = r.u16();
+		if (!r.ok) return false;
+		return r.skip(length);
+	}
 	case 0x00FF: // OpEndPic
 		return true;
 	default:
 		break;
 	}
+	if (opcode >= 0x00B0 && opcode <= 0x00CF) {
+		return true; /* reserved, no data */
+	}
+	if (opcode >= 0x00D0 && opcode <= 0x00FE) {
+		const quint32 length = r.u32();
+		if (!r.ok) return false;
+		return r.skip(length);
+	}
 	if (opcode >= 0x0100 && opcode <= 0x7FFF) {
 		// Appendix A: opcode $nnXX carries 2 * nn bytes of data.
 		return r.skip(2 * (opcode >> 8));
+	}
+	if (opcode >= 0x8000 && opcode <= 0x80FF) {
+		return true; /* reserved, no data */
+	}
+	if ((opcode >= 0x8100 && opcode <= 0x81FF) || opcode == 0x8200
+			|| opcode == 0x8201 || opcode == 0xFFFF) {
+		const quint32 length = r.u32();
+		if (!r.ok) return false;
+		return r.skip(length);
 	}
 	return r.fail(QString("unsupported PICT opcode 0x%1").arg(opcode, 4, 16, QChar('0')));
 }

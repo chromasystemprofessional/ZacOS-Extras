@@ -12,13 +12,37 @@ constexpr size_t kMaxResources = 32768;
 
 bool ResourceFork::parse(const Bytes &fork, std::string &error) {
 	m_resources.clear();
-	const Reader r(fork);
+	/* Some copies of classic resource forks have a four-byte "\x01src"
+	 * marker inserted after every 64K of the original stream. Remove those
+	 * markers so resource data crossing a 64K boundary stays intact. */
+	Bytes cleaned;
+	const Bytes *source = &fork;
+	if (fork.size() > 0x10004 && std::memcmp(fork.data() + 0x10000, "\x01src", 4) == 0) {
+		cleaned.reserve(fork.size());
+		size_t at = 0, original = 0;
+		while (at < fork.size()) {
+			if (original > 0 && original % 0x10000 == 0 && at + 4 <= fork.size()
+					&& std::memcmp(fork.data() + at, "\x01src", 4) == 0) {
+				at += 4;
+			}
+			if (at >= fork.size()) break;
+			cleaned.push_back(fork[at++]);
+			original++;
+		}
+		source = &cleaned;
+	}
+	const Reader r(*source);
 	if (r.size() < 16) {
 		error = "The resource fork is too short.";
 		return false;
 	}
 	const uint32_t dataOffset = r.u32(0), mapOffset = r.u32(4);
-	const uint32_t declaredDataLength = r.u32(8), declaredMapLength = r.u32(12);
+	const uint32_t declaredDataLength = r.u32(8);
+	uint32_t declaredMapLength = r.u32(12);
+	if (mapOffset <= r.size() && declaredMapLength > r.size() - mapOffset) {
+		const uint32_t available = uint32_t(r.size() - mapOffset);
+		if (available >= 30) declaredMapLength = available;
+	}
 	const auto mapPlausible = [&](size_t start, size_t length) {
 		if (start < 28 || length < 30 || start > r.size() || length > r.size() - start) return false;
 		const Reader m = r.sub(start, length);

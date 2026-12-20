@@ -146,6 +146,38 @@ int main(int argc, char **argv) {
 				}
 			}
 		}
+		/* QuickDraw font/glyph/reserved opcodes before the bitmap are skipped. */
+		const QByteArray red = makeRedPict();
+		QByteArray withExtras(512, '\0');
+		putPict16(withExtras, 0);
+		putPictRect(withExtras, 0, 0, 2, 2);
+		withExtras.append(char(0x00));
+		withExtras.append(char(0x11));
+		withExtras.append(char(0x02));
+		withExtras.append(char(0xFF));
+		putPict16(withExtras, 0x0C00);
+		withExtras.append(QByteArray(24, '\0'));
+		putPict16(withExtras, 0x002C);
+		putPict16(withExtras, 4);
+		putPict16(withExtras, 21);
+		withExtras.append(char(1));
+		withExtras.append('A');
+		putPict16(withExtras, 0x002E);
+		putPict16(withExtras, 8);
+		withExtras.append(QByteArray(8, '\0'));
+		putPict16(withExtras, 0x002D);
+		putPict16(withExtras, 8);
+		withExtras.append(QByteArray(8, '\0'));
+		putPict16(withExtras, 0x0092);
+		putPict16(withExtras, 4);
+		withExtras.append(QByteArray(4, '\0'));
+		withExtras.append(red.mid(552));
+		QString extraError;
+		const QImage extras = decodePict(withExtras, &extraError);
+		CHECK(extras.size() == QSize(2, 2));
+		if (extras.size() == QSize(2, 2)) {
+			CHECK((extras.pixel(0, 0) & 0xFFFFFF) == 0xFF0000);
+		}
 	}
 
 	/* HyperCard sends startUp once to the first visible stack at launch

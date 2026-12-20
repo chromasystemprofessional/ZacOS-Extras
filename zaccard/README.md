@@ -439,18 +439,22 @@ at a local copy (test `zaccard-render`).
   names and points as no-ops; `start`/`stop using` are accepted, as is
   screen locking. `choose` switches ZacCard's tool. `doMenu` drives a
   stack's own menu and the common built-in card commands.
-- `picture` decodes PICT v1/v2 bitmaps, indexed and direct-colour PixMaps,
+- `picture` decodes PICT v1/v2 bitmaps, indexed and direct-colour PixMaps
+  (including font-name, line-justify, glyph-state and reserved opcodes),
   and edited pictures are encoded as direct-colour v2 PICTs; AddColor
   pictures draw resources and files with scaling and transparency, while
-  animated/vector-only PICT nuances remain simplified. `open` cannot launch
-  classic Mac applications.
+  animated/QuickTime-only PICT nuances remain simplified. `open` cannot
+  launch classic Mac applications.
 - Saved pictures are written uncompressed, so an edited stack can be larger
   than HyperCard's own. Round-trip through ZacCard is tested; opening a
   saved stack in HyperCard 2.4.1 itself has not been checked here.
 - Damaged resource forks whose map/data split is offset (some classic
   shared-folder copies, including the New Features AddColor XCMD and Color
   Tools PICT/AddColor resources) are recovered by finding the map header
-  copy and tolerating small inter-resource shifts.
+  copy and tolerating small inter-resource shifts. Copies with the
+  four-byte `\x01src` marker inserted after every 64K of the original
+  stream are cleaned first, so resources crossing a 64K boundary stay
+  intact (all Color Tools and New Features PICTs decode).
 - The standard HyperCard icons that Home uses are built in; application
   icons outside that set still lay out without the icon.
 - Font stand-ins:
