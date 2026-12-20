@@ -2262,6 +2262,8 @@ struct Engine::Impl {
 		if (prop == "commandkey" || prop == "optionkey" || prop == "shiftkey") {
 			return host.modifierDown(prop) ? "down" : "up";
 		}
+		std::string painted;
+		if (host.paintProperty(prop, painted)) return painted;
 		if (kQuietGlobals.count(prop)) return "false"; /* not changed here */
 		fail("Can't understand " + quoted("the " + prop) + ".");
 	}
@@ -2848,7 +2850,9 @@ struct Engine::Impl {
 			return Flow::Normal;
 		}
 		if (name == "reset") {
-			c.pos = c.t.size(); /* menus have nothing to reset */
+			if (c.accept("paint")) host.resetPaintProperties();
+			c.pos = c.t.size(); /* menus and printing have nothing to reset */
+			e.m_result = "";
 			return Flow::Normal;
 		}
 		if (name == "close") {
@@ -3776,6 +3780,7 @@ struct Engine::Impl {
 			if (prop == "blindtyping") { e.m_blindTyping = truth(full); return; }
 			if (prop == "powerkeys") { e.m_powerKeys = truth(full); return; }
 			if (prop == "textarrows") { e.m_textArrows = truth(full); return; }
+			if (host.setPaintProperty(prop, full)) return;
 			if (kQuietGlobals.count(prop)) return;
 			fail("ZacCard can't set the " + prop + " yet.");
 		}

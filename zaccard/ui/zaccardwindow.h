@@ -237,6 +237,9 @@ public:
 	void typeText(const std::string &text, bool commandKey) override;
 	void flash(int times) override;
 	void setVisualEffects(const std::vector<zaccard::hypertalk::VisualEffect> &effects) override;
+	bool paintProperty(const std::string &name, std::string &value) override;
+	bool setPaintProperty(const std::string &name, const std::string &value) override;
+	void resetPaintProperties() override;
 	void dial(const std::string &number, bool modem,
 		const std::string &modemCommands) override;
 	std::string exportPaint(const std::string &fileName) override;

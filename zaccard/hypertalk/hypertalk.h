@@ -289,6 +289,16 @@ public:
 	virtual void setVisualEffects(const std::vector<VisualEffect> &effects) {
 		(void)effects;
 	}
+	/* HyperCard's painting properties (`pattern`, `brush`, `lineSize`, ...). */
+	virtual bool paintProperty(const std::string &name, std::string &value) {
+		(void)name; (void)value;
+		return false;
+	}
+	virtual bool setPaintProperty(const std::string &name, const std::string &value) {
+		(void)name; (void)value;
+		return false;
+	}
+	virtual void resetPaintProperties() {}
 	/* `dial number [with modem [commands]]`. */
 	virtual void dial(const std::string &number, bool modem,
 			const std::string &modemCommands) {

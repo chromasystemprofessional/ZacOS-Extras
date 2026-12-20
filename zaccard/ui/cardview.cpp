@@ -633,25 +633,88 @@ MaskedBitmap *CardView::paintBitmap() {
 	return bitmap;
 }
 
+void CardView::stampPixel(MaskedBitmap *bitmap, int x, int y, bool erase) {
+	if (!bitmap || x < 0 || y < 0 || x >= bitmap->width || y >= bitmap->height) return;
+	const size_t at = size_t(y) * size_t(bitmap->width) + size_t(x);
+	if (erase) {
+		bitmap->image[at] = 0;
+		/* A card picture is transparent where erased, so the
+		 * background shows through; a background picture goes white. */
+		bitmap->mask[at] = m_paintBackground ? 1 : 0;
+	} else {
+		bitmap->image[at] = 1;
+		bitmap->mask[at] = 1;
+	}
+}
+
+bool CardView::patternBit(int x, int y) const {
+	const int pattern = std::clamp(m_window->renderState().pattern, 1, 40);
+	const auto &rows = m_window->stack().patterns[size_t(pattern - 1)];
+	bool any = false;
+	for (int row = 0; row < 8; row++) {
+		if (rows[size_t(row)] != 0) { any = true; break; }
+	}
+	uint8_t byte = 0;
+	const int py = ((y % 8) + 8) % 8;
+	if (any) byte = rows[size_t(py)];
+	else if (pattern == 12) byte = 0xFF;
+	else if (pattern == 22) byte = (py & 1) ? 0xAA : 0x55;
+	const int px = ((x % 8) + 8) % 8;
+	return (byte & (0x80 >> px)) != 0;
+}
+
+void CardView::fillPolygonPattern(const std::vector<QPoint> &points, bool erase) {
+	if (points.size() < 3) return;
+	MaskedBitmap *bitmap = paintBitmap();
+	if (!bitmap) return;
+	int minY = bitmap->height - 1, maxY = 0;
+	for (const QPoint &point : points) {
+		minY = std::min(minY, point.y());
+		maxY = std::max(maxY, point.y());
+	}
+	minY = std::max(0, minY);
+	maxY = std::min(bitmap->height - 1, maxY);
+	std::vector<double> crossings;
+	for (int y = minY; y <= maxY; y++) {
+		crossings.clear();
+		for (size_t i = 0; i < points.size(); i++) {
+			const QPoint &a = points[i], &b = points[(i + 1) % points.size()];
+			if ((a.y() <= y && b.y() > y) || (b.y() <= y && a.y() > y)) {
+				const double t = double(y - a.y()) / double(b.y() - a.y());
+				crossings.push_back(a.x() + t * (b.x() - a.x()));
+			}
+		}
+		std::sort(crossings.begin(), crossings.end());
+		for (size_t i = 0; i + 1 < crossings.size(); i += 2) {
+			const int x0 = std::max(0, int(std::ceil(crossings[i])));
+			const int x1 = std::min(bitmap->width - 1, int(std::floor(crossings[i + 1])));
+			for (int x = x0; x <= x1; x++) {
+				if (!erase && !patternBit(x, y)) continue;
+				stampPixel(bitmap, x, y, erase);
+			}
+		}
+	}
+	m_window->renderer().invalidatePicture(editLayer().bitmapId);
+}
+
 void CardView::plot(int x, int y, bool erase) {
 	Layer &layer = editLayer();
 	MaskedBitmap *bitmap = paintBitmap();
 	if (!bitmap) return;
-	const int radius = (m_paintTool == Tool::Brush || m_paintTool == Tool::Eraser) ? 1 : 0;
+	const RenderState &state = m_window->renderState();
+	int radius = 0;
+	if (m_paintTool == Tool::Brush || m_paintTool == Tool::Eraser) {
+		if (state.brush > 24) radius = 3;
+		else if (state.brush > 12) radius = 2;
+		else if (state.brush > 4) radius = 1;
+	} else if (m_paintTool != Tool::Pencil && m_paintTool != Tool::Spray) {
+		radius = state.lineSize / 2;
+	}
 	for (int dy = -radius; dy <= radius; dy++) {
 		for (int dx = -radius; dx <= radius; dx++) {
 			const int px = x + dx, py = y + dy;
-			if (px < 0 || py < 0 || px >= bitmap->width || py >= bitmap->height) continue;
-			const size_t at = size_t(py) * size_t(bitmap->width) + size_t(px);
-			if (erase) {
-				bitmap->image[at] = 0;
-				/* A card picture is transparent where erased, so the
-				 * background shows through; a background picture goes white. */
-				bitmap->mask[at] = m_paintBackground ? 1 : 0;
-			} else {
-				bitmap->image[at] = 1;
-				bitmap->mask[at] = 1;
-			}
+			if (m_paintTool == Tool::Brush && !erase && !patternBit(px, py)) continue;
+			stampPixel(bitmap, px, py, erase);
 		}
 	}
 	m_window->renderer().invalidatePicture(layer.bitmapId);
@@ -671,11 +734,53 @@ void CardView::line(int x0, int y0, int x1, int y1, bool erase) {
 }
 
 void CardView::shape(int x0, int y0, int x1, int y1, Tool tool, bool erase) {
+	const RenderState &state = m_window->renderState();
+	if (state.centered && (tool == Tool::Rectangle || tool == Tool::RoundRect
+			|| tool == Tool::Oval)) {
+		x0 = 2 * x0 - x1;
+		y0 = 2 * y0 - y1;
+	}
 	if (tool == Tool::Line) {
 		line(x0, y0, x1, y1, erase);
 		return;
 	}
+	if (tool == Tool::RegularPolygon) {
+		const int sides = std::max(3, state.polySides == 0 ? 64 : state.polySides);
+		double cx = x0, cy = y0, radius = std::hypot(double(x1 - x0), double(y1 - y0));
+		if (!state.centered) {
+			cx = (x0 + x1) / 2.0;
+			cy = (y0 + y1) / 2.0;
+			radius = std::max(1.0, std::hypot(double(x1 - x0), double(y1 - y0)) / 2.0);
+		}
+		std::vector<QPoint> points;
+		for (int i = 0; i < sides; i++) {
+			const double angle = -3.141592653589793 / 2.0
+				+ 2.0 * 3.141592653589793 * i / sides;
+			points.push_back(QPoint(int(std::lround(cx + radius * std::cos(angle))),
+				int(std::lround(cy + radius * std::sin(angle)))));
+		}
+		if (state.filled) fillPolygonPattern(points, erase);
+		for (int i = 0; i < sides; i++) {
+			const QPoint &a = points[size_t(i)], &b = points[size_t((i + 1) % sides)];
+			line(a.x(), a.y(), b.x(), b.y(), erase);
+		}
+		return;
+	}
 	if (tool == Tool::Rectangle) {
+		if (state.filled) {
+			MaskedBitmap *bitmap = paintBitmap();
+			if (bitmap) {
+				const int left = std::min(x0, x1), right = std::max(x0, x1);
+				const int top = std::min(y0, y1), bottom = std::max(y0, y1);
+				for (int y = std::max(0, top); y <= std::min(bitmap->height - 1, bottom); y++) {
+					for (int x = std::max(0, left); x <= std::min(bitmap->width - 1, right); x++) {
+						if (!erase && !patternBit(x, y)) continue;
+						stampPixel(bitmap, x, y, erase);
+					}
+				}
+				m_window->renderer().invalidatePicture(editLayer().bitmapId);
+			}
+		}
 		line(x0, y0, x1, y0, erase);
 		line(x1, y0, x1, y1, erase);
 		line(x1, y1, x0, y1, erase);
@@ -686,6 +791,26 @@ void CardView::shape(int x0, int y0, int x1, int y1, Tool tool, bool erase) {
 		const int left = std::min(x0, x1), right = std::max(x0, x1);
 		const int top = std::min(y0, y1), bottom = std::max(y0, y1);
 		const int radius = std::max(1, std::min({ 10, (right - left) / 2, (bottom - top) / 2 }));
+		if (state.filled) {
+			MaskedBitmap *bitmap = paintBitmap();
+			if (bitmap) {
+				for (int y = std::max(0, top); y <= std::min(bitmap->height - 1, bottom); y++) {
+					for (int x = std::max(0, left); x <= std::min(bitmap->width - 1, right); x++) {
+						bool inside = true;
+						const int cx = x < left + radius ? left + radius
+							: x > right - radius ? right - radius : x;
+						const int cy = y < top + radius ? top + radius
+							: y > bottom - radius ? bottom - radius : y;
+						if (cx != x || cy != y) {
+							inside = (x - cx) * (x - cx) + (y - cy) * (y - cy) <= radius * radius;
+						}
+						if (!inside || (!erase && !patternBit(x, y))) continue;
+						stampPixel(bitmap, x, y, erase);
+					}
+				}
+				m_window->renderer().invalidatePicture(editLayer().bitmapId);
+			}
+		}
 		line(left + radius, top, right - radius, top, erase);
 		line(left + radius, bottom, right - radius, bottom, erase);
 		line(left, top + radius, left, bottom - radius, erase);
@@ -720,6 +845,20 @@ void CardView::shape(int x0, int y0, int x1, int y1, Tool tool, bool erase) {
 		const double cx = (left + right) / 2.0, cy = (top + bottom) / 2.0;
 		const double rx = std::max((right - left) / 2.0, 0.5);
 		const double ry = std::max((bottom - top) / 2.0, 0.5);
+		if (state.filled) {
+			MaskedBitmap *bitmap = paintBitmap();
+			if (bitmap) {
+				for (int y = std::max(0, top); y <= std::min(bitmap->height - 1, bottom); y++) {
+					for (int x = std::max(0, left); x <= std::min(bitmap->width - 1, right); x++) {
+						const double dx = (x - cx) / rx, dy = (y - cy) / ry;
+						if (dx * dx + dy * dy > 1.0) continue;
+						if (!erase && !patternBit(x, y)) continue;
+						stampPixel(bitmap, x, y, erase);
+					}
+				}
+				m_window->renderer().invalidatePicture(editLayer().bitmapId);
+			}
+		}
 		for (int x = left; x <= right; x++) {
 			const double t = (x - cx) / rx;
 			const int y = int(std::lround(cy + ry * std::sqrt(std::max(0.0, 1.0 - t * t))));
@@ -791,6 +930,9 @@ void CardView::finishPolygon() {
 		m_paintBackground = m_polygonBackground;
 		m_paintTool = Tool::Line;
 		m_paintErase = false;
+		if (m_window->renderState().filled && m_polygon.size() > 2) {
+			fillPolygonPattern(m_polygon, false);
+		}
 		for (size_t i = 1; i < m_polygon.size(); i++) {
 			line(m_polygon[i - 1].x(), m_polygon[i - 1].y(), m_polygon[i].x(), m_polygon[i].y(), false);
 		}
@@ -865,6 +1007,7 @@ bool CardView::paintPress(QPoint pos, Tool tool) {
 	if (m_hasSelection) clearSelection();
 	m_window->beginUndo("Paint");
 	RenderState &state = m_window->renderState();
+	if (state.grid) pos = QPoint((pos.x() / 8) * 8, (pos.y() / 8) * 8);
 	m_paintTool = tool;
 	m_paintErase = tool == Tool::Eraser;
 	m_paintBackground = state.editBackground;
@@ -897,6 +1040,7 @@ bool CardView::paintPress(QPoint pos, Tool tool) {
 
 void CardView::paintMove(QPoint pos) {
 	if (!m_painting) return;
+	if (m_window->renderState().grid) pos = QPoint((pos.x() / 8) * 8, (pos.y() / 8) * 8);
 	if (m_paintTool == Tool::Spray) {
 		spray(pos.x(), pos.y(), m_paintErase);
 	} else if (m_paintTool == Tool::Pencil || m_paintTool == Tool::Brush ||
@@ -1062,10 +1206,6 @@ void CardView::mousePressEvent(QMouseEvent *e) {
 	}
 	if (tool == Tool::Polygon) {
 		polygonPress(pos);
-		return;
-	}
-	if (tool == Tool::RegularPolygon) {
-		regularPolygon(pos);
 		return;
 	}
 	if (tool == Tool::Select || tool == Tool::Lasso) {

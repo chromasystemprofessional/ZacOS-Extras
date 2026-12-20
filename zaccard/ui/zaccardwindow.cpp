@@ -1451,6 +1451,74 @@ void ZacCardWindow::setVisualEffects(const std::vector<VisualEffect> &effects) {
 	m_visualEffects = effects;
 }
 
+bool ZacCardWindow::paintProperty(const std::string &rawName, std::string &value) {
+	const std::string name = lowerAscii(rawName);
+	if (name == "pattern") value = std::to_string(m_state.pattern);
+	else if (name == "brush") value = std::to_string(m_state.brush);
+	else if (name == "linesize") value = std::to_string(m_state.lineSize);
+	else if (name == "filled") value = m_state.filled ? "true" : "false";
+	else if (name == "centered") value = m_state.centered ? "true" : "false";
+	else if (name == "grid") value = m_state.grid ? "true" : "false";
+	else if (name == "multiple") value = m_state.multiple ? "true" : "false";
+	else if (name == "multispace") value = std::to_string(m_state.multiSpace);
+	else if (name == "polysides") value = std::to_string(m_state.polySides);
+	else if (name == "dragspeed") value = std::to_string(m_state.dragSpeed);
+	else return false;
+	return true;
+}
+
+bool ZacCardWindow::setPaintProperty(const std::string &rawName, const std::string &value) {
+	const std::string name = lowerAscii(rawName);
+	double n = 0;
+	const bool numeric = toNumber(value, n);
+	if (name == "pattern") {
+		if (numeric) m_state.pattern = std::clamp(int(n), 1, 40);
+	} else if (name == "brush") {
+		if (numeric) m_state.brush = std::clamp(int(n), 1, 32);
+	} else if (name == "linesize") {
+		if (numeric) m_state.lineSize = std::clamp(int(n), 1, 8);
+	} else if (name == "multispace") {
+		if (numeric) m_state.multiSpace = std::clamp(int(n), 1, 100);
+	} else if (name == "polysides") {
+		if (numeric) {
+			const int sides = int(n);
+			m_state.polySides = sides == 0 ? 0 : std::clamp(sides, 3, 50);
+		}
+	} else if (name == "dragspeed") {
+		if (numeric) m_state.dragSpeed = std::max(0, int(n));
+	} else if (name == "filled") {
+		bool b = false;
+		if (parseBool(value, b)) m_state.filled = b;
+	} else if (name == "centered") {
+		bool b = false;
+		if (parseBool(value, b)) m_state.centered = b;
+	} else if (name == "grid") {
+		bool b = false;
+		if (parseBool(value, b)) m_state.grid = b;
+	} else if (name == "multiple") {
+		bool b = false;
+		if (parseBool(value, b)) m_state.multiple = b;
+	} else {
+		return false;
+	}
+	refresh();
+	return true;
+}
+
+void ZacCardWindow::resetPaintProperties() {
+	m_state.pattern = 12;
+	m_state.brush = 8;
+	m_state.lineSize = 1;
+	m_state.filled = false;
+	m_state.centered = false;
+	m_state.grid = false;
+	m_state.multiple = false;
+	m_state.multiSpace = 1;
+	m_state.polySides = 4;
+	m_state.dragSpeed = 0;
+	refresh();
+}
+
 void ZacCardWindow::typeText(const std::string &text, bool commandKey) {
 	if (commandKey) {
 		if (text.empty()) return;

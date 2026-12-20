@@ -78,6 +78,9 @@ private:
 	zaccard::Layer &editLayer();
 	zaccard::MaskedBitmap *paintBitmap();
 	void plot(int x, int y, bool erase);
+	void stampPixel(zaccard::MaskedBitmap *bitmap, int x, int y, bool erase);
+	bool patternBit(int x, int y) const;
+	void fillPolygonPattern(const std::vector<QPoint> &points, bool erase);
 	void line(int x0, int y0, int x1, int y1, bool erase);
 	void shape(int x0, int y0, int x1, int y1, zaccard::Tool tool, bool erase);
 	void bucket(int x, int y, bool erase);

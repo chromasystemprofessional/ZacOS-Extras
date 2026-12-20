@@ -229,6 +229,10 @@ at a local copy (test `zaccard-render`).
     the card or (Edit > Background) the background. Select and Lasso make a
     pixel selection; drag it to move it, Cut/Copy/Paste it, Delete to clear
     it, or Escape to drop it.
+  - Paint properties (`pattern`, `brush`, `lineSize`, `filled`, `centered`,
+    `grid`, `polySides`, `multiple`, `multiSpace`, `dragSpeed`) are readable
+    and settable; `reset paint` restores defaults. Filled shapes and brushes
+    use the stack's 8×8 patterns.
   - Button and Field tools: drag out a new part, move it, double-click for
     an editable Info box (name, style, icon, family, rectangle, font, text
     size/style/alignment, flags, script, field text), Delete to remove it,
@@ -333,7 +337,12 @@ at a local copy (test `zaccard-render`).
 
 ## Known gaps
 
-- Painting has one-pixel lines and no patterns or custom brushes.
+- Painting supports the HyperCard `pattern`, `brush`, `lineSize`, `filled`,
+  `centered`, `grid`, `polySides`, `multiSpace`, `multiple`, `dragSpeed` and
+  `reset paint` painting properties, with pattern-filled shapes, thicker
+  lines and snap-to-grid. Brush shapes use size classes rather than all 32
+  sprites; `multiple`/`multiSpace` and `dragSpeed` are accepted as settings
+  but don't repeat shapes or throttle scripted drags.
 - `open` can open stacks and PICT files and read text files. It cannot
   launch classic Macintosh applications or documents with a particular Mac
   application; self-running Farallon MediaTracks tutorial applications show

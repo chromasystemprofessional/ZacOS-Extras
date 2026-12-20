@@ -1055,6 +1055,81 @@ int main(int argc, char **argv) {
 			CHECK(paintBit(50, 40));
 			CHECK(!paintBit(100, 150));
 		}
+		/* HyperCard painting properties control patterns, thickness, fill,
+		 * centering and regular polygons; reset paint restores defaults. */
+		CHECK(blank->runMessageBox("set the pattern to 12").ok);
+		CHECK(blank->runMessageBox("set the brush to 16").ok);
+		CHECK(blank->runMessageBox("set the lineSize to 6").ok);
+		CHECK(blank->runMessageBox("set the filled to true").ok);
+		CHECK(blank->runMessageBox("set the centered to true").ok);
+		CHECK(blank->runMessageBox("set the grid to true").ok);
+		CHECK(blank->runMessageBox("set the multiple to true").ok);
+		CHECK(blank->runMessageBox("set the multiSpace to 4").ok);
+		CHECK(blank->runMessageBox("set the polySides to 6").ok);
+		CHECK(blank->runMessageBox("set the dragSpeed to 100").ok);
+		CHECK(blank->runMessageBox("the pattern").value == "12");
+		CHECK(blank->runMessageBox("the brush").value == "16");
+		CHECK(blank->runMessageBox("the lineSize").value == "6");
+		CHECK(blank->runMessageBox("the filled").value == "true");
+		CHECK(blank->runMessageBox("the centered").value == "true");
+		CHECK(blank->runMessageBox("the grid").value == "true");
+		CHECK(blank->runMessageBox("the multiple").value == "true");
+		CHECK(blank->runMessageBox("the multiSpace").value == "4");
+		CHECK(blank->runMessageBox("the polySides").value == "6");
+		CHECK(blank->runMessageBox("the dragSpeed").value == "100");
+		CHECK(blank->runMessageBox("reset paint").ok);
+		CHECK(blank->runMessageBox("the pattern").value == "12");
+		CHECK(blank->runMessageBox("the brush").value == "8");
+		CHECK(blank->runMessageBox("the lineSize").value == "1");
+		CHECK(blank->runMessageBox("the filled").value == "false");
+		CHECK(blank->runMessageBox("the centered").value == "false");
+		CHECK(blank->runMessageBox("the grid").value == "false");
+		CHECK(blank->runMessageBox("the polySides").value == "4");
+		CHECK(blank->runMessageBox("set the pattern to 12").ok);
+		CHECK(blank->runMessageBox("set the filled to true").ok);
+		CHECK(blank->runMessageBox("choose rectangle tool").ok);
+		CHECK(blank->runMessageBox("drag from 10,70 to 40,90").ok);
+		auto filledBitmap = blank->stack().bitmaps.find(cardBitmap);
+		CHECK(filledBitmap != blank->stack().bitmaps.end());
+		if (filledBitmap != blank->stack().bitmaps.end()) {
+			CHECK(filledBitmap->second.image[80 * 320 + 20] == 1);
+		}
+		CHECK(blank->runMessageBox("set the pattern to 1").ok);
+		CHECK(blank->runMessageBox("drag from 60,70 to 90,90").ok);
+		filledBitmap = blank->stack().bitmaps.find(cardBitmap);
+		if (filledBitmap != blank->stack().bitmaps.end()) {
+			CHECK(filledBitmap->second.image[80 * 320 + 70] == 0);
+			CHECK(filledBitmap->second.image[70 * 320 + 60] == 1);
+		}
+		CHECK(blank->runMessageBox("reset paint").ok);
+		CHECK(blank->runMessageBox("set the lineSize to 6").ok);
+		CHECK(blank->runMessageBox("choose line tool").ok);
+		CHECK(blank->runMessageBox("drag from 120,100 to 180,100").ok);
+		filledBitmap = blank->stack().bitmaps.find(cardBitmap);
+		if (filledBitmap != blank->stack().bitmaps.end()) {
+			CHECK(filledBitmap->second.image[103 * 320 + 150] == 1);
+		}
+		CHECK(blank->runMessageBox("reset paint").ok);
+		CHECK(blank->runMessageBox("set the centered to true").ok);
+		CHECK(blank->runMessageBox("choose rectangle tool").ok);
+		CHECK(blank->runMessageBox("drag from 250,80 to 270,90").ok);
+		filledBitmap = blank->stack().bitmaps.find(cardBitmap);
+		if (filledBitmap != blank->stack().bitmaps.end()) {
+			CHECK(filledBitmap->second.image[80 * 320 + 230] == 1);
+			CHECK(filledBitmap->second.image[80 * 320 + 250] == 0);
+		}
+		CHECK(blank->runMessageBox("reset paint").ok);
+		CHECK(blank->runMessageBox("set the centered to true").ok);
+		CHECK(blank->runMessageBox("set the filled to true").ok);
+		CHECK(blank->runMessageBox("set the polySides to 4").ok);
+		CHECK(blank->runMessageBox("choose regular polygon tool").ok);
+		CHECK(blank->runMessageBox("drag from 120,140 to 140,140").ok);
+		filledBitmap = blank->stack().bitmaps.find(cardBitmap);
+		if (filledBitmap != blank->stack().bitmaps.end()) {
+			CHECK(filledBitmap->second.image[140 * 320 + 120] == 1);
+			CHECK(filledBitmap->second.image[125 * 320 + 135] == 0);
+		}
+		CHECK(blank->runMessageBox("reset paint").ok);
 		ZacCardWindow::setTool(Tool::Browse);
 
 		/* Drag out a button, undo and redo it, move it, and delete it. */

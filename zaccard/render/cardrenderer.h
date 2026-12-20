@@ -50,6 +50,17 @@ struct RenderState {
 	/* Color/ink layer produced by a 68k XCMD helper (ColorizeHC and
 	 * friends).  White pixels are transparent; card ink stays on top. */
 	QImage externalOverlay;
+	/* HyperCard painting properties. */
+	int pattern = 12;
+	int brush = 8;
+	int lineSize = 1;
+	bool filled = false;
+	bool centered = false;
+	bool grid = false;
+	bool multiple = false;
+	int multiSpace = 1;
+	int polySides = 4;
+	int dragSpeed = 0;
 };
 
 class CardRenderer {
