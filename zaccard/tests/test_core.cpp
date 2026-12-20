@@ -208,6 +208,27 @@ static void testResources() {
 	Bytes truncated = buildResourceFork();
 	truncated.resize(truncated.size() - 20);
 	CHECK(!bad.parse(truncated, error));
+	/* A shifted map (eight extra data bytes without updated header
+	 * lengths) is recovered by its header copy. */
+	{
+		const Bytes base = buildResourceFork();
+		const size_t declaredMap = 256 + 132;
+		Bytes map(base.begin() + ptrdiff_t(declaredMap), base.end());
+		for (size_t i = 0; i < 16; i++) map[i] = base[i];
+		W data;
+		data.raw(Bytes(base.begin() + 256, base.begin() + ptrdiff_t(declaredMap)));
+		for (char c : std::string("2.4.1")) data.u8(uint8_t(c));
+		data.u8('\r'); data.u8('\n');
+		Bytes shifted;
+		for (size_t i = 0; i < 16; i++) shifted.push_back(base[i]);
+		shifted.resize(256, 0);
+		shifted.insert(shifted.end(), data.b.begin(), data.b.end());
+		shifted.insert(shifted.end(), map.begin(), map.end());
+		ResourceFork recovered;
+		CHECK(recovered.parse(shifted, error));
+		const Resource *again = recovered.find(fourCC("ICON"), 128);
+		CHECK(again && again->name == "Box" && again->data.size() == 128);
+	}
 }
 
 static uint16_t crc16(const uint8_t *data, size_t length) {

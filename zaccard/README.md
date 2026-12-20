@@ -403,8 +403,6 @@ at a local copy (test `zaccard-render`).
   Editor and Color Paint/PICT editor UI is simplified, while the AddColor
   scripting database, PICT display/previews and color-redraw transitions
   work.
-- The New Features stack's AddColor XCMD resource isn't loaded; its
-  `addColor` commands are handled natively.
 - Native Message Watcher/Variable Watcher windows are implemented, but
   interactive breakpoint stepping/pausing is not: `debug checkpoint` is a
   no-op and the `debugger`, `messageWatcher`, `variableWatcher` and
@@ -421,6 +419,10 @@ at a local copy (test `zaccard-render`).
 - Saved pictures are written uncompressed, so an edited stack can be larger
   than HyperCard's own. Round-trip through ZacCard is tested; opening a
   saved stack in HyperCard 2.4.1 itself has not been checked here.
+- Damaged resource forks whose map/data split is offset (some classic
+  shared-folder copies, including the New Features AddColor XCMD and Color
+  Tools PICT/AddColor resources) are recovered by finding the map header
+  copy and tolerating small inter-resource shifts.
 - The standard HyperCard icons that Home uses are built in; application
   icons outside that set still lay out without the icon.
 - Font stand-ins:

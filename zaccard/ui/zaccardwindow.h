@@ -237,7 +237,7 @@ public:
 	void typeText(const std::string &text, bool commandKey) override;
 	void flash(int times) override;
 	void keyCommand(const std::string &command, const std::string &arg) override;
-	bool tracingMessages() const override { return true; }
+	bool tracingMessages() const override { return m_messageWatcher != nullptr; }
 	bool tracingVariables() const override { return true; }
 	void traceMessage(const zaccard::hypertalk::ObjectRef &target,
 		const std::string &message, const std::vector<std::string> &args,
