@@ -251,7 +251,8 @@ at a local copy (test `zaccard-render`).
     `enable`/`disable` for buttons and menu items.
   - Object references chain with `of` as in the handbook (page 400):
     `bg fld "Paths" of cd "Stacks" of bg "Paths"`, and background-field
-    contents follow the named card. `the number of this card` and
+    contents follow the named card; fields and properties in another open
+    stack window resolve too. `the number of this card` and
     `the number of this bg` give positions; `the stacks` lists open stacks
     frontmost first; `the menus` and `there is a menu` see the real menu bar.
   - The Home stack's menu calls (`create menu`, `menuItem` check marks,
@@ -318,10 +319,7 @@ at a local copy (test `zaccard-render`).
   can color a selected button or field directly. The rest of Apple's
   Color Tools editor (picture editing, temporary previews, transitions)
   and color PICT objects in the AddColor database are still missing.
-- Object references can name another card or background in the same open
-  stack, but not an object in a different stack (Home's `of stack "Home"`
-  works while Home is the current stack). The New Features stack's AddColor
-  XCMD is not loaded.
+- The New Features stack's AddColor XCMD is not loaded.
 - No script debugger, tracing or variable watcher (scripts are edited and
   checked in the Info boxes). The remaining HyperTalk commands are
   `edit`, `drag`, `type`, `dial`, `flash`, `palette`, `export`,
@@ -345,9 +343,8 @@ at a local copy (test `zaccard-render`).
   - Otherwise Nimbus fonts; metrics differ slightly from the originals.
 - HyperTalk gaps:
   - `visual` effects are accepted but not shown.
-  - An object reference can reach another card or background in the current
-    stack, not an object in a different stack. `go home`, `go help` and
-    `go stack "name"` do open other stacks.
+  - `go home`, `go help` and `go stack "name"` open other stacks; object
+    references reach cards, backgrounds and parts in other open stacks.
   - Most built-in commands can't be intercepted by handlers (`doMenu` can).
   - Unsupported commands say so in an error.
 - Not supported: Private Access stacks, launching classic Mac applications,

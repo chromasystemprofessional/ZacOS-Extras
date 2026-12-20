@@ -1531,6 +1531,17 @@ Part *ZacCardWindow::findPart(const ObjectRef &ref, Layer **layerOut) {
 /* ---- hypertalk::Host ---- */
 
 ObjectRef ZacCardWindow::parent(const ObjectRef &o) {
+	if (o.stackWindow != 0 && o.stackWindow != m_windowId) {
+		for (ZacCardWindow *w : s_windows) {
+			if (w->m_windowId != o.stackWindow) continue;
+			ObjectRef local = o;
+			local.stackWindow = 0;
+			ObjectRef p = w->parent(local);
+			if (p.valid()) p.stackWindow = o.stackWindow;
+			return p;
+		}
+		return {};
+	}
 	switch (o.kind) {
 	case ObjectRef::Kind::Button:
 	case ObjectRef::Kind::Field:
@@ -2248,6 +2259,16 @@ bool ZacCardWindow::setProperty(const ObjectRef &o, const std::string &rawName, 
 }
 
 std::string ZacCardWindow::text(const ObjectRef &o) {
+	if (o.stackWindow != 0 && o.stackWindow != m_windowId) {
+		for (ZacCardWindow *w : s_windows) {
+			if (w->m_windowId == o.stackWindow) {
+				ObjectRef local = o;
+				local.stackWindow = 0;
+				return w->text(local);
+			}
+		}
+		return {};
+	}
 	const Part *p = findPart(o);
 	if (!p) return {};
 	const Card &context = cardForRef(o);
@@ -2256,6 +2277,17 @@ std::string ZacCardWindow::text(const ObjectRef &o) {
 }
 
 void ZacCardWindow::setText(const ObjectRef &o, const std::string &t) {
+	if (o.stackWindow != 0 && o.stackWindow != m_windowId) {
+		for (ZacCardWindow *w : s_windows) {
+			if (w->m_windowId == o.stackWindow) {
+				ObjectRef local = o;
+				local.stackWindow = 0;
+				w->setText(local, t);
+				return;
+			}
+		}
+		return;
+	}
 	const Part *p = findPart(o);
 	if (!p) return;
 	Card &context = cardForRef(o);

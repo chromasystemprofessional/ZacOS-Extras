@@ -656,6 +656,33 @@ int main(int argc, char **argv) {
 		}
 	}
 
+	/* Object references reach fields in another open stack window. */
+	{
+		const QString objAPath = dir.path() + "/CrossObjA.stack";
+		const QString objBPath = dir.path() + "/CrossObjB.stack";
+		for (const QString &filePath : { objAPath, objBPath }) {
+			const Bytes data = buildStack();
+			QFile file(filePath);
+			CHECK(file.open(QIODevice::WriteOnly));
+			file.write(reinterpret_cast<const char *>(data.data()), qint64(data.size()));
+			file.close();
+		}
+		ZacCardWindow *objA = ZacCardWindow::open(objAPath);
+		ZacCardWindow *objB = objA ? ZacCardWindow::open(objBPath) : nullptr;
+		CHECK(objA != nullptr && objB != nullptr);
+		if (objA && objB) {
+			CHECK(objB->runMessageBox("put bg fld \"Title\" of cd 1 of stack \"CrossObjA\" into msg").ok);
+			CHECK(MessageBox::instance()->text() == "First card");
+			CHECK(objB->runMessageBox("put \"From B\" into bg fld \"Title\" of cd 1 of stack \"CrossObjA\"").ok);
+			CHECK(objA->runMessageBox("put bg fld \"Title\" into msg").ok);
+			CHECK(MessageBox::instance()->text() == "From B");
+			objB->close();
+			QApplication::processEvents();
+			objA->close();
+			QApplication::processEvents();
+		}
+	}
+
 	/* Going to another stack by name sends closeStack with the target's
 	 * path in `the destination`, then restores the current stack path. */
 	{
