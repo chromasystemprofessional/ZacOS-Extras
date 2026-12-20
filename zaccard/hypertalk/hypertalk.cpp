@@ -2278,6 +2278,10 @@ struct Engine::Impl {
 		if (prop == "commandkey" || prop == "optionkey" || prop == "shiftkey") {
 			return host.modifierDown(prop) ? "down" : "up";
 		}
+		if (prop == "debugger") return e.m_debugger;
+		if (prop == "messagewatcher") return e.m_messageWatcher;
+		if (prop == "variablewatcher") return e.m_variableWatcher;
+		if (prop == "tracedelay") return std::to_string(e.m_traceDelay);
 		std::string printed;
 		if (host.printProperty(prop, printed)) return printed;
 		std::string painted;
@@ -4133,6 +4137,14 @@ struct Engine::Impl {
 				return;
 			}
 			if (host.setPaintProperty(prop, full)) return;
+			if (prop == "debugger") { e.m_debugger = full.empty() ? "ScriptEditor" : full; return; }
+			if (prop == "messagewatcher") { e.m_messageWatcher = full; return; }
+			if (prop == "variablewatcher") { e.m_variableWatcher = full; return; }
+			if (prop == "tracedelay") {
+				double n = 0;
+				if (toNumber(full, n)) e.m_traceDelay = std::max(0, int(n));
+				return;
+			}
 			if (kQuietGlobals.count(prop)) return;
 			fail("ZacCard can't set the " + prop + " yet.");
 		}

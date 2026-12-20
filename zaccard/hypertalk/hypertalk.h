@@ -548,6 +548,10 @@ private:
 	bool m_blindTyping = false;
 	bool m_powerKeys = false;
 	bool m_textArrows = false;
+	std::string m_debugger = "ScriptEditor";
+	std::string m_messageWatcher = "MessageWatcher";
+	std::string m_variableWatcher = "VariableWatcher";
+	int m_traceDelay = 0;
 	/* The last Select command's field, line and text (handbook p. 752). */
 	ObjectRef m_selectionPart;
 	int m_selectionLine = 0;

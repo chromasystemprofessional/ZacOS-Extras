@@ -400,14 +400,15 @@ at a local copy (test `zaccard-render`).
   work.
 - The New Features stack's AddColor XCMD resource isn't loaded; its
   `addColor` commands are handled natively.
-- No script debugger, tracing or variable watcher (scripts are edited and
-  checked in the Info boxes); `edit script of object` opens the object's
-  Info box for its script. `palette` opens the native Super Grouper and
-  Window Manager palettes and accepts other palette names and points as
-  no-ops; `debug checkpoint` is accepted as a no-op without a debugger,
-  `start`/`stop using` are accepted, as is screen locking. `choose` switches
-  ZacCard's tool. `doMenu` drives a stack's own menu and the common built-in
-  card commands.
+- No interactive script-debugger or watcher windows are drawn (scripts
+  are edited and checked in the Info boxes); the `debugger`,
+  `messageWatcher`, `variableWatcher` and `traceDelay` properties keep
+  their values, and `debug checkpoint` is a no-op. `edit script of object`
+  opens the object's Info box for its script. `palette` opens the native
+  Super Grouper and Window Manager palettes and accepts other palette
+  names and points as no-ops; `start`/`stop using` are accepted, as is
+  screen locking. `choose` switches ZacCard's tool. `doMenu` drives a
+  stack's own menu and the common built-in card commands.
 - `picture` decodes PICT v1/v2 bitmaps, indexed and direct-colour PixMaps;
   AddColor pictures draw resources and files with scaling and transparency,
   while animated/vector-only PICT nuances remain simplified. `open` cannot
