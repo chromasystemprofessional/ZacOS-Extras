@@ -9,8 +9,10 @@
 #include "xcmd.h"
 
 #include <QApplication>
+#include <QBuffer>
 #include <QCheckBox>
 #include <QClipboard>
+#include <QColorDialog>
 #include <QCloseEvent>
 #include <QCursor>
 #include <QDebug>
@@ -20,6 +22,7 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -33,7 +36,9 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenuBar>
+#include <QMouseEvent>
 #include <QPainter>
+#include <QPlainTextEdit>
 #include <QPrintDialog>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -44,7 +49,13 @@
 #include <QSpinBox>
 #include <QStandardPaths>
 #include <QStorageInfo>
+#include <QTextLayout>
+#include <QTextOption>
 #include <QVBoxLayout>
+#include <thread>
+#include <chrono>
+#include <QDate>
+#include <QTime>
 #include <QWindow>
 #include <algorithm>
 #include <cctype>
@@ -192,6 +203,58 @@ std::string styleString(uint8_t bits) {
 	return s.empty() ? "plain" : s;
 }
 
+uint8_t parseStyleBits(const std::string &value) {
+	const std::string l = lowerAscii(value);
+	if (l.empty() || l == "plain") return 0;
+	uint8_t bits = 0;
+	if (l.find("bold") != std::string::npos) bits |= StyleBold;
+	if (l.find("italic") != std::string::npos) bits |= StyleItalic;
+	if (l.find("underline") != std::string::npos) bits |= StyleUnderline;
+	if (l.find("outline") != std::string::npos) bits |= StyleOutline;
+	if (l.find("shadow") != std::string::npos) bits |= StyleShadow;
+	if (l.find("condense") != std::string::npos) bits |= StyleCondense;
+	if (l.find("extend") != std::string::npos) bits |= StyleExtend;
+	return bits;
+}
+
+/* Print pages are laid out at 72 dpi in points (US Letter). */
+constexpr int kPrintPageWidth = 612, kPrintPageHeight = 792;
+
+QRect printAreaForMargins(const std::string &margins) {
+	std::vector<int> v;
+	if (parseInts(margins, v) && v.size() == 4) {
+		const int w = std::max(1, kPrintPageWidth - v[0] - v[2]);
+		const int h = std::max(1, kPrintPageHeight - v[1] - v[3]);
+		return QRect(std::max(0, v[0]), std::max(0, v[1]), w, h);
+	}
+	return QRect(0, 0, kPrintPageWidth, kPrintPageHeight);
+}
+
+void drawPrintText(QPainter &p, const QRect &area, const std::string &text,
+		const QFont &font, int lineHeight, int align) {
+	if (area.width() <= 0 || area.height() <= 0 || text.empty()) return;
+	QString s = toQString(text);
+	s.replace('\r', '\n');
+	QTextLayout layout(s, font);
+	QTextOption option;
+	option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+	option.setAlignment(align == 1 ? Qt::AlignHCenter : align == 2 ? Qt::AlignRight : Qt::AlignLeft);
+	layout.setTextOption(option);
+	layout.beginLayout();
+	const int step = std::max(1, lineHeight);
+	qreal y = area.top();
+	while (true) {
+		QTextLine line = layout.createLine();
+		if (!line.isValid()) break;
+		line.setLineWidth(area.width());
+		line.setPosition(QPointF(area.left(), y));
+		y += step;
+		if (y > area.bottom() + step) break;
+	}
+	layout.endLayout();
+	layout.draw(&p, QPointF(0, 0));
+}
+
 void erasePart(Stack &stack, Layer &layer, int id, bool background) {
 	layer.parts.erase(std::remove_if(layer.parts.begin(), layer.parts.end(),
 		[id](const Part &part) { return part.id == id; }), layer.parts.end());
@@ -325,7 +388,8 @@ static QString siblingHomePath(const QString &path) {
 	return {};
 }
 
-ZacCardWindow *ZacCardWindow::open(const QString &path, bool show, bool library) {
+ZacCardWindow *ZacCardWindow::open(const QString &path, bool show, bool library,
+		const QString &password) {
 	/* Already open: bring it forward, as HyperCard did.  A library load
 	 * reuses an open stack without disturbing which window is in front. */
 	const QString canonical = QFileInfo(path).canonicalFilePath();
@@ -340,9 +404,39 @@ ZacCardWindow *ZacCardWindow::open(const QString &path, bool show, bool library)
 	}
 	MacFile info;
 	std::string error;
-	std::unique_ptr<Stack> stack = openStackFile(QFile::encodeName(path).toStdString(), info, error);
+	std::unique_ptr<Stack> stack;
+	std::string supplied = fromQString(password);
+	bool havePassword = !password.isEmpty();
+	const bool suppliedByCaller = havePassword;
+	int promptCount = 0;
+	for (;;) {
+		stack = openStackFile(QFile::encodeName(path).toStdString(), info, error,
+			havePassword ? &supplied : nullptr);
+		if (stack) break;
+		const bool needsPassword = error.find("password") != std::string::npos
+			|| error.find("Password") != std::string::npos;
+		if (!needsPassword) break;
+		if (havePassword) {
+			if (suppliedByCaller) break;
+			if (!library) Alert::ask("The password wasn't correct.", "OK", QString());
+			havePassword = false;
+			if (++promptCount >= 3) break;
+		}
+		if (library) break;
+		bool ok = false;
+		const QString entered = QInputDialog::getText(QApplication::activeWindow(), "Password",
+			"This stack is password-protected. Enter its password:", QLineEdit::Password,
+			QString(), &ok);
+		if (!ok) {
+			error = "Password entry was cancelled.";
+			stack.reset();
+			break;
+		}
+		supplied = fromQString(entered);
+		havePassword = true;
+	}
 	if (!stack) {
-		if (!library) {
+		if (!library && error != "Password entry was cancelled.") {
 			Alert::ask(QString("The stack “%1” couldn't be opened. %2")
 				.arg(QFileInfo(path).fileName(), QString::fromStdString(error)), "OK", QString());
 		}
@@ -781,12 +875,27 @@ void ZacCardWindow::buildMenus() {
 	objects->addAction("New Button", this, [this] { newPart(true); });
 	objects->addAction("New Field", this, [this] { newPart(false); });
 	objects->addAction("New Background", this, [this] { newBackground(); });
+	objects->addSeparator();
+	objects->addAction("Patterns", QKeySequence("Shift+Tab"), this, [this] {
+		if (m_patternsPalette && m_patternsPalette->isVisible()) {
+			m_patternsPalette->hide();
+		} else {
+			ensurePatternsPalette();
+			updatePatternsPalette();
+			m_patternsPalette->show();
+			m_patternsPalette->raise();
+		}
+	});
+	objects->addAction("Edit Pattern…", this, [this] { editPattern(m_state.pattern); });
 
 	QMenu *color = menuBar()->addMenu("Color");
 	color->addAction("Open Color Tools", this, [this] { showAddColorPalette(); });
 	color->addAction("Close Color Tools", this, [this] {
 		if (m_addColorPalette) m_addColorPalette->hide();
 		m_addColorActive = false;
+		m_addColorTarget = ObjectRef();
+		m_addColorObject = {};
+		updateAddColorPalette();
 	});
 	QAction *overlay = color->addAction("Color Overlay");
 	overlay->setCheckable(true);
@@ -835,6 +944,9 @@ void ZacCardWindow::undo() {
 		m_current = std::max(0, int(m_stack->cards.size()) - 1);
 	}
 	m_renderer.clearCache();
+	m_addColorTarget = ObjectRef();
+	m_addColorObject = {};
+	updateAddColorPalette();
 	m_state.selectedPart = 0;
 	m_state.fieldScroll.clear();
 	touch();
@@ -857,6 +969,9 @@ void ZacCardWindow::redo() {
 		m_current = std::max(0, int(m_stack->cards.size()) - 1);
 	}
 	m_renderer.clearCache();
+	m_addColorTarget = ObjectRef();
+	m_addColorObject = {};
+	updateAddColorPalette();
 	m_state.selectedPart = 0;
 	m_state.fieldScroll.clear();
 	touch();
@@ -1135,6 +1250,7 @@ void ZacCardWindow::compactStack() {
 
 void ZacCardWindow::protectStack() {
 	QDialog dialog(this);
+	dialog.setObjectName("protectStackDialog");
 	dialog.setWindowTitle("Protect Stack");
 	auto *layout = new QVBoxLayout(&dialog);
 	layout->addWidget(new QLabel("Protection is saved with the stack.", &dialog));
@@ -1150,6 +1266,25 @@ void ZacCardWindow::protectStack() {
 	layout->addWidget(remove);
 	layout->addWidget(abort);
 	layout->addWidget(peek);
+	layout->addWidget(new QLabel(m_stack->hasPassword
+		? "New password (leave blank to keep the current password):" : "Password:", &dialog));
+	auto *password = new QLineEdit(&dialog);
+	password->setObjectName("protectPassword");
+	password->setEchoMode(QLineEdit::Password);
+	layout->addWidget(password);
+	auto *confirm = new QLineEdit(&dialog);
+	confirm->setObjectName("protectConfirm");
+	confirm->setEchoMode(QLineEdit::Password);
+	confirm->setPlaceholderText("Confirm password");
+	layout->addWidget(confirm);
+	auto *privateAccess = new QCheckBox("Private Access (encrypt stack header)", &dialog);
+	privateAccess->setObjectName("protectPrivate");
+	privateAccess->setChecked(m_stack->privateAccess);
+	layout->addWidget(privateAccess);
+	auto *removePassword = new QCheckBox("Remove password", &dialog);
+	removePassword->setObjectName("protectRemovePassword");
+	removePassword->setVisible(m_stack->hasPassword);
+	layout->addWidget(removePassword);
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
 	QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
 	QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
@@ -1157,11 +1292,32 @@ void ZacCardWindow::protectStack() {
 	if (dialog.exec() != QDialog::Accepted) {
 		return;
 	}
+	const QString newPassword = password->text();
+	if (newPassword != confirm->text()) {
+		Alert::ask("The passwords don't match.", "OK", QString());
+		return;
+	}
+	const bool removePw = removePassword->isChecked();
+	const bool privateOn = privateAccess->isChecked();
+	if (privateOn && newPassword.isEmpty()
+			&& (removePw || !m_stack->hasPassword || m_stack->privateAccessKey == 0)) {
+		Alert::ask("Private Access needs a password. Enter a new password to turn it on.",
+			"OK", QString());
+		return;
+	}
 	beginUndo("Protect Stack");
 	m_stack->cantModify = modify->isChecked();
 	m_stack->cantDelete = remove->isChecked();
 	m_stack->cantAbort = abort->isChecked();
 	m_stack->cantPeek = peek->isChecked();
+	if (removePw) {
+		setStackPassword(*m_stack, "", false);
+	} else if (!newPassword.isEmpty()) {
+		setStackPassword(*m_stack, fromQString(newPassword), privateOn);
+	} else if (!privateOn && m_stack->privateAccess) {
+		m_stack->privateAccess = false;
+		m_stack->privateAccessKey = 0;
+	}
 	touch();
 }
 
@@ -1207,17 +1363,545 @@ void ZacCardWindow::printCards(bool all) {
 	}
 }
 
+namespace {
+std::string findReportTemplateName(const PrintSettings &settings, const std::string &wanted) {
+	for (const auto &[id, name] : settings.templateRefs) {
+		if (lowerAscii(name) == lowerAscii(wanted)) return name;
+	}
+	return {};
+}
+}
+
+std::string ZacCardWindow::beginPrinting(bool report, bool withDialog,
+		const std::string &templateName) {
+	PrintJob job;
+	job.active = true;
+	job.report = report;
+	job.withDialog = withDialog;
+	if (report) {
+		std::string chosen = templateName;
+		if (chosen.empty() && !m_lastReportTemplate.empty()) chosen = m_lastReportTemplate;
+		if (chosen.empty() && withDialog) {
+			const std::vector<std::pair<int, std::string>> &refs = m_stack->printSettings.templateRefs;
+			if (!refs.empty()) {
+				if (QGuiApplication::platformName() != "offscreen" && refs.size() > 1) {
+					QStringList names;
+					for (const auto &ref : refs) names << toQString(ref.second);
+					bool ok = false;
+					const QString picked = QInputDialog::getItem(this, "Print Report",
+						"Report template:", names, 0, false, &ok);
+					if (!ok) return "Cancel";
+					chosen = fromQString(picked);
+				} else {
+					chosen = refs.front().second;
+				}
+			}
+		}
+		if (!chosen.empty()) {
+			const std::string resolved = findReportTemplateName(m_stack->printSettings, chosen);
+			if (resolved.empty()) return "no such report template";
+			/* Confirm the template block exists too. */
+			bool haveBlock = false;
+			for (const auto &[id, name] : m_stack->printSettings.templateRefs) {
+				if (lowerAscii(name) == lowerAscii(resolved)
+						&& m_stack->reportTemplates.count(id)) { haveBlock = true; break; }
+			}
+			if (!haveBlock) return "no such report template";
+			m_lastReportTemplate = resolved;
+			job.templateName = resolved;
+		}
+	}
+	m_printJob = std::move(job);
+	return {};
+}
+
+void ZacCardWindow::appendPrintEntry(PrintJobEntry entry) {
+	const bool implicit = !m_printJob.active;
+	if (implicit) {
+		m_printJob = PrintJob{};
+		m_printJob.active = true;
+	}
+	m_printJob.entries.push_back(std::move(entry));
+	if (implicit) {
+		(void)endPrinting();
+	}
+}
+
+void ZacCardWindow::printCard(const ObjectRef &cardRef, bool hasRect,
+		int left, int top, int right, int bottom) {
+	if (cardRef.stackWindow != 0 && cardRef.stackWindow != m_windowId) {
+		for (ZacCardWindow *w : s_windows) {
+			if (w->m_windowId != cardRef.stackWindow) continue;
+			ObjectRef local = cardRef;
+			local.stackWindow = 0;
+			w->printCard(local, hasRect, left, top, right, bottom);
+			return;
+		}
+		return;
+	}
+	const int index = m_stack->cardIndexById(cardRef.layerId);
+	if (index < 0) return;
+	PrintJobEntry entry;
+	entry.kind = PrintJobEntry::Kind::Card;
+	entry.cardIndex = index;
+	entry.hasRect = hasRect;
+	entry.left = left; entry.top = top; entry.right = right; entry.bottom = bottom;
+	appendPrintEntry(std::move(entry));
+}
+
+void ZacCardWindow::printAllCards() {
+	const bool implicit = !m_printJob.active;
+	if (implicit) { m_printJob = PrintJob{}; m_printJob.active = true; }
+	for (int i = 0; i < int(m_stack->cards.size()); i++) {
+		PrintJobEntry entry;
+		entry.kind = PrintJobEntry::Kind::Card;
+		entry.cardIndex = i;
+		m_printJob.entries.push_back(std::move(entry));
+	}
+	if (implicit) (void)endPrinting();
+}
+
+void ZacCardWindow::printMarkedCards() {
+	const bool implicit = !m_printJob.active;
+	if (implicit) { m_printJob = PrintJob{}; m_printJob.active = true; }
+	for (int i = 0; i < int(m_stack->cards.size()); i++) {
+		if (!m_stack->cards[size_t(i)].marked) continue;
+		PrintJobEntry entry;
+		entry.kind = PrintJobEntry::Kind::Card;
+		entry.cardIndex = i;
+		m_printJob.entries.push_back(std::move(entry));
+	}
+	if (implicit) (void)endPrinting();
+}
+
+void ZacCardWindow::printNextCards(int count) {
+	if (count <= 0) return;
+	const int first = m_current;
+	const int last = std::min(int(m_stack->cards.size()), first + count);
+	const bool implicit = !m_printJob.active;
+	if (implicit) { m_printJob = PrintJob{}; m_printJob.active = true; }
+	for (int i = first; i < last; i++) {
+		PrintJobEntry entry;
+		entry.kind = PrintJobEntry::Kind::Card;
+		entry.cardIndex = i;
+		m_printJob.entries.push_back(std::move(entry));
+	}
+	if (implicit) (void)endPrinting();
+}
+
+void ZacCardWindow::printPart(const ObjectRef &partRef) {
+	if (partRef.stackWindow != 0 && partRef.stackWindow != m_windowId) {
+		for (ZacCardWindow *w : s_windows) {
+			if (w->m_windowId != partRef.stackWindow) continue;
+			ObjectRef local = partRef;
+			local.stackWindow = 0;
+			w->printPart(local);
+			return;
+		}
+		return;
+	}
+	const Part *found = findPart(partRef);
+	if (!found) return;
+	PrintJobEntry entry;
+	entry.kind = PrintJobEntry::Kind::Part;
+	entry.text = text(partRef);
+	entry.fontId = found->fontId;
+	if (auto it = m_stack->fonts.find(found->fontId); it != m_stack->fonts.end()) {
+		entry.fontName = it->second;
+	}
+	entry.textSize = found->textSize;
+	entry.textHeight = found->lineHeight > 0 ? found->lineHeight : found->textSize + 4;
+	entry.textStyle = found->textStyle;
+	entry.align = int(found->textAlign);
+	appendPrintEntry(std::move(entry));
+}
+
+void ZacCardWindow::printText(const std::string &text) {
+	PrintJobEntry entry;
+	entry.kind = PrintJobEntry::Kind::Text;
+	entry.text = text;
+	entry.fontName = m_printStyle.textFont;
+	entry.textSize = m_printStyle.textSize;
+	entry.textHeight = m_printStyle.textHeight;
+	entry.textStyle = m_printStyle.textStyle;
+	entry.align = m_printStyle.textAlign == "center" ? 1 : m_printStyle.textAlign == "right" ? 2 : 0;
+	appendPrintEntry(std::move(entry));
+}
+
+std::string ZacCardWindow::printFileWithApp(const std::string &file, const std::string &app) {
+	(void)file; (void)app;
+	return "Couldn't open that application.";
+}
+
+std::vector<QImage> ZacCardWindow::buildPrintPages() {
+	std::vector<QImage> pages;
+	if (!m_printJob.active) return pages;
+	if (m_printJob.report) {
+		const std::string name = m_printJob.templateName;
+		if (name.empty()) return pages;
+		int templateId = 0;
+		for (const auto &[id, refName] : m_stack->printSettings.templateRefs) {
+			if (lowerAscii(refName) == lowerAscii(name)) { templateId = id; break; }
+		}
+		auto it = m_stack->reportTemplates.find(templateId);
+		if (it == m_stack->reportTemplates.end()) return pages;
+		const ReportTemplate &tmpl = it->second;
+		const int marginLeft = std::max(0, tmpl.margins.left);
+		const int marginTop = std::max(0, tmpl.margins.top);
+		const int marginRight = std::max(0, tmpl.margins.right);
+		const int marginBottom = std::max(0, tmpl.margins.bottom);
+		const int usableW = std::max(1, kPrintPageWidth - marginLeft - marginRight);
+		const int usableH = std::max(1, kPrintPageHeight - marginTop - marginBottom);
+		const int cellW = std::max(1, tmpl.cellWidth > 0 ? tmpl.cellWidth : usableW);
+		const int cellH = std::max(1, tmpl.cellHeight > 0 ? tmpl.cellHeight : usableH);
+		const int gapH = std::max(0, tmpl.spacingHeight);
+		const int gapW = std::max(0, tmpl.spacingWidth);
+		const int cols = std::max(1, (usableW + gapW) / std::max(1, cellW + gapW));
+		const int rows = std::max(1, (usableH + gapH) / std::max(1, cellH + gapH));
+		const int perPage = std::max(1, cols * rows);
+		const bool leftToRight = (tmpl.flags & 0x100) != 0;
+		std::vector<PrintJobEntry> cardEntries;
+		for (const PrintJobEntry &entry : m_printJob.entries) {
+			if (entry.kind == PrintJobEntry::Kind::Card && entry.cardIndex >= 0) {
+				cardEntries.push_back(entry);
+			}
+		}
+		if (cardEntries.empty()) return pages;
+		const int pageCount = (int(cardEntries.size()) + perPage - 1) / perPage;
+		for (int pageNumber = 1; pageNumber <= pageCount; pageNumber++) {
+			QImage page(kPrintPageWidth, kPrintPageHeight, QImage::Format_RGB32);
+			page.fill(Qt::white);
+			QPainter p(&page);
+			p.setRenderHint(QPainter::Antialiasing, false);
+			/* Header with HyperCard's control characters. */
+			if (!tmpl.header.empty()) {
+				QString header;
+				for (unsigned char c : tmpl.header) {
+					if (c == 0x01) header += QDate::currentDate().toString(QStringLiteral("M/d/yy"));
+					else if (c == 0x02) header += QTime::currentTime().toString("h:mm AP");
+					else if (c == 0x03) header += fromQString(shortStackName());
+					else if (c == 0x04) header += QString::number(pageNumber);
+					else header += QString(QChar(macRomanToUnicode(c)));
+				}
+				if (!header.isEmpty()) {
+					const QFont hf = m_renderer.fontNamed(m_printStyle.textFont,
+						std::max(6, m_printStyle.textSize - 1), m_printStyle.textStyle);
+					p.setFont(hf);
+					p.setPen(Qt::black);
+					p.drawText(QRect(marginLeft, std::max(0, marginTop - 15), usableW, 14),
+						Qt::AlignLeft | Qt::AlignVCenter, header);
+				}
+			}
+			for (int index = 0; index < perPage; index++) {
+				const int entryIndex = (pageNumber - 1) * perPage + index;
+				if (entryIndex >= int(cardEntries.size())) break;
+				int col = 0, row = 0;
+				if (leftToRight) { col = index % cols; row = index / cols; }
+				else { col = index / rows; row = index % rows; }
+				const int cellX = marginLeft + col * (cellW + gapW);
+				const int cellY = marginTop + row * (cellH + gapH);
+				const QRect cellRect(cellX, cellY, cellW, cellH);
+				const PrintJobEntry &entry = cardEntries[size_t(entryIndex)];
+				p.save();
+				p.setClipRect(cellRect);
+				for (const ReportItem &item : tmpl.items) {
+					const QRect itemRect(cellX + item.rect.left, cellY + item.rect.top,
+						std::max(1, item.rect.width()), std::max(1, item.rect.height()));
+					const int savedCurrent = m_current;
+					m_current = std::clamp(entry.cardIndex, 0, int(m_stack->cards.size()) - 1);
+					const Result evaluated = item.content.empty() ? Result{} : m_engine.evaluate(item.content);
+					m_current = savedCurrent;
+					const std::string value = evaluated.ok ? evaluated.value : std::string();
+					const bool inverted = (item.flags & 0x0010) != 0;
+					if (inverted) p.fillRect(itemRect, Qt::black);
+					const std::string fontName = !item.font.empty() ? item.font : m_printStyle.textFont;
+					const int fontSize = item.textSize > 0 ? item.textSize : m_printStyle.textSize;
+					const int fontHeight = item.textHeight > 0 ? item.textHeight : m_printStyle.textHeight;
+					const uint8_t bits = item.textStyle ? uint8_t(item.textStyle >> 8) : m_printStyle.textStyle;
+					const QFont font = m_renderer.fontNamed(fontName, fontSize, bits);
+					p.setPen(inverted ? Qt::white : Qt::black);
+					const int align = item.textAlign == Align::Center ? 1 : item.textAlign == Align::Right ? 2 : 0;
+					drawPrintText(p, itemRect, value, font, fontHeight, align);
+					p.setPen(Qt::black);
+					if (item.flags & 0x0001) p.drawLine(itemRect.topLeft(), itemRect.topRight());
+					if (item.flags & 0x0008) p.drawLine(itemRect.topRight(), itemRect.bottomRight());
+					if (item.flags & 0x0004) p.drawLine(itemRect.bottomLeft(), itemRect.bottomRight());
+					if (item.flags & 0x0002) p.drawLine(itemRect.topLeft(), itemRect.bottomLeft());
+				}
+				p.restore();
+			}
+			p.end();
+			pages.push_back(std::move(page));
+		}
+		return pages;
+	}
+	const QRect area = printAreaForMargins(m_printStyle.margins);
+	for (const PrintJobEntry &entry : m_printJob.entries) {
+		QImage page(kPrintPageWidth, kPrintPageHeight, QImage::Format_RGB32);
+		page.fill(Qt::white);
+		QPainter p(&page);
+		if (entry.kind == PrintJobEntry::Kind::Card) {
+			if (entry.cardIndex < 0 || entry.cardIndex >= int(m_stack->cards.size())) { p.end(); continue; }
+			RenderState state;
+			QImage cardImage = m_renderer.render(entry.cardIndex, state);
+			if (entry.hasRect) {
+				const int left = std::clamp(std::min(entry.left, entry.right), 0, cardImage.width());
+				const int top = std::clamp(std::min(entry.top, entry.bottom), 0, cardImage.height());
+				const int right = std::clamp(std::max(entry.left, entry.right), left, cardImage.width());
+				const int bottom = std::clamp(std::max(entry.top, entry.bottom), top, cardImage.height());
+				cardImage = cardImage.copy(QRect(left, top, std::max(1, right - left), std::max(1, bottom - top)));
+			}
+			const QSize scaled = cardImage.size().scaled(area.size(), Qt::KeepAspectRatio);
+			const QRect target(area.center() - QPoint(scaled.width() / 2, scaled.height() / 2), scaled);
+			p.drawImage(target, cardImage);
+		} else {
+			const std::string fontName = entry.kind == PrintJobEntry::Kind::Part && !entry.fontName.empty()
+				? entry.fontName : (entry.kind == PrintJobEntry::Kind::Text ? m_printStyle.textFont : m_printStyle.textFont);
+			const QFont font = m_renderer.fontNamed(fontName, entry.textSize, entry.textStyle);
+			p.setPen(Qt::black);
+			drawPrintText(p, area, entry.text, font, entry.textHeight, entry.align);
+		}
+		p.end();
+		pages.push_back(std::move(page));
+	}
+	return pages;
+}
+
+std::string ZacCardWindow::endPrinting() {
+	if (!m_printJob.active) return {};
+	const std::vector<QImage> pages = buildPrintPages();
+	PrintJob job = std::move(m_printJob);
+	m_printJob = PrintJob{};
+	if (pages.empty()) return {};
+	const QString platform = QGuiApplication::platformName();
+	const QString outputFile = qEnvironmentVariable("ZACCARD_PRINT_FILE");
+	if (platform == "offscreen" && outputFile.isEmpty()) {
+		return {}; /* headless tests exercise the job without a printer */
+	}
+	QPrinter printer(QPrinter::HighResolution);
+	printer.setColorMode(QPrinter::Color);
+	if (!outputFile.isEmpty()) {
+		printer.setOutputFormat(QPrinter::PdfFormat);
+		printer.setOutputFileName(outputFile);
+	} else if (job.withDialog) {
+		QPrintDialog dialog(&printer, this);
+		dialog.setWindowTitle(job.report ? "Print Report" : "Print");
+		if (dialog.exec() != QDialog::Accepted) return "Cancel";
+	}
+	QPainter painter(&printer);
+	if (!painter.isActive()) return "The printer couldn't be opened.";
+	const QRect page = printer.pageLayout().paintRectPixels(printer.resolution());
+	for (size_t i = 0; i < pages.size(); i++) {
+		if (i > 0) printer.newPage();
+		const QImage &image = pages[i];
+		const QSize scaled = image.size().scaled(page.size(), Qt::KeepAspectRatio);
+		const QRect target(page.center() - QPoint(scaled.width() / 2, scaled.height() / 2), scaled);
+		painter.drawImage(target, image);
+	}
+	return {};
+}
+
+bool ZacCardWindow::printProperty(const std::string &name, std::string &value) {
+	if (name == "printmargins") value = m_printStyle.margins;
+	else if (name == "printtextalign") value = m_printStyle.textAlign;
+	else if (name == "printtextfont") value = m_printStyle.textFont;
+	else if (name == "printtextheight") value = std::to_string(m_printStyle.textHeight);
+	else if (name == "printtextsize") value = std::to_string(m_printStyle.textSize);
+	else if (name == "printtextstyle") value = styleString(m_printStyle.textStyle);
+	else return false;
+	return true;
+}
+
+bool ZacCardWindow::setPrintProperty(const std::string &name, const std::string &value,
+		std::string &error) {
+	if (name == "printmargins") {
+		std::vector<int> v;
+		if (!parseInts(value, v) || v.size() != 4) {
+			error = "Expected a rectangle for printMargins.";
+			return false;
+		}
+		std::string normalized = std::to_string(v[0]);
+		for (int i = 1; i < 4; i++) normalized += "," + std::to_string(v[i]);
+		m_printStyle.margins = normalized;
+		return true;
+	}
+	if (name == "printtextalign") {
+		const std::string l = lowerAscii(value);
+		if (l != "left" && l != "center" && l != "right") {
+			error = "Expected left, center or right for printTextAlign.";
+			return false;
+		}
+		m_printStyle.textAlign = l;
+		return true;
+	}
+	if (name == "printtextfont") {
+		m_printStyle.textFont = value;
+		return true;
+	}
+	if (name == "printtextheight" || name == "printtextsize") {
+		double number = 0;
+		if (!toNumber(value, number) || number < 1) {
+			error = "Expected a positive integer.";
+			return false;
+		}
+		if (name == "printtextheight") m_printStyle.textHeight = int(number);
+		else m_printStyle.textSize = int(number);
+		return true;
+	}
+	if (name == "printtextstyle") {
+		m_printStyle.textStyle = parseStyleBits(value);
+		return true;
+	}
+	error = "Unknown printing property.";
+	return false;
+}
+
+void ZacCardWindow::resetPrintProperties() {
+	m_printStyle = PrintStyleState{};
+}
+
+std::string ZacCardWindow::copyTemplate(const std::string &name, const std::string &stackName) {
+	int sourceId = 0;
+	std::string sourceName;
+	for (const auto &[id, refName] : m_stack->printSettings.templateRefs) {
+		if (lowerAscii(refName) == lowerAscii(name)) {
+			sourceId = id;
+			sourceName = refName;
+			break;
+		}
+	}
+	if (!sourceId || !m_stack->reportTemplates.count(sourceId)) return "no such report template";
+	ZacCardWindow *target = nullptr;
+	if (shortStackName().compare(toQString(stackName), Qt::CaseInsensitive) == 0
+			|| this->stackName().compare(toQString(stackName), Qt::CaseInsensitive) == 0) {
+		target = this;
+	}
+	if (!target) {
+		for (ZacCardWindow *w : s_windows) {
+			if (w != this && (w->shortStackName().compare(toQString(stackName), Qt::CaseInsensitive) == 0
+					|| w->stackName().compare(toQString(stackName), Qt::CaseInsensitive) == 0)) {
+				target = w;
+				break;
+			}
+		}
+	}
+	if (!target) {
+		const QString path = findStackFile(toQString(stackName));
+		if (!path.isEmpty()) target = ZacCardWindow::open(path);
+	}
+	if (!target) return "No such stack.";
+	ReportTemplate copied = m_stack->reportTemplates[sourceId];
+	copied.name = sourceName;
+	Stack &dest = *target->m_stack;
+	int destId = 0;
+	for (const auto &[id, refName] : dest.printSettings.templateRefs) {
+		if (lowerAscii(refName) == lowerAscii(sourceName)) { destId = id; break; }
+	}
+	if (destId && dest.reportTemplates.count(destId)) {
+		copied.id = destId;
+		dest.reportTemplates[destId] = std::move(copied);
+	} else {
+		for (int candidate = 0x4000; candidate < 0x7F00; candidate++) {
+			if (dest.blocks.count({ fourCC("PRFT"), candidate })) continue;
+			if (dest.reportTemplates.count(candidate)) continue;
+			if (dest.printSettings.id == candidate) continue;
+			destId = candidate;
+			break;
+		}
+		if (!destId) destId = 0x4F00;
+		copied.id = destId;
+		dest.reportTemplates[destId] = std::move(copied);
+		dest.printSettings.templateRefs.push_back({ destId, sourceName });
+	}
+	if (!dest.printSettings.id) {
+		for (int candidate = 0x4F00; candidate < 0x7F00; candidate++) {
+			if (dest.blocks.count({ fourCC("PRNT"), candidate })) continue;
+			if (dest.reportTemplates.count(candidate)) continue;
+			dest.printSettings.id = candidate;
+			break;
+		}
+	}
+	target->touch();
+	return {};
+}
+
+QImage ZacCardWindow::resolveColorPicture(const ColorObject &object, bool *isResource) const {
+	if (isResource) *isResource = false;
+	const auto resource = [&]() -> const Resource * {
+		if (object.picture.empty()) return nullptr;
+		const Resource *res = m_stack->resources.findNamed(fourCC("PICT"), object.picture);
+		if (!res) {
+			char *end = nullptr;
+			const long id = std::strtol(object.picture.c_str(), &end, 10);
+			if (end && *end == 0 && end != object.picture.c_str()) {
+				res = m_stack->resources.find(fourCC("PICT"), int(id));
+			}
+		}
+		return res;
+	};
+	const auto loadFile = [&]() -> QImage {
+		const QString path = resolveMacFile(toQString(object.picture));
+		if (path.isEmpty()) return {};
+		return loadPictureFile(path);
+	};
+	if (object.pictureFile) {
+		QImage file = loadFile();
+		if (!file.isNull()) return file;
+	}
+	if (const Resource *res = resource()) {
+		if (isResource) *isResource = true;
+		return decodePict(QByteArray(reinterpret_cast<const char *>(res->data.data()),
+			qsizetype(res->data.size())));
+	}
+	if (isResource) *isResource = false;
+	return loadFile();
+}
+
+void ZacCardWindow::syncColorState() {
+	if (m_stack->cards.empty() || m_stack->backgrounds.empty()) return;
+	const int cardId = card().id;
+	const int bgId = background().id;
+	auto cardIt = m_colorCardPreviews.find(cardId);
+	m_state.colorCardPreviews = cardIt == m_colorCardPreviews.end()
+		? std::vector<ColorObject>() : cardIt->second;
+	auto bgIt = m_colorBackgroundPreviews.find(bgId);
+	m_state.colorBackgroundPreviews = bgIt == m_colorBackgroundPreviews.end()
+		? std::vector<ColorObject>() : bgIt->second;
+	m_state.colorPictures.clear();
+	auto gather = [&](const std::vector<ColorObject> &objects) {
+		for (const ColorObject &object : objects) {
+			if (object.type != ColorObject::Type::Picture || object.picture.empty()) continue;
+			if (m_state.colorPictures.count(object.picture)) continue;
+			bool isResource = false;
+			QImage image = resolveColorPicture(object, &isResource);
+			if (!isResource && !image.isNull()) m_state.colorPictures[object.picture] = image;
+		}
+	};
+	if (auto it = m_stack->colorBackgrounds.find(bgId); it != m_stack->colorBackgrounds.end())
+		gather(it->second);
+	gather(m_state.colorBackgroundPreviews);
+	if (auto it = m_stack->colorCards.find(cardId); it != m_stack->colorCards.end())
+		gather(it->second);
+	gather(m_state.colorCardPreviews);
+}
+
 void ZacCardWindow::refresh() {
+	syncColorState();
 	m_view->refresh();
 }
 
 void ZacCardWindow::goToCard(int index, bool remember, bool closePrevious) {
 	if (index < 0 || index >= int(m_stack->cards.size()) || index == m_current) {
+		m_visualEffects.clear();
 		return;
 	}
 	if (m_view) {
 		m_view->commitFieldEdit();
 	}
+	const std::vector<VisualEffect> effects = std::move(m_visualEffects);
+	m_visualEffects.clear();
+	QImage oldImage;
+	if (!effects.empty() && m_view) oldImage = m_renderer.render(m_current, m_state);
 	const bool messages = !m_engine.messagesLocked();
 	const int fromBg = card().backgroundId;
 	const int toBg = m_stack->cards[size_t(index)].backgroundId;
@@ -1228,8 +1912,12 @@ void ZacCardWindow::goToCard(int index, bool remember, bool closePrevious) {
 	if (remember) {
 		m_history.push_back(card().id);
 		if (m_history.size() > 100) m_history.erase(m_history.begin());
+		m_forward.clear();
 	}
 	m_current = index;
+	m_addColorTarget = ObjectRef();
+	m_addColorObject = {};
+	updateAddColorPalette();
 	m_state.pressedPart = 0;
 	m_state.selectedPart = 0;
 	m_state.selectedFieldPart = 0;
@@ -1247,6 +1935,10 @@ void ZacCardWindow::goToCard(int index, bool remember, bool closePrevious) {
 	if (messages) {
 		if (fromBg != toBg) sendMessage(thisCard(), "openBackground", {}, true);
 		sendMessage(thisCard(), "openCard", {}, true);
+	}
+	if (!effects.empty() && m_view && !oldImage.isNull()) {
+		const QImage newImage = m_renderer.render(m_current, m_state);
+		m_view->playVisualEffects(effects, oldImage, newImage);
 	}
 	updateMenus();
 }
@@ -1323,11 +2015,392 @@ void ZacCardWindow::clickPosition(int &h, int &v) {
 	v = m_clickAt.y();
 }
 
+static bool paintOrSelectionTool(Tool tool) {
+	return tool != Tool::Browse && tool != Tool::Button && tool != Tool::Field;
+}
+
+std::string ZacCardWindow::exportPaint(const std::string &fileName) {
+	if (!paintOrSelectionTool(tool())) {
+		return "Choose a paint tool before exporting paint.";
+	}
+	const QString path = resolveTextFile(toQString(fileName), true);
+	if (path.isEmpty()) return "Can't create that file.";
+	QImage image;
+	if (m_state.editBackground) {
+		Stack copy = *m_stack;
+		Card &backgroundCard = copy.cards[size_t(m_current)];
+		backgroundCard.parts.clear();
+		backgroundCard.contents.clear();
+		backgroundCard.bitmapId = 0;
+		backgroundCard.showPict = false;
+		CardRenderer renderer(copy);
+		image = renderer.render(m_current, m_state);
+	} else {
+		image = m_renderer.render(m_current, m_state);
+	}
+	Bytes out(512 + 72 * 720, 0);
+	out[3] = 2; /* MacPaint 2.0 */
+	const int width = std::min(576, image.width());
+	const int height = std::min(720, image.height());
+	for (int y = 0; y < height; y++) {
+		for (int x = 0; x < width; x++) {
+			if (qGray(image.pixel(x, y)) < 128) {
+				out[size_t(512 + y * 72 + x / 8)] |= uint8_t(0x80 >> (x & 7));
+			}
+		}
+	}
+	QSaveFile file(path);
+	if (!file.open(QIODevice::WriteOnly)
+			|| file.write(reinterpret_cast<const char *>(out.data()), qint64(out.size()))
+				!= qint64(out.size())
+			|| !file.commit()) {
+		return "Error writing to file \"" + fileName + "\".";
+	}
+	return {};
+}
+
+std::string ZacCardWindow::importPaint(const std::string &fileName) {
+	if (!paintOrSelectionTool(tool())) {
+		return "Choose a paint tool before importing paint.";
+	}
+	const QString path = resolveTextFile(toQString(fileName), false);
+	if (path.isEmpty()) return "File not found.";
+	QFile file(path);
+	if (!file.open(QIODevice::ReadOnly)) return "Can't open that file.";
+	QString error;
+	if (!m_view || !m_view->importMacPaint(file.readAll(), error)) {
+		return fromQString(error.isEmpty() ? QString("Bad data in MacPaint file.") : error);
+	}
+	return {};
+}
+
+void ZacCardWindow::dial(const std::string &number, bool modem,
+		const std::string &modemCommands) {
+	(void)modemCommands;
+	if (modem) return; /* no serial modem backend; accepted without a dialer */
+	constexpr double kRate = 44100.0;
+	constexpr double kPi = 3.14159265358979323846;
+	static const double low[] = { 697.0, 770.0, 852.0, 941.0 };
+	static const double high[] = { 1209.0, 1336.0, 1477.0, 1633.0 };
+	Bytes pcm;
+	const auto tone = [&](double f1, double f2) {
+		const size_t n = size_t(kRate * 0.08);
+		for (size_t i = 0; i < n; i++) {
+			const double t = double(i) / kRate;
+			const double sample = 0.22 * (std::sin(2.0 * kPi * f1 * t)
+				+ std::sin(2.0 * kPi * f2 * t));
+			const int16_t value = int16_t(std::clamp(sample, -1.0, 1.0) * 32767.0);
+			for (int channel = 0; channel < 2; channel++) {
+				pcm.push_back(uint8_t(value & 0xFF));
+				pcm.push_back(uint8_t((value >> 8) & 0xFF));
+			}
+		}
+		pcm.resize(pcm.size() + size_t(kRate * 0.06) * 4, 0);
+	};
+	for (char ch : number) {
+		int row = -1, col = -1;
+		switch (ch) {
+		case '1': row = 0; col = 0; break;
+		case '2': row = 0; col = 1; break;
+		case '3': row = 0; col = 2; break;
+		case '4': row = 1; col = 0; break;
+		case '5': row = 1; col = 1; break;
+		case '6': row = 1; col = 2; break;
+		case '7': row = 2; col = 0; break;
+		case '8': row = 2; col = 1; break;
+		case '9': row = 2; col = 2; break;
+		case '*': row = 3; col = 0; break;
+		case '0': row = 3; col = 1; break;
+		case '#': row = 3; col = 2; break;
+		case 'A': case 'a': row = 0; col = 3; break;
+		case 'B': case 'b': row = 1; col = 3; break;
+		case 'C': case 'c': row = 2; col = 3; break;
+		case 'D': case 'd': row = 3; col = 3; break;
+		default: break;
+		}
+		if (row >= 0 && col >= 0) tone(low[row], high[col]);
+	}
+	if (pcm.empty()) return;
+	if (!m_audio) m_audio = std::make_unique<AudioOutput>();
+	m_audio->push(pcm);
+}
+
+void ZacCardWindow::flash(int times) {
+	if (m_view) m_view->flash(times);
+}
+
+void ZacCardWindow::setVisualEffects(const std::vector<VisualEffect> &effects) {
+	m_visualEffects = effects;
+}
+
+bool ZacCardWindow::paintProperty(const std::string &rawName, std::string &value) {
+	const std::string name = lowerAscii(rawName);
+	if (name == "pattern") value = std::to_string(m_state.pattern);
+	else if (name == "brush") value = std::to_string(m_state.brush);
+	else if (name == "linesize") value = std::to_string(m_state.lineSize);
+	else if (name == "filled") value = m_state.filled ? "true" : "false";
+	else if (name == "centered") value = m_state.centered ? "true" : "false";
+	else if (name == "grid") value = m_state.grid ? "true" : "false";
+	else if (name == "multiple") value = m_state.multiple ? "true" : "false";
+	else if (name == "multispace") value = std::to_string(m_state.multiSpace);
+	else if (name == "polysides") value = std::to_string(m_state.polySides);
+	else if (name == "dragspeed") value = std::to_string(m_state.dragSpeed);
+	else if (name == "textfont") value = m_state.textFont;
+	else if (name == "textsize") value = std::to_string(m_state.textSize);
+	else if (name == "textstyle") value = styleString(m_state.textStyle);
+	else if (name == "textalign") value = kAlign[int(m_state.textAlign)];
+	else if (name == "textheight") value = std::to_string(m_state.textHeight);
+	else return false;
+	return true;
+}
+
+bool ZacCardWindow::setPaintProperty(const std::string &rawName, const std::string &value) {
+	const std::string name = lowerAscii(rawName);
+	double n = 0;
+	const bool numeric = toNumber(value, n);
+	if (name == "pattern") {
+		if (numeric) m_state.pattern = std::clamp(int(n), 1, 40);
+	} else if (name == "brush") {
+		if (numeric) m_state.brush = std::clamp(int(n), 1, 32);
+	} else if (name == "linesize") {
+		if (numeric) m_state.lineSize = std::clamp(int(n), 1, 8);
+	} else if (name == "multispace") {
+		if (numeric) m_state.multiSpace = std::clamp(int(n), 1, 100);
+	} else if (name == "polysides") {
+		if (numeric) {
+			const int sides = int(n);
+			m_state.polySides = sides == 0 ? 0 : std::clamp(sides, 3, 50);
+		}
+	} else if (name == "dragspeed") {
+		if (numeric) m_state.dragSpeed = std::max(0, int(n));
+	} else if (name == "textfont") {
+		m_state.textFont = value;
+	} else if (name == "textsize") {
+		if (numeric) m_state.textSize = std::clamp(int(n), 1, 127);
+	} else if (name == "textstyle") {
+		m_state.textStyle = parseStyleBits(value);
+	} else if (name == "textalign") {
+		const std::string l = lowerAscii(value);
+		if (l == "left") m_state.textAlign = Align::Left;
+		else if (l == "center") m_state.textAlign = Align::Center;
+		else if (l == "right") m_state.textAlign = Align::Right;
+	} else if (name == "textheight") {
+		if (numeric) m_state.textHeight = std::max(m_state.textSize, int(n));
+	} else if (name == "filled") {
+		bool b = false;
+		if (parseBool(value, b)) m_state.filled = b;
+	} else if (name == "centered") {
+		bool b = false;
+		if (parseBool(value, b)) m_state.centered = b;
+	} else if (name == "grid") {
+		bool b = false;
+		if (parseBool(value, b)) m_state.grid = b;
+	} else if (name == "multiple") {
+		bool b = false;
+		if (parseBool(value, b)) m_state.multiple = b;
+	} else {
+		return false;
+	}
+	refresh();
+	return true;
+}
+
+void ZacCardWindow::resetPaintProperties() {
+	m_state.pattern = 12;
+	m_state.brush = 8;
+	m_state.lineSize = 1;
+	m_state.filled = false;
+	m_state.centered = false;
+	m_state.grid = false;
+	m_state.multiple = false;
+	m_state.multiSpace = 1;
+	m_state.polySides = 4;
+	m_state.dragSpeed = 0;
+	m_state.textFont = "Geneva";
+	m_state.textSize = 12;
+	m_state.textStyle = 0;
+	m_state.textAlign = Align::Left;
+	m_state.textHeight = 16;
+	refresh();
+}
+
+void ZacCardWindow::triggerMenuShortcut(const std::string &key) {
+	if (key.empty()) return;
+	const QKeySequence wanted(QString("Ctrl+") + QString::fromStdString(key).toUpper());
+	std::function<bool(QMenu *)> triggerMenu = [&](QMenu *menu) {
+		for (QAction *action : menu->actions()) {
+			if (action->isSeparator() || !action->isEnabled()) continue;
+			if (action->menu() && triggerMenu(action->menu())) return true;
+			if (!action->shortcut().isEmpty() && action->shortcut() == wanted) {
+				action->trigger();
+				return true;
+			}
+		}
+		return false;
+	};
+	for (QAction *action : menuBar()->actions()) {
+		if (action->menu() && triggerMenu(action->menu())) break;
+	}
+}
+
+void ZacCardWindow::typeText(const std::string &text, bool commandKey) {
+	if (commandKey) {
+		if (text.empty()) return;
+		const std::string key = text.substr(0, 1);
+		const Result r = sendMessage(thisCard(), "commandKeyDown", { key });
+		if (r.ok && r.handled) return;
+		triggerMenuShortcut(key);
+		return;
+	}
+	if (tool() == Tool::Text && m_view && m_view->paintTextActive()) {
+		m_view->typePaintText(text);
+		return;
+	}
+	if (m_view) m_view->typeIntoEditor(text);
+}
+
+void ZacCardWindow::keyCommand(const std::string &command, const std::string &arg) {
+	const std::string value = trimmedAscii(arg);
+	const std::string lower = lowerAscii(value);
+	if (command == "commandkeydown") {
+		if (value.empty()) return;
+		const std::string key = value.substr(0, 1);
+		const Result r = sendMessage(thisCard(), "commandKeyDown", { key });
+		if (r.ok && r.handled) return;
+		triggerMenuShortcut(key);
+		return;
+	}
+	if (command == "controlkey") {
+		sendMessage(thisCard(), "controlKey", { value });
+		return;
+	}
+	if (command == "functionkey") {
+		const int keyNumber = std::atoi(value.c_str());
+		static const char *const letters[] = { "", "Z", "X", "C", "V" };
+		if (keyNumber >= 1 && keyNumber <= 4) triggerMenuShortcut(letters[keyNumber]);
+		return;
+	}
+	if (command == "arrowkey") {
+		const Result r = sendMessage(thisCard(), "arrowKey", { lower });
+		if (r.ok && r.handled) return;
+		const int count = int(m_stack->cards.size());
+		if (count <= 0) return;
+		if (lower == "left") goToCard((m_current + count - 1) % count);
+		else if (lower == "right") goToCard((m_current + 1) % count);
+		else if (lower == "down") goBack();
+		else if (lower == "up") goForth();
+		return;
+	}
+	if (command == "keydown") {
+		const Result r = sendMessage(thisCard(), "keyDown", { value });
+		if (r.ok && r.handled) return;
+		if (m_view && m_view->editingField()) {
+			m_view->typeIntoEditor(value);
+			return;
+		}
+		if (MessageBox::instance()->isVisible()) {
+			setMessageBox(messageBox() + value);
+			showMessageBox(true);
+		}
+		return;
+	}
+	if (command == "enterinfield") {
+		if (m_view && m_view->editingField()) m_view->commitFieldEdit();
+		return;
+	}
+	if (command == "returninfield") {
+		if (m_view && m_view->editingField()) m_view->typeIntoEditor("\r");
+		return;
+	}
+	if (command == "enterkey" || command == "returnkey") {
+		if (m_view && m_view->editingField()) {
+			m_view->commitFieldEdit();
+			return;
+		}
+		const QString text = MessageBox::instance()->text().trimmed();
+		if (!text.isEmpty() && text.compare(QString::fromStdString(command), Qt::CaseInsensitive) != 0) {
+			const Result r = m_engine.sendTextMessage(fromQString(text));
+			if (!r.ok) reportError(r);
+		}
+		return;
+	}
+	if (command == "tabkey") {
+		if (m_view) m_view->tabFieldEdit();
+		return;
+	}
+}
+
+void ZacCardWindow::drag(int fromH, int fromV, int toH, int toV, bool shiftKey,
+		bool optionKey, bool commandKey) {
+	if (!m_view) return;
+	Qt::KeyboardModifiers modifiers = Qt::NoModifier;
+	if (shiftKey) modifiers |= Qt::ShiftModifier;
+	if (optionKey) modifiers |= Qt::AltModifier;
+	if (commandKey) modifiers |= Qt::ControlModifier;
+	const QPoint from(fromH, fromV), to(toH, toV);
+	const int dx = to.x() - from.x(), dy = to.y() - from.y();
+	const int steps = std::clamp(std::max(std::abs(dx), std::abs(dy)), 1, 512);
+	const double distance = std::hypot(double(dx), double(dy));
+	const Tool dragTool = tool();
+	const bool throttle = m_state.dragSpeed > 0 && dragTool != Tool::Bucket && dragTool != Tool::Text;
+	const int durationMs = throttle
+		? int(std::min(5000.0, distance * 1000.0 / double(m_state.dragSpeed))) : 0;
+	m_syntheticModifiers = modifiers;
+	QMouseEvent press(QEvent::MouseButtonPress, QPointF(from), QPointF(m_view->mapToGlobal(from)),
+		Qt::LeftButton, Qt::LeftButton, modifiers);
+	QApplication::sendEvent(m_view, &press);
+	QElapsedTimer timer;
+	timer.start();
+	for (int i = 1; i <= steps; i++) {
+		const QPoint at = from + (to - from) * i / steps;
+		if (durationMs > 0) {
+			const int target = durationMs * i / steps;
+			while (timer.elapsed() < target) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				QApplication::processEvents(QEventLoop::AllEvents, 2);
+			}
+		}
+		QMouseEvent move(QEvent::MouseMove, QPointF(at), QPointF(m_view->mapToGlobal(at)),
+			Qt::NoButton, Qt::LeftButton, modifiers);
+		QApplication::sendEvent(m_view, &move);
+	}
+	if (durationMs > 0) {
+		while (timer.elapsed() < durationMs) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			QApplication::processEvents(QEventLoop::AllEvents, 2);
+		}
+	}
+	QMouseEvent release(QEvent::MouseButtonRelease, QPointF(to), QPointF(m_view->mapToGlobal(to)),
+		Qt::LeftButton, Qt::NoButton, modifiers);
+	QApplication::sendEvent(m_view, &release);
+	m_syntheticModifiers = Qt::NoModifier;
+}
+
 bool ZacCardWindow::clickAt(int h, int v) {
 	if (!m_view) return false;
+	const Tool current = tool();
+	if (current == Tool::Pencil || current == Tool::Brush || current == Tool::Eraser
+			|| current == Tool::Spray || current == Tool::Line || current == Tool::Curve
+			|| current == Tool::Rectangle || current == Tool::RoundRect || current == Tool::Oval
+			|| current == Tool::Bucket || current == Tool::Text || current == Tool::RegularPolygon
+			|| current == Tool::Polygon) {
+		const QPoint pos(h, v);
+		QMouseEvent press(QEvent::MouseButtonPress, QPointF(pos), QPointF(m_view->mapToGlobal(pos)),
+			Qt::LeftButton, Qt::LeftButton, m_syntheticModifiers);
+		QApplication::sendEvent(m_view, &press);
+		QMouseEvent release(QEvent::MouseButtonRelease, QPointF(pos), QPointF(m_view->mapToGlobal(pos)),
+			Qt::LeftButton, Qt::NoButton, m_syntheticModifiers);
+		QApplication::sendEvent(m_view, &release);
+		return true;
+	}
 	bool backgroundPart = false;
 	const Part *part = m_view->partAt(QPoint(h, v), backgroundPart);
-	if (!part || !part->isButton || !part->enabled) return false;
+	if (!part) return false;
+	if (!part->isButton) {
+		if (tool() == Tool::Browse && m_view->beginFieldEditAt(QPoint(h, v))) return true;
+		return false;
+	}
+	if (!part->enabled) return false;
 	const ObjectRef ref = partRef(*part, backgroundPart);
 	const int cardId = card().id;
 	sendMessage(ref, "mouseDown");
@@ -1356,6 +2429,127 @@ std::string ZacCardWindow::selectWordAt(int h, int v, ObjectRef &part) {
 	(void)charStart;
 	(void)charEnd;
 	return word;
+}
+
+void ZacCardWindow::selectFieldRange(const ObjectRef &part, int start, int end) {
+	if (!part.valid()) {
+		if (m_view && m_view->editingField()) m_view->commitFieldEdit();
+		return;
+	}
+	if (part.stackWindow != 0 && part.stackWindow != m_windowId) {
+		for (ZacCardWindow *w : s_windows) {
+			if (w->m_windowId == part.stackWindow) {
+				ObjectRef local = part;
+				local.stackWindow = 0;
+				w->selectFieldRange(local, start, end);
+				return;
+			}
+		}
+		return;
+	}
+	m_fieldSelection[{ part.backgroundPart, part.partId }] = { start, end };
+	if (m_view && (part.kind == ObjectRef::Kind::Field || part.kind == ObjectRef::Kind::Button)) {
+		m_view->selectFieldRange(part.backgroundPart, part.partId, start, end);
+	}
+}
+
+bool ZacCardWindow::deletePart(const ObjectRef &part, std::string &error) {
+	if (part.stackWindow != 0 && part.stackWindow != m_windowId) {
+		for (ZacCardWindow *w : s_windows) {
+			if (w->m_windowId != part.stackWindow) continue;
+			ObjectRef local = part;
+			local.stackWindow = 0;
+			return w->deletePart(local, error);
+		}
+		error = "No such stack.";
+		return false;
+	}
+	if (part.kind != ObjectRef::Kind::Button && part.kind != ObjectRef::Kind::Field) {
+		error = "Only buttons and fields can be deleted.";
+		return false;
+	}
+	/* HyperCard only deletes parts on the current card.  The part's owner
+	 * can be another card or background named through an object expression;
+	 * that is a quiet no-op, not an error. */
+	const int expectedLayer = part.backgroundPart ? card().backgroundId : card().id;
+	if (part.layerId != expectedLayer) return true;
+	Layer *layer = nullptr;
+	Part *found = findPart(part, &layer);
+	if (!found || !layer) {
+		error = "No such part.";
+		return false;
+	}
+	const bool isButton = found->isButton;
+	const int id = found->id;
+	/* The deleteButton/deleteField message goes to the part just before it
+	 * disappears; trapping it can't cancel the deletion (HyperCard Script
+	 * Language Guide, chapter 8). */
+	sendMessage(partRef(*found, part.backgroundPart), isButton ? "deleteButton" : "deleteField", {}, true);
+	layer = nullptr;
+	found = findPart(part, &layer);
+	if (!found || !layer) return true; /* a handler deleted it first */
+	beginUndo(isButton ? "Delete Button" : "Delete Field");
+	erasePart(*m_stack, *layer, id, part.backgroundPart);
+	if (m_state.selectedPart == id && m_state.selectedOnBackground == part.backgroundPart) {
+		m_state.selectedPart = 0;
+	}
+	if (m_state.selectedFieldPart == id && m_state.selectedFieldBackground == part.backgroundPart) {
+		m_state.selectedFieldPart = 0;
+	}
+	if (m_view) m_view->closeFieldEditor(part.backgroundPart, id);
+	touch();
+	refresh();
+	return true;
+}
+
+void ZacCardWindow::selectPart(const ObjectRef &part) {
+	if (part.stackWindow != 0 && part.stackWindow != m_windowId) {
+		for (ZacCardWindow *w : s_windows) {
+			if (w->m_windowId == part.stackWindow) {
+				ObjectRef local = part;
+				local.stackWindow = 0;
+				w->selectPart(local);
+				return;
+			}
+		}
+		return;
+	}
+	if (part.kind != ObjectRef::Kind::Button && part.kind != ObjectRef::Kind::Field) return;
+	m_state.selectedPart = part.partId;
+	m_state.selectedOnBackground = part.backgroundPart;
+	refresh();
+}
+
+bool ZacCardWindow::preserveSelectionOnEmpty(const ObjectRef &part) {
+	Part *found = findPart(part);
+	if (!found) return false;
+	if (found->isButton) return found->style == PartStyle::Popup;
+	return found->autoSelect && found->lockText;
+}
+
+bool ZacCardWindow::selectPartLine(const ObjectRef &part, int lineFrom, int lineTo) {
+	if (part.stackWindow != 0 && part.stackWindow != m_windowId) {
+		for (ZacCardWindow *w : s_windows) {
+			if (w->m_windowId != part.stackWindow) continue;
+			ObjectRef local = part;
+			local.stackWindow = 0;
+			return w->selectPartLine(local, lineFrom, lineTo);
+		}
+		return true;
+	}
+	Part *found = findPart(part);
+	if (!found || !found->isButton || found->style != PartStyle::Popup) return true;
+	const PartContent *content = partText(*m_stack, card(), *found, part.backgroundPart);
+	const std::string text = content ? content->text : std::string();
+	int lines = 1;
+	for (char c : text) if (c == '\r') lines++;
+	if (text.empty()) lines = 0;
+	if (lineFrom < 1 || lineFrom > lines) return true;
+	(void)lineTo; /* a popup button has one selected line */
+	found->selectedLine = lineFrom;
+	touch();
+	refresh();
+	return true;
 }
 
 void ZacCardWindow::selectionChanged(const ObjectRef &part, int lineFrom, int lineTo) {
@@ -1531,6 +2725,17 @@ Part *ZacCardWindow::findPart(const ObjectRef &ref, Layer **layerOut) {
 /* ---- hypertalk::Host ---- */
 
 ObjectRef ZacCardWindow::parent(const ObjectRef &o) {
+	if (o.stackWindow != 0 && o.stackWindow != m_windowId) {
+		for (ZacCardWindow *w : s_windows) {
+			if (w->m_windowId != o.stackWindow) continue;
+			ObjectRef local = o;
+			local.stackWindow = 0;
+			ObjectRef p = w->parent(local);
+			if (p.valid()) p.stackWindow = o.stackWindow;
+			return p;
+		}
+		return {};
+	}
 	switch (o.kind) {
 	case ObjectRef::Kind::Button:
 	case ObjectRef::Kind::Field:
@@ -1785,6 +2990,38 @@ bool ZacCardWindow::resolveIn(const ObjectSpec &spec, const ObjectRef *owner, Ob
 			contextCard ? contextCard->id : 0 };
 		return true;
 	}
+	case Type::Family: {
+		const Card *contextCard = &card();
+		const Background *contextBg = &background();
+		if (owner) {
+			if (owner->kind == ObjectRef::Kind::Card) {
+				const int i = m_stack->cardIndexById(owner->layerId);
+				if (i < 0) return false;
+				contextCard = &m_stack->cards[size_t(i)];
+				contextBg = m_stack->background(contextCard->backgroundId);
+			} else if (owner->kind == ObjectRef::Kind::Background) {
+				contextCard = nullptr;
+				contextBg = m_stack->background(owner->layerId);
+			} else {
+				return false;
+			}
+			if (!contextBg) return false;
+		}
+		/* Families live on the card layer unless background is named. */
+		const bool background = spec.layer == ObjectSpec::Layer::Background;
+		if (!background && !contextCard) return false;
+		int family = -1;
+		double number = 0;
+		if (spec.by != ObjectSpec::By::Number || !toNumber(spec.value, number)
+				|| number != std::floor(number) || number < 0 || number > 15) {
+			return false;
+		}
+		family = int(number);
+		out = ObjectRef{ ObjectRef::Kind::Family, background,
+			background ? contextBg->id : contextCard->id, family,
+			contextCard ? contextCard->id : 0 };
+		return true;
+	}
 	}
 	return false;
 }
@@ -1807,7 +3044,15 @@ bool ZacCardWindow::property(const ObjectRef &o, const std::string &rawName, std
 		else if (name == "short name") value = fromQString(shortStackName());
 		else if (name == "long name") value = "stack " + quote(macPath(m_path));
 		else if (name == "script") value = m_stack->script;
-		else if (name == "size") value = std::to_string(m_stack->fileSize);
+		else if (name == "reporttemplates") {
+			std::string names;
+			for (const auto &[id, refName] : m_stack->printSettings.templateRefs) {
+				if (!m_stack->reportTemplates.count(id)) continue;
+				if (!names.empty()) names += "\r";
+				names += refName;
+			}
+			value = names;
+		} else if (name == "size") value = std::to_string(m_stack->fileSize);
 		else if (name == "freesize") value = std::to_string(m_stack->freeSize);
 		else if (name == "cantmodify") value = m_stack->cantModify ? "true" : "false";
 		else if (name == "cantpeek") value = m_stack->cantPeek ? "true" : "false";
@@ -1880,11 +3125,18 @@ bool ZacCardWindow::property(const ObjectRef &o, const std::string &rawName, std
 		else if (name == "enabled") return flag(p->enabled);
 		else if (name == "autohilite") return flag(p->autoHilite);
 		else if (name == "showname") return flag(p->showName);
+		else if (name == "autoselect") return flag(p->autoSelect);
 		else if (name == "locktext") return flag(p->lockText);
 		else if (name == "sharedtext") return flag(p->sharedText);
+		else if (name == "sharedhilite") return flag(p->sharedHilite);
 		else if (name == "dontwrap") return flag(p->dontWrap);
+		else if (name == "dontsearch") return flag(p->dontSearch);
 		else if (name == "showlines") return flag(p->showLines);
 		else if (name == "widemargins") return flag(p->wideMargins);
+		else if (name == "multiplelines") return flag(p->multipleLines);
+		else if (name == "fixedlineheight") return flag(p->fixedLineHeight);
+		else if (name == "autotab") return flag(p->autoTab);
+		else if (name == "titlewidth") value = std::to_string(p->titleWidth);
 		else if (name == "style") value = partStyleName(p->style, p->isButton);
 		else if (name == "icon") value = std::to_string(p->iconId);
 		else if (name == "family") value = std::to_string(p->family);
@@ -1895,6 +3147,47 @@ bool ZacCardWindow::property(const ObjectRef &o, const std::string &rawName, std
 		else if (name == "textfont") {
 			auto it = m_stack->fonts.find(p->fontId);
 			value = it != m_stack->fonts.end() ? it->second : std::to_string(p->fontId);
+		} else if (name == "selectedline" || name == "selectedlines" || name == "selectedtext"
+				|| name == "selectedchunk" || name == "selectedfield") {
+			const std::string kindName = std::string(o.backgroundPart ? "bkgnd " : "card ")
+				+ (p->isButton ? "button" : "field") + " id " + std::to_string(p->id);
+			if (p->isButton) {
+				if (name == "selectedfield") { value.clear(); return true; }
+				if (p->style != PartStyle::Popup || p->selectedLine <= 0) { value.clear(); return true; }
+				if (name == "selectedline" || name == "selectedlines" || name == "selectedchunk") {
+					value = "line " + std::to_string(p->selectedLine) + " of " + kindName;
+					return true;
+				}
+				const PartContent *content = partText(*m_stack, context, *p, o.backgroundPart);
+				const QStringList lines = content ? toQString(content->text).split('\r') : QStringList();
+				value = fromQString(lines.value(p->selectedLine - 1));
+				return true;
+			}
+			const bool selectedHere = m_state.selectedFieldPart == p->id
+				&& m_state.selectedFieldBackground == o.backgroundPart && m_state.selectionLineFrom > 0;
+			if (!selectedHere) { value.clear(); return true; }
+			const int fromLine = m_state.selectionLineFrom;
+			const int toLine = std::max(fromLine, m_state.selectionLineTo);
+			if (name == "selectedfield") { value = kindName; return true; }
+			if (name == "selectedline" || name == "selectedlines") {
+				value = "line " + std::to_string(fromLine);
+				if (toLine > fromLine) value += " to " + std::to_string(toLine);
+				value += " of " + kindName;
+				return true;
+			}
+			const PartContent *content = partText(*m_stack, context, *p, o.backgroundPart);
+			const std::string whole = content ? content->text : std::string();
+			const auto range = m_fieldSelection.find({ o.backgroundPart, p->id });
+			const int start = range == m_fieldSelection.end() ? 0 : std::max(0, range->second.first);
+			const int end = range == m_fieldSelection.end() ? 0 : std::max(start, range->second.second);
+			if (name == "selectedtext") {
+				value = end > start && size_t(start) < whole.size()
+					? whole.substr(size_t(start), size_t(end - start)) : std::string();
+				return true;
+			}
+			value = "char " + std::to_string(start + 1) + " to " + std::to_string(std::max(start, end))
+				+ " of " + kindName;
+			return true;
 		} else if (name == "rect" || name == "rectangle") value = rectString(p->rect);
 		else if (name == "loc" || name == "location") value = std::to_string((p->rect.left + p->rect.right) / 2) + "," + std::to_string((p->rect.top + p->rect.bottom) / 2);
 		else if (name == "left") value = std::to_string(p->rect.left);
@@ -1910,9 +3203,48 @@ bool ZacCardWindow::property(const ObjectRef &o, const std::string &rawName, std
 		else return false;
 		return true;
 	}
+	case ObjectRef::Kind::Family: {
+		if (name != "selectedbutton") return false;
+		const Layer *layer = nullptr;
+		if (o.backgroundPart) {
+			layer = m_stack->background(o.layerId);
+		} else {
+			const int i = m_stack->cardIndexById(o.layerId);
+			if (i >= 0) layer = &m_stack->cards[size_t(i)];
+		}
+		if (!layer) return false;
+		value = selectedButtonIn(cardForRef(o), *layer, o.partId, o.backgroundPart);
+		return true;
+	}
 	default:
 		return false;
 	}
+}
+
+std::string ZacCardWindow::selectedButtonIn(const Card &context, const Layer &layer,
+		int family, bool isBackground) const {
+	if (family < 1 || family > 15) return {};
+	for (const Part &part : layer.parts) {
+		if (!part.isButton || part.family != family
+				|| !partHilite(context, part, isBackground)) {
+			continue;
+		}
+		const std::string kind = std::string(isBackground ? "bkgnd " : "card ") + "button";
+		if (part.name.empty()) return kind + " id " + std::to_string(part.id);
+		return kind + " " + quote(part.name);
+	}
+	return {};
+}
+
+std::string ZacCardWindow::selectedButton(int family, bool isBackground) {
+	const Card &context = card();
+	const Layer &layer = isBackground ? static_cast<const Layer &>(background())
+		: static_cast<const Layer &>(context);
+	return selectedButtonIn(context, layer, family, isBackground);
+}
+
+std::string ZacCardWindow::destination() {
+	return m_destination.empty() ? macPath(m_path) : m_destination;
 }
 
 bool ZacCardWindow::setProperty(const ObjectRef &o, const std::string &rawName, const std::string &value,
@@ -2008,8 +3340,9 @@ bool ZacCardWindow::setProperty(const ObjectRef &o, const std::string &rawName, 
 		error = "ZacCard can't set the " + rawName + " of that object yet.";
 		return false;
 	}
-	Part *p = findPart(o);
-	if (!p) {
+	Layer *partLayer = nullptr;
+	Part *p = findPart(o, &partLayer);
+	if (!p || !partLayer) {
 		error = "No such part.";
 		return false;
 	}
@@ -2022,7 +3355,10 @@ bool ZacCardWindow::setProperty(const ObjectRef &o, const std::string &rawName, 
 	std::vector<int> n;
 	if (name == "visible" || name == "hilite" || name == "highlight" || name == "hilight"
 			|| name == "highlite" || name == "enabled" || name == "showname" || name == "autohilite"
-			|| name == "locktext" || name == "dontwrap" || name == "showlines") {
+			|| name == "autoselect" || name == "locktext" || name == "sharedtext"
+			|| name == "sharedhilite" || name == "dontwrap" || name == "dontsearch"
+			|| name == "showlines" || name == "widemargins" || name == "multiplelines"
+			|| name == "fixedlineheight" || name == "autotab") {
 		if (!parseBool(value, b)) {
 			error = "Expected true or false here.";
 			return false;
@@ -2031,12 +3367,30 @@ bool ZacCardWindow::setProperty(const ObjectRef &o, const std::string &rawName, 
 			p->visible = b;
 			if (!b && m_view) m_view->closeFieldEditor(o.backgroundPart, p->id);
 		} else if (name == "enabled") p->enabled = b;
-		else if (name == "showname") p->showName = b;
+		else if (name == "showname") { p->showName = b; if (!p->isButton) p->autoSelect = b; }
+		else if (name == "autoselect") { p->autoSelect = b; p->showName = b; }
 		else if (name == "autohilite") p->autoHilite = b;
 		else if (name == "locktext") p->lockText = b;
+		else if (name == "sharedtext") p->sharedText = b;
+		else if (name == "sharedhilite") p->sharedHilite = b;
 		else if (name == "dontwrap") p->dontWrap = b;
+		else if (name == "dontsearch") p->dontSearch = b;
 		else if (name == "showlines") p->showLines = b;
-		else setPartHilite(cardForRef(o), *p, o.backgroundPart, b);
+		else if (name == "widemargins") p->wideMargins = b;
+		else if (name == "multiplelines") p->multipleLines = b;
+		else if (name == "fixedlineheight") p->fixedLineHeight = b;
+		else if (name == "autotab") p->autoTab = b;
+		else {
+			Card &context = cardForRef(o);
+			setPartHilite(context, *p, o.backgroundPart, b);
+			if (b && p->isButton && p->family != 0) {
+				for (Part &other : partLayer->parts) {
+					if (&other != p && other.isButton && other.family == p->family) {
+						setPartHilite(context, other, o.backgroundPart, false);
+					}
+				}
+			}
+		}
 	} else if (name == "name") {
 		p->name = value;
 	} else if (name == "script") {
@@ -2106,10 +3460,29 @@ bool ZacCardWindow::setProperty(const ObjectRef &o, const std::string &rawName, 
 		if (l.find("shadow") != std::string::npos) p->textStyle |= StyleShadow;
 		if (l.find("condense") != std::string::npos) p->textStyle |= StyleCondense;
 		if (l.find("extend") != std::string::npos) p->textStyle |= StyleExtend;
-	} else if (name == "family") {
+	} else if (name == "titlewidth") {
 		double v = 0;
 		if (!toNumber(value, v)) { error = "Expected a number here."; return false; }
-		p->family = int(v);
+		p->titleWidth = std::max(0, int(v));
+	} else if (name == "family") {
+		double v = 0;
+		if (!toNumber(value, v) || v != std::floor(v) || v < 0 || v > 15) {
+			error = "Expected a family number from 0 to 15 here.";
+			return false;
+		}
+		const int family = int(v);
+		if (p->isButton) {
+			if (family != 0 && p->family == 0) {
+				p->savedAutoHilite = p->autoHilite;
+				p->hasSavedAutoHilite = true;
+			}
+			if (family == 0 && p->family != 0 && p->hasSavedAutoHilite) {
+				p->autoHilite = p->savedAutoHilite;
+				p->hasSavedAutoHilite = false;
+			}
+			if (family != 0) p->autoHilite = true;
+		}
+		p->family = family;
 	} else if (name == "scroll" && !p->isButton) {
 		double v = 0;
 		if (!toNumber(value, v)) { error = "Expected a number here."; return false; }
@@ -2151,6 +3524,16 @@ bool ZacCardWindow::setProperty(const ObjectRef &o, const std::string &rawName, 
 }
 
 std::string ZacCardWindow::text(const ObjectRef &o) {
+	if (o.stackWindow != 0 && o.stackWindow != m_windowId) {
+		for (ZacCardWindow *w : s_windows) {
+			if (w->m_windowId == o.stackWindow) {
+				ObjectRef local = o;
+				local.stackWindow = 0;
+				return w->text(local);
+			}
+		}
+		return {};
+	}
 	const Part *p = findPart(o);
 	if (!p) return {};
 	const Card &context = cardForRef(o);
@@ -2159,6 +3542,17 @@ std::string ZacCardWindow::text(const ObjectRef &o) {
 }
 
 void ZacCardWindow::setText(const ObjectRef &o, const std::string &t) {
+	if (o.stackWindow != 0 && o.stackWindow != m_windowId) {
+		for (ZacCardWindow *w : s_windows) {
+			if (w->m_windowId == o.stackWindow) {
+				ObjectRef local = o;
+				local.stackWindow = 0;
+				w->setText(local, t);
+				return;
+			}
+		}
+		return;
+	}
 	const Part *p = findPart(o);
 	if (!p) return;
 	Card &context = cardForRef(o);
@@ -2608,6 +4002,10 @@ bool ZacCardWindow::hasMenu(const std::string &name) {
 bool ZacCardWindow::hasWindow(const std::string &name) {
 	const QString wanted = toQString(name);
 	if (findPictureWindow(name)) return true;
+	if (CustomPalette *palette = findCustomPalette(name)) return palette->widget != nullptr;
+	if (wanted.compare("Message Watcher", Qt::CaseInsensitive) == 0
+			|| wanted.compare("Variable Watcher", Qt::CaseInsensitive) == 0
+			|| wanted.compare("Patterns", Qt::CaseInsensitive) == 0) return true;
 	for (ZacCardWindow *w : s_windows) {
 		if (w->windowTitle().compare(wanted, Qt::CaseInsensitive) == 0
 				|| w->shortStackName().compare(wanted, Qt::CaseInsensitive) == 0) {
@@ -2714,21 +4112,224 @@ bool ZacCardWindow::answerFile(const std::string &prompt, const std::string &fil
 	return true;
 }
 
-bool ZacCardWindow::openTextFile(const std::string &name) {
-	const QString path = resolveMacFile(toQString(name));
-	return !path.isEmpty() && QFileInfo(path).isFile();
+bool ZacCardWindow::answerFolder(const std::string &prompt, std::string &path) {
+	const QString title = prompt.empty() ? QString("Choose Folder") : toQString(prompt);
+	const QString selected = QFileDialog::getExistingDirectory(this, title,
+		QFileInfo(m_path).absolutePath());
+	if (selected.isEmpty()) return false;
+	path = fromQString(QString(selected).replace('/', ':'));
+	return true;
 }
 
-std::string ZacCardWindow::readTextFile(const std::string &name, int count) {
-	QString path = resolveMacFile(toQString(name));
-	if (path.isEmpty()) path = toQString(name);
+bool ZacCardWindow::answerProgram(const std::string &prompt, const std::string &processType,
+		std::string &path) {
+	const QString title = prompt.empty() ? QString("Choose Program") : toQString(prompt);
+	const QString filter = processType == "APPL" ? "Applications (*)" : QString();
+	const QString selected = QFileDialog::getOpenFileName(this, title,
+		QFileInfo(m_path).absolutePath(), filter);
+	if (selected.isEmpty()) return false;
+	path = fromQString(QString(selected).replace('/', ':'));
+	return true;
+}
+
+bool ZacCardWindow::askPassword(const std::string &prompt, const std::string &initial,
+		std::string &reply) {
+	bool ok = false;
+	const QString text = QInputDialog::getText(this, "Password", toQString(prompt),
+		QLineEdit::Password, toQString(initial), &ok);
+	reply = fromQString(text);
+	return ok;
+}
+
+QString ZacCardWindow::resolveTextFile(const QString &name, bool create) const {
+	const QString wanted = name.trimmed();
+	if (wanted.isEmpty()) return {};
+	if (QFileInfo(wanted).isFile()) return QFileInfo(wanted).absoluteFilePath();
+	if (wanted.startsWith(':')) {
+		/* ask/answer file hand HyperTalk absolute paths as ":home:user:file". */
+		QString native = wanted;
+		native.replace(':', '/');
+		return QFileInfo(native).absoluteFilePath();
+	}
+	if (QFileInfo(wanted).isAbsolute()) return QFileInfo(wanted).absoluteFilePath();
+	const QString resolved = resolveMacFile(wanted);
+	if (!resolved.isEmpty()) return QFileInfo(resolved).absoluteFilePath();
+	if (!m_path.isEmpty()) {
+		const QString candidate = QFileInfo(m_path).absolutePath() + "/" + wanted;
+		if (QFileInfo::exists(candidate) || create) return QFileInfo(candidate).absoluteFilePath();
+	}
+	return create ? QFileInfo(wanted).absoluteFilePath() : QString();
+}
+
+bool ZacCardWindow::openTextFile(const std::string &name, std::string &error) {
+	const QString path = resolveTextFile(toQString(name), true);
+	if (path.isEmpty()) {
+		error = "Can't open that file.";
+		return false;
+	}
+	if (m_textFiles.count(path)) {
+		error = "File is already open.";
+		return false;
+	}
+	const bool existed = QFileInfo::exists(path);
+	if (existed && !QFileInfo(path).isFile()) {
+		error = "Can't open that file.";
+		return false;
+	}
 	QFile file(path);
-	if (!file.open(QIODevice::ReadOnly)) return {};
-	const QByteArray data = count > 0 ? file.read(count) : file.readAll();
-	return std::string(data.constData(), size_t(data.size()));
+	bool readOnly = false;
+	if (!file.open(QIODevice::ReadWrite)) {
+		if (file.open(QIODevice::ReadOnly)) {
+			readOnly = true;
+		} else {
+			error = existed ? "Can't open that file." : "Can't create that file.";
+			return false;
+		}
+	}
+	file.close();
+	OpenTextFile open;
+	open.readOnly = readOnly;
+	m_textFiles[path] = open;
+	error.clear();
+	return true;
 }
 
-void ZacCardWindow::closeTextFile(const std::string &) {}
+bool ZacCardWindow::readTextFile(const std::string &name, const TextReadRequest &request,
+		std::string &data, std::string &error) {
+	data.clear();
+	const QString path = resolveTextFile(toQString(name), false);
+	if (path.isEmpty()) {
+		error = "File not open.";
+		return false;
+	}
+	auto entry = m_textFiles.find(path);
+	if (entry == m_textFiles.end()) {
+		error = "File not open.";
+		return false;
+	}
+	QFile file(path);
+	if (!file.open(QIODevice::ReadOnly)) {
+		error = "Can't open that file.";
+		return false;
+	}
+	const qint64 size = file.size();
+	qint64 pos = entry->second.readPosition;
+	if (request.hasStart) {
+		pos = request.start >= 0 ? qint64(request.start) : size + qint64(request.start);
+	}
+	pos = std::clamp<qint64>(pos, 0, size);
+	if (!file.seek(pos)) {
+		error = "Can't read from file.";
+		return false;
+	}
+	const auto untilHere = [&](const QByteArray &chunk, qint64 &take) {
+		take = chunk.size();
+		for (qint64 i = 0; i < chunk.size(); i++) {
+			if (request.until.find(chunk[size_t(i)]) != std::string::npos) {
+				take = i + 1;
+				return true;
+			}
+		}
+		return false;
+	};
+	QByteArray bytes;
+	if (request.hasCount && request.hasUntil && !request.until.empty()) {
+		const qint64 count = std::max<qint64>(0, request.count);
+		while (qint64(bytes.size()) < count) {
+			const QByteArray chunk = file.read(std::min<qint64>(65536, count - qint64(bytes.size())));
+			if (chunk.isEmpty()) break;
+			qint64 take = 0;
+			const bool found = untilHere(chunk, take);
+			bytes.append(chunk.constData(), int(take));
+			if (found) break;
+		}
+	} else if (request.hasCount) {
+		bytes = file.read(std::max<qint64>(0, request.count));
+	} else if (request.hasUntil && !request.until.empty()) {
+		while (true) {
+			const QByteArray chunk = file.read(65536);
+			if (chunk.isEmpty()) break;
+			qint64 take = 0;
+			const bool found = untilHere(chunk, take);
+			bytes.append(chunk.constData(), int(take));
+			if (found) break;
+		}
+	} else {
+		bytes = file.readAll();
+	}
+	entry->second.readPosition = pos + bytes.size();
+	data.reserve(size_t(bytes.size()));
+	for (char c : bytes) data += c == '\0' ? ' ' : c;
+	error.clear();
+	return true;
+}
+
+bool ZacCardWindow::writeTextFile(const std::string &name, const std::string &text,
+		const TextWriteRequest &request, std::string &error) {
+	const QString path = resolveTextFile(toQString(name), false);
+	if (path.isEmpty()) {
+		error = "File not open.";
+		return false;
+	}
+	auto entry = m_textFiles.find(path);
+	if (entry == m_textFiles.end()) {
+		error = "File not open.";
+		return false;
+	}
+	if (entry->second.readOnly) {
+		error = "File is open read-only.";
+		return false;
+	}
+	QFile file(path);
+	if (!file.open(QIODevice::ReadWrite)) {
+		error = "Can't open that file.";
+		return false;
+	}
+	const qint64 size = file.size();
+	qint64 pos = 0;
+	bool truncate = false;
+	if (request.hasOffset) {
+		if (request.atEnd) pos = size;
+		else pos = request.offset >= 0 ? qint64(request.offset)
+			: size + qint64(request.offset);
+		pos = std::clamp<qint64>(pos, 0, size);
+		entry->second.written = true;
+	} else if (!entry->second.written) {
+		truncate = true;
+		entry->second.written = true;
+	} else {
+		pos = std::clamp<qint64>(entry->second.writePosition, 0, size);
+	}
+	if (truncate && !file.resize(0)) {
+		error = "Error writing to file \"" + name + "\".";
+		return false;
+	}
+	if (!file.seek(pos)) {
+		error = "Can't write to that file.";
+		return false;
+	}
+	const QByteArray bytes(text.data(), qsizetype(text.size()));
+	const qint64 written = file.write(bytes);
+	if (written != qint64(bytes.size()) || !file.flush()) {
+		error = "Error writing to file \"" + name + "\".";
+		return false;
+	}
+	entry->second.writePosition = pos + written;
+	error.clear();
+	return true;
+}
+
+bool ZacCardWindow::closeTextFile(const std::string &name, std::string &error) {
+	const QString path = resolveTextFile(toQString(name), false);
+	auto entry = path.isEmpty() ? m_textFiles.end() : m_textFiles.find(path);
+	if (entry == m_textFiles.end()) {
+		error = "File not open.";
+		return false;
+	}
+	m_textFiles.erase(entry);
+	error.clear();
+	return true;
+}
 
 std::string ZacCardWindow::openDocument(const std::string &name, const std::string &withApp,
 		bool stackOnly) {
@@ -2755,11 +4356,52 @@ std::string ZacCardWindow::openDocument(const std::string &name, const std::stri
 		sizeof(buffer) - 1);
 	if (length > 0 && length < ssize_t(sizeof(buffer))) type = QString::fromLatin1(buffer, int(length));
 #endif
-	if (!withApp.empty() || type == "APPL") {
+	std::string appLower = lowerAscii(trimmedAscii(withApp));
+	if (appLower.find(':') != std::string::npos) {
+		const size_t colon = appLower.rfind(':');
+		appLower = appLower.substr(colon + 1);
+	}
+	const bool textApp = appLower == "simpletext" || appLower == "teachtext"
+		|| appLower == "textedit" || appLower == "scriptable text editor"
+		|| appLower == "styled text editor";
+	if (type == "APPL" || (!withApp.empty() && !textApp)) {
 		const QString title = QFileInfo(path).completeBaseName();
 		Alert::ask(QString("“%1” is a standalone classic Macintosh application (a Farallon "
 			"MediaTracks tutorial) and can't run in ZacCard.").arg(title), "OK", QString());
 		return "The file is a classic Macintosh application.";
+	}
+	QFile document(path);
+	if (document.open(QIODevice::ReadOnly)) {
+		const QByteArray bytes = document.read(8 * 1024 * 1024 + 1);
+		bool text = !bytes.isEmpty() && bytes.size() <= 8 * 1024 * 1024;
+		for (int i = 0; text && i < std::min<int>(int(bytes.size()), 4096); i++) {
+			if (bytes.at(i) == '\0') text = false;
+		}
+		if (text && (withApp.empty() || textApp)) {
+			const QString title = QFileInfo(path).fileName();
+			for (QWidget *top : QApplication::topLevelWidgets()) {
+				if (top->objectName() == "textDocumentWindow"
+						&& top->windowTitle().compare(title, Qt::CaseInsensitive) == 0) {
+					top->show();
+					top->raise();
+					return {};
+				}
+			}
+			auto *viewer = new QWidget(this, Qt::Window);
+			viewer->setAttribute(Qt::WA_DeleteOnClose);
+			viewer->setObjectName("textDocumentWindow");
+			viewer->setWindowTitle(title);
+			auto *layout = new QVBoxLayout(viewer);
+			layout->setContentsMargins(0, 0, 0, 0);
+			auto *edit = new QPlainTextEdit(viewer);
+			edit->setReadOnly(true);
+			edit->setPlainText(toQString(std::string(bytes.constData(), size_t(bytes.size()))));
+			layout->addWidget(edit);
+			viewer->resize(480, 360);
+			viewer->show();
+			viewer->raise();
+			return {};
+		}
 	}
 	return "ZacCard doesn't know how to open this file.";
 }
@@ -2775,7 +4417,8 @@ bool ZacCardWindow::mouseDown() {
 }
 
 bool ZacCardWindow::modifierDown(const std::string &key) {
-	const Qt::KeyboardModifiers modifiers = QGuiApplication::keyboardModifiers();
+	const Qt::KeyboardModifiers modifiers = QGuiApplication::keyboardModifiers()
+		| m_syntheticModifiers;
 	if (key == "optionkey") return modifiers & Qt::AltModifier;
 	if (key == "shiftkey") return modifiers & Qt::ShiftModifier;
 	if (key == "commandkey") return modifiers & (Qt::ControlModifier | Qt::MetaModifier);
@@ -2855,6 +4498,10 @@ std::string ZacCardWindow::windowLocation() {
 bool ZacCardWindow::windowVisible(const std::string &name) {
 	const QString wanted = toQString(name);
 	if (const ZacPictureWindow *picture = findPictureWindow(name)) return picture->visible;
+	if (wanted.compare("Message Watcher", Qt::CaseInsensitive) == 0) return m_messageWatcher && m_messageWatcher->isVisible();
+	if (wanted.compare("Variable Watcher", Qt::CaseInsensitive) == 0) return m_variableWatcher && m_variableWatcher->isVisible();
+	if (wanted.compare("Patterns", Qt::CaseInsensitive) == 0) return m_patternsPalette && m_patternsPalette->isVisible();
+	if (CustomPalette *palette = findCustomPalette(name)) return palette->widget && palette->widget->isVisible();
 	if (m_templatePalette && m_templatePalette->windowTitle().compare(wanted, Qt::CaseInsensitive) == 0) {
 		return m_templatePalette->isVisible();
 	}
@@ -2974,58 +4621,285 @@ void ZacCardWindow::installColorTools(bool install) {
 	home->refresh();
 }
 
+std::vector<ColorObject> *ZacCardWindow::addColorObjects(bool background, int layerId) {
+	if (background) return &m_stack->colorBackgrounds[layerId];
+	return &m_stack->colorCards[layerId];
+}
+
+ColorObject *ZacCardWindow::selectedAddColorObject() {
+	if (!m_addColorObject.active) return nullptr;
+	const bool bg = m_addColorObject.background;
+	const int currentLayer = bg ? background().id : card().id;
+	if (m_addColorObject.layerId != currentLayer) return nullptr;
+	auto &map = bg ? m_stack->colorBackgrounds : m_stack->colorCards;
+	auto it = map.find(m_addColorObject.layerId);
+	if (it == map.end()) return nullptr;
+	if (m_addColorObject.index < 0 || m_addColorObject.index >= int(it->second.size())) return nullptr;
+	return &it->second[size_t(m_addColorObject.index)];
+}
+
+void ZacCardWindow::clearAddColorSelection() {
+	m_addColorTarget = ObjectRef();
+	m_addColorObject = {};
+	updateAddColorPalette();
+}
+
+void ZacCardWindow::updateAddColorPalette() {
+	if (!m_addColorPalette) return;
+	for (int mode = 1; mode <= 4; mode++) {
+		if (auto *button = m_addColorPalette->findChild<QPushButton *>(
+				QString("addColorMode%1").arg(mode))) {
+			QSignalBlocker block(button);
+			button->setChecked(m_addColorMode == mode);
+		}
+	}
+	const Part *selectedPart = m_addColorTarget.valid() ? findPart(m_addColorTarget) : nullptr;
+	ColorObject *selectedObject = selectedAddColorObject();
+	std::string description;
+	if (selectedPart) {
+		description = std::string(selectedPart->isButton ? "Button" : "Field")
+			+ " \"" + selectedPart->name + "\"";
+	} else if (selectedObject) {
+		switch (selectedObject->type) {
+		case ColorObject::Type::Button: description = "Button color overlay"; break;
+		case ColorObject::Type::Field: description = "Field color overlay"; break;
+		case ColorObject::Type::Rectangle: description = "Color rectangle"; break;
+		case ColorObject::Type::Picture:
+			description = "Picture \"" + selectedObject->picture + "\"";
+			break;
+		}
+	}
+	std::string hint;
+	switch (m_addColorMode) {
+	case 1: hint = "Click a button, then choose a color."; break;
+	case 2: hint = "Click a field, then choose a color."; break;
+	case 3: hint = "Click a picture overlay, then choose a color. Double-click the Pict button to place a picture."; break;
+	case 4: hint = "Click a color rectangle, then choose a color. Double-click the Rect button to create one."; break;
+	default: hint = "Choose a color overlay."; break;
+	}
+	if (m_addColorHint) m_addColorHint->setText(toQString(hint));
+	if (m_addColorStatus) {
+		m_addColorStatus->setText(description.empty() ? "No color overlay selected."
+			: toQString("Selected: " + description));
+	}
+	const bool hasSelection = selectedPart != nullptr || selectedObject != nullptr;
+	for (const char *name : { "addColorDelete", "addColorFront", "addColorBack",
+			"addColorForward", "addColorBackward", "addColorItemInfo" }) {
+		if (auto *button = m_addColorPalette->findChild<QPushButton *>(name)) {
+			button->setEnabled(hasSelection);
+		}
+	}
+}
+
 void ZacCardWindow::addColorClick(QPoint at) {
 	if (!m_addColorActive) return;
 	sendMessage(thisCard(), "AddColorClick",
 		{ std::to_string(at.x()), std::to_string(at.y()) }, true);
 	/* Keep our own target too: if the stack's AddColorClick handler is
-	 * missing or does not select anything, the swatch still has an object. */
-	bool background = false;
-	const Part *part = m_view ? m_view->partAt(at, background) : nullptr;
-	if (!part) return;
-	if (m_addColorMode == 1 && !part->isButton) return;
-	if (m_addColorMode == 2 && part->isButton) return;
-	m_addColorTarget = partRef(*part, background);
+	 * missing or does not select anything, the palette still has an object. */
+	m_addColorTarget = ObjectRef();
+	m_addColorObject = {};
+	if (m_addColorMode == 1 || m_addColorMode == 2) {
+		bool background = false;
+		const Part *part = m_view ? m_view->partAt(at, background) : nullptr;
+		if (part && ((m_addColorMode == 1 && part->isButton)
+				|| (m_addColorMode == 2 && !part->isButton))) {
+			m_addColorTarget = partRef(*part, background);
+		}
+	} else if (m_addColorMode == 3 || m_addColorMode == 4) {
+		const auto pickIn = [&](bool bg, int layerId) {
+			const auto &map = bg ? m_stack->colorBackgrounds : m_stack->colorCards;
+			auto it = map.find(layerId);
+			if (it == map.end()) return false;
+			const std::vector<ColorObject> &objects = it->second;
+			for (int i = int(objects.size()) - 1; i >= 0; i--) {
+				const ColorObject &object = objects[size_t(i)];
+				if (object.hidden) continue;
+				const bool matches = m_addColorMode == 4
+					? object.type == ColorObject::Type::Rectangle
+					: object.type == ColorObject::Type::Picture;
+				if (!matches) continue;
+				QRect r(object.rect.left, object.rect.top,
+					object.rect.width(), object.rect.height());
+				if (object.type == ColorObject::Type::Picture && r.isEmpty()) {
+					const QImage image = resolveColorPicture(object);
+					r = QRect(object.rect.left, object.rect.top,
+						image.width(), image.height());
+				}
+				if (!r.contains(at)) continue;
+				m_addColorObject = { true, bg, layerId, i };
+				return true;
+			}
+			return false;
+		};
+		/* Color Tools checks the background first, then the card (unless
+		 * editing the background), so a card overlay wins over a background one. */
+		pickIn(true, background().id);
+		if (!m_state.editBackground) pickIn(false, card().id);
+	}
+	updateAddColorPalette();
 	refresh();
 }
 
-void ZacCardWindow::showAddColorPalette() {
-	if (m_addColorPalette) {
-		m_addColorPalette->show();
-		m_addColorPalette->raise();
-		m_addColorActive = true;
-		setTool(Tool::Browse);
-		return;
+void ZacCardWindow::addColorPress(QPoint at) {
+	addColorClick(at);
+	m_addColorDrag = {};
+	const QRect selected = addColorSelectionRect();
+	if (selected.isEmpty() || !selected.contains(at)) return;
+	AddColorDragState state;
+	state.start = at;
+	state.originalRect = selected;
+	const int tx = std::min(4, std::max(1, selected.width() / 4));
+	const int ty = std::min(4, std::max(1, selected.height() / 4));
+	const bool small = selected.width() <= 8 && selected.height() <= 8;
+	const bool nearLeft = !small && at.x() - selected.left() <= tx;
+	const bool nearRight = !small && selected.right() - at.x() <= tx;
+	const bool nearTop = !small && at.y() - selected.top() <= ty;
+	const bool nearBottom = !small && selected.bottom() - at.y() <= ty;
+	if (nearLeft && nearTop) state.mode = AddColorDragState::Mode::TopLeft;
+	else if (nearRight && nearTop) state.mode = AddColorDragState::Mode::TopRight;
+	else if (nearLeft && nearBottom) state.mode = AddColorDragState::Mode::BottomLeft;
+	else if (nearRight && nearBottom) state.mode = AddColorDragState::Mode::BottomRight;
+	else if (nearLeft) state.mode = AddColorDragState::Mode::Left;
+	else if (nearRight) state.mode = AddColorDragState::Mode::Right;
+	else if (nearTop) state.mode = AddColorDragState::Mode::Top;
+	else if (nearBottom) state.mode = AddColorDragState::Mode::Bottom;
+	else state.mode = AddColorDragState::Mode::Move;
+	if (m_addColorTarget.valid()) {
+		if (const Part *part = findPart(m_addColorTarget)) {
+			state.isPart = true;
+			state.background = m_addColorTarget.backgroundPart;
+			state.partBackground = m_addColorTarget.backgroundPart;
+			state.layerId = m_addColorTarget.layerId;
+			state.partId = part->id;
+		}
+	} else if (selectedAddColorObject()) {
+		state.background = m_addColorObject.background;
+		state.layerId = m_addColorObject.layerId;
+		state.index = m_addColorObject.index;
 	}
-	setTool(Tool::Browse);
-	m_state.color = true;
-	m_addColorMode = 1;
-	m_addColorTarget = ObjectRef();
-	auto *panel = new QWidget(this, Qt::Tool | Qt::FramelessWindowHint
-		| Qt::WindowStaysOnTopHint);
-	panel->setWindowTitle("AddColor");
-	auto *layout = new QVBoxLayout(panel);
-	layout->setContentsMargins(5, 5, 5, 5);
-	layout->setSpacing(3);
-	auto *hint = new QLabel("Click a button or field, then choose a color.", panel);
-	layout->addWidget(hint);
-	auto *modes = new QHBoxLayout;
-	const auto sendMode = [this](int mode) {
-		m_addColorMode = mode;
-		sendMessage(thisCard(), "AddColorMode", { std::to_string(mode) }, true);
-	};
-	const auto applyColor = [this](const QColor &color) {
-		if (!m_addColorTarget.valid()) return;
+	if (!state.isPart && state.index < 0) return;
+	state.active = true;
+	m_addColorDrag = state;
+}
+
+void ZacCardWindow::addColorDragMove(QPoint at) {
+	if (!m_addColorDrag.active) return;
+	const QPoint delta = at - m_addColorDrag.start;
+	if (!m_addColorDrag.undoStarted && delta != QPoint(0, 0)) {
+		beginUndo(m_addColorDrag.mode == AddColorDragState::Mode::Move
+			? "Move Color Overlay" : "Resize Color Overlay");
+		m_addColorDrag.undoStarted = true;
+	}
+	const QRect orig = m_addColorDrag.originalRect;
+	int left = orig.left(), top = orig.top();
+	int right = orig.left() + orig.width(), bottom = orig.top() + orig.height();
+	using Mode = AddColorDragState::Mode;
+	const Mode mode = m_addColorDrag.mode;
+	if (mode == Mode::Move) {
+		const int dx = std::clamp(delta.x(), -left, std::max(-left, m_stack->width - right));
+		const int dy = std::clamp(delta.y(), -top, std::max(-top, m_stack->height - bottom));
+		left += dx;
+		right += dx;
+		top += dy;
+		bottom += dy;
+	} else {
+		const bool moveLeft = mode == Mode::Left || mode == Mode::TopLeft || mode == Mode::BottomLeft;
+		const bool moveRight = mode == Mode::Right || mode == Mode::TopRight || mode == Mode::BottomRight;
+		const bool moveTop = mode == Mode::Top || mode == Mode::TopLeft || mode == Mode::TopRight;
+		const bool moveBottom = mode == Mode::Bottom || mode == Mode::BottomLeft || mode == Mode::BottomRight;
+		if (moveLeft) left = std::clamp(left + delta.x(), 0, right - 1);
+		if (moveRight) right = std::clamp(right + delta.x(), left + 1, m_stack->width);
+		if (moveTop) top = std::clamp(top + delta.y(), 0, bottom - 1);
+		if (moveBottom) bottom = std::clamp(bottom + delta.y(), top + 1, m_stack->height);
+	}
+	if (m_addColorDrag.undoStarted) {
+		const Rect rect{ top, left, bottom, right };
+		if (m_addColorDrag.isPart) {
+			// Find the part directly in its layer so button/field kind doesn't matter.
+			Layer *layer = m_addColorDrag.partBackground
+				? static_cast<Layer *>(m_stack->background(m_addColorDrag.layerId))
+				: (m_stack->cardIndexById(m_addColorDrag.layerId) >= 0
+					? static_cast<Layer *>(&m_stack->cards[size_t(m_stack->cardIndexById(m_addColorDrag.layerId))])
+					: nullptr);
+			if (layer) {
+				for (Part &part : layer->parts) {
+					if (part.id == m_addColorDrag.partId) {
+						part.rect = rect;
+						break;
+					}
+				}
+			}
+		} else if (ColorObject *object = selectedAddColorObject()) {
+			if (object->type == ColorObject::Type::Rectangle
+					|| object->type == ColorObject::Type::Picture) {
+				object->rect = rect;
+			}
+		}
+		m_colorDirty = true;
+		touch();
+		refresh();
+	}
+}
+
+void ZacCardWindow::addColorDragRelease(QPoint at) {
+	if (!m_addColorDrag.active) return;
+	addColorDragMove(at);
+	m_addColorDrag = {};
+	updateAddColorPalette();
+	refresh();
+}
+
+QRect ZacCardWindow::addColorSelectionRect() {
+	if (!m_addColorActive) return {};
+	if (m_addColorTarget.valid()) {
+		if (const Part *part = findPart(m_addColorTarget)) {
+			return QRect(part->rect.left, part->rect.top,
+				part->rect.width(), part->rect.height());
+		}
+		return {};
+	}
+	if (ColorObject *object = selectedAddColorObject()) {
+		if (object->type == ColorObject::Type::Button || object->type == ColorObject::Type::Field) {
+			const bool bg = m_addColorObject.background;
+			const Layer *layer = bg ? static_cast<const Layer *>(m_stack->background(m_addColorObject.layerId))
+				: (m_stack->cardIndexById(m_addColorObject.layerId) >= 0
+					? static_cast<const Layer *>(&m_stack->cards[size_t(m_stack->cardIndexById(m_addColorObject.layerId))])
+					: nullptr);
+			if (!layer) return {};
+			for (const Part &part : layer->parts) {
+				if (part.id == object->id) {
+					return QRect(part.rect.left, part.rect.top,
+						part.rect.width(), part.rect.height());
+				}
+			}
+			return {};
+		}
+		QRect r(object->rect.left, object->rect.top,
+			object->rect.width(), object->rect.height());
+		if (object->type == ColorObject::Type::Picture && r.isEmpty()) {
+			const QImage image = resolveColorPicture(*object);
+			r = QRect(object->rect.left, object->rect.top, image.width(), image.height());
+		}
+		return r;
+	}
+	return {};
+}
+
+void ZacCardWindow::applyAddColorPaletteColor(const QColor &color) {
+	m_addColorCurrent = color;
+	const ColorRGB rgb{ uint16_t(color.red() * 257), uint16_t(color.green() * 257),
+		uint16_t(color.blue() * 257) };
+	if (m_addColorTarget.valid()) {
 		const Part *part = findPart(m_addColorTarget);
 		if (!part) return;
-		ColorRGB rgb{ uint16_t(color.red() * 257), uint16_t(color.green() * 257),
-			uint16_t(color.blue() * 257) };
 		std::vector<ColorObject> &objects = m_addColorTarget.backgroundPart
 			? m_stack->colorBackgrounds[m_addColorTarget.layerId]
 			: m_stack->colorCards[m_addColorTarget.layerId];
 		const ColorObject::Type type = part->isButton ? ColorObject::Type::Button
 			: ColorObject::Type::Field;
 		bool found = false;
+		beginUndo("Color Object");
 		for (ColorObject &object : objects) {
 			if (object.type == type && object.id == part->id) {
 				object.color = rgb;
@@ -3033,7 +4907,6 @@ void ZacCardWindow::showAddColorPalette() {
 				found = true;
 			}
 		}
-		beginUndo("Color Object");
 		if (!found) {
 			ColorObject object;
 			object.type = type;
@@ -3044,14 +4917,540 @@ void ZacCardWindow::showAddColorPalette() {
 		m_colorDirty = true;
 		touch();
 		refresh();
+		updateAddColorPalette();
+		return;
+	}
+	if (ColorObject *object = selectedAddColorObject()) {
+		if (object->type == ColorObject::Type::Rectangle
+				|| object->type == ColorObject::Type::Button
+				|| object->type == ColorObject::Type::Field) {
+			beginUndo("Color Object");
+			object->color = rgb;
+			object->hidden = false;
+			m_colorDirty = true;
+			touch();
+			refresh();
+		}
+		updateAddColorPalette();
+	}
+}
+
+void ZacCardWindow::newAddColorRectangle() {
+	const bool bg = m_state.editBackground;
+	const int layerId = bg ? background().id : card().id;
+	beginUndo("Color Rectangle");
+	std::vector<ColorObject> &objects = *addColorObjects(bg, layerId);
+	ColorObject object;
+	object.type = ColorObject::Type::Rectangle;
+	const int width = 60, height = 40;
+	const int left = std::max(0, (m_stack->width - width) / 2);
+	const int top = std::max(0, (m_stack->height - height) / 2);
+	object.rect = Rect{ top, left, top + height, left + width };
+	object.color = ColorRGB{ uint16_t(m_addColorCurrent.red() * 257),
+		uint16_t(m_addColorCurrent.green() * 257),
+		uint16_t(m_addColorCurrent.blue() * 257) };
+	objects.push_back(object);
+	m_addColorTarget = ObjectRef();
+	m_addColorObject = { true, bg, layerId, int(objects.size()) - 1 };
+	m_colorDirty = true;
+	touch();
+	refresh();
+	updateAddColorPalette();
+}
+
+bool ZacCardWindow::placeAddColorPicture(const std::string &name, bool file) {
+	if (name.empty()) return false;
+	ColorObject object;
+	object.type = ColorObject::Type::Picture;
+	object.picture = name;
+	object.pictureFile = file;
+	const QImage image = resolveColorPicture(object);
+	if (image.isNull()) return false;
+	const int width = image.width(), height = image.height();
+	const int left = std::max(0, (m_stack->width - width) / 2);
+	const int top = std::max(0, (m_stack->height - height) / 2);
+	object.rect = Rect{ top, left, top + height, left + width };
+	const bool bg = m_state.editBackground;
+	const int layerId = bg ? background().id : card().id;
+	beginUndo("Place Color Picture");
+	std::vector<ColorObject> &objects = *addColorObjects(bg, layerId);
+	objects.push_back(object);
+	m_addColorTarget = ObjectRef();
+	m_addColorObject = { true, bg, layerId, int(objects.size()) - 1 };
+	m_colorDirty = true;
+	touch();
+	refresh();
+	updateAddColorPalette();
+	return true;
+}
+
+void ZacCardWindow::placeAddColorPictureDialog() {
+	QDialog dialog(this);
+	dialog.setWindowTitle("Select a Picture to Place");
+	auto *layout = new QVBoxLayout(&dialog);
+	layout->addWidget(new QLabel("PICT resources in this stack:", &dialog));
+	auto *list = new QListWidget(&dialog);
+	list->setObjectName("addColorPictureList");
+	list->setMinimumSize(280, 180);
+	for (const Resource &res : m_stack->resources.all()) {
+		if (res.type != fourCC("PICT")) continue;
+		if (!res.name.empty() && res.name[0] == '\x95') continue; /* bullet names */
+		const std::string label = res.name.empty() ? std::to_string(res.id) : res.name;
+		auto *item = new QListWidgetItem(toQString(label), list);
+		item->setData(Qt::UserRole, toQString(label));
+	}
+	layout->addWidget(list, 1);
+	auto *buttons = new QHBoxLayout;
+	auto *place = new QPushButton("Place", &dialog);
+	place->setObjectName("addColorPlaceButton");
+	auto *fileButton = new QPushButton("PICT File…", &dialog);
+	fileButton->setObjectName("addColorPlaceFileButton");
+	auto *cancel = new QPushButton("Cancel", &dialog);
+	buttons->addWidget(place);
+	buttons->addWidget(fileButton);
+	buttons->addStretch(1);
+	buttons->addWidget(cancel);
+	layout->addLayout(buttons);
+	QObject::connect(place, &QPushButton::clicked, &dialog, [&] {
+		if (list->currentItem()) dialog.accept();
+	});
+	QObject::connect(list, &QListWidget::itemDoubleClicked, &dialog, [&] { dialog.accept(); });
+	QObject::connect(fileButton, &QPushButton::clicked, &dialog, [&] { dialog.done(2); });
+	QObject::connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
+	if (list->count() > 0) list->setCurrentRow(0);
+	const int result = dialog.exec();
+	if (result == QDialog::Accepted && list->currentItem()) {
+		placeAddColorPicture(fromQString(list->currentItem()->data(Qt::UserRole).toString()),
+			false);
+	} else if (result == 2) {
+		const QString path = QFileDialog::getOpenFileName(this, "Place PICT File",
+			QFileInfo(m_path).absolutePath(), "PICT files (*.pict *.PICT *.pct);;All files (*)");
+		if (path.isEmpty()) return;
+		const QString name = QFileInfo(path).fileName();
+		if (resolveMacFile(name).isEmpty()) placeAddColorPicture(fromQString(path), true);
+		else placeAddColorPicture(fromQString(name), true);
+	}
+}
+
+void ZacCardWindow::deleteAddColorSelection() {
+	if (m_addColorTarget.valid()) {
+		const Part *part = findPart(m_addColorTarget);
+		if (!part) return;
+		const bool bg = m_addColorTarget.backgroundPart;
+		const int layerId = m_addColorTarget.layerId;
+		std::vector<ColorObject> &objects = *addColorObjects(bg, layerId);
+		const ColorObject::Type type = part->isButton ? ColorObject::Type::Button
+			: ColorObject::Type::Field;
+		const int partId = part->id;
+		const bool present = std::any_of(objects.begin(), objects.end(),
+			[type, partId](const ColorObject &object) {
+				return object.type == type && object.id == partId;
+			});
+		if (!present) return;
+		beginUndo("Remove Color Object");
+		objects.erase(std::remove_if(objects.begin(), objects.end(),
+			[type, partId](const ColorObject &object) {
+				return object.type == type && object.id == partId;
+			}), objects.end());
+		m_colorDirty = true;
+		touch();
+		refresh();
+		updateAddColorPalette();
+		return;
+	}
+	ColorObject *object = selectedAddColorObject();
+	if (!object) return;
+	const bool bg = m_addColorObject.background;
+	const int layerId = m_addColorObject.layerId;
+	const int index = m_addColorObject.index;
+	beginUndo("Remove Color Object");
+	std::vector<ColorObject> &objects = *addColorObjects(bg, layerId);
+	if (index >= 0 && index < int(objects.size())) {
+		objects.erase(objects.begin() + index);
+	}
+	m_addColorObject = {};
+	m_colorDirty = true;
+	touch();
+	refresh();
+	updateAddColorPalette();
+}
+
+void ZacCardWindow::moveAddColorSelection(const std::string &selector) {
+	std::string layerName;
+	int index = 0;
+	if (selectedAddColorObject()) {
+		layerName = m_addColorObject.background ? "bg" : "cd";
+		index = m_addColorObject.index + 1;
+	} else if (m_addColorTarget.valid()) {
+		const Part *part = findPart(m_addColorTarget);
+		if (!part) return;
+		layerName = m_addColorTarget.backgroundPart ? "bg" : "cd";
+		const std::string found = addColor(part->isButton ? "getButtonIndex" : "getFieldIndex",
+			{ layerName, std::to_string(part->id) });
+		index = std::atoi(found.c_str());
+		if (index <= 0) return;
+	} else {
+		return;
+	}
+	const std::string result = addColor(selector, { layerName, std::to_string(index) });
+	if (m_addColorObject.active && !result.empty()) {
+		m_addColorObject.index = std::atoi(result.c_str()) - 1;
+	}
+	refresh();
+	updateAddColorPalette();
+}
+
+void ZacCardWindow::editAddColorSelectionInfo() {
+	const Part *part = m_addColorTarget.valid() ? findPart(m_addColorTarget) : nullptr;
+	ColorObject *selected = part ? nullptr : selectedAddColorObject();
+	if (!part && !selected) return;
+	const bool bg = part ? m_addColorTarget.backgroundPart
+		: (selected ? m_addColorObject.background : m_state.editBackground);
+	const int layerId = part ? m_addColorTarget.layerId
+		: (selected ? m_addColorObject.layerId : (bg ? background().id : card().id));
+	ColorObject current;
+	if (selected) {
+		current = *selected;
+	} else if (part) {
+		current.type = part->isButton ? ColorObject::Type::Button : ColorObject::Type::Field;
+		current.id = part->id;
+		const auto &map = bg ? m_stack->colorBackgrounds : m_stack->colorCards;
+		auto it = map.find(layerId);
+		if (it != map.end()) {
+			for (const ColorObject &object : it->second) {
+				if (object.type == current.type && object.id == current.id) {
+					current = object;
+					break;
+				}
+			}
+		}
+	}
+	QString title;
+	switch (current.type) {
+	case ColorObject::Type::Button: title = "Button Info"; break;
+	case ColorObject::Type::Field: title = "Field Info"; break;
+	case ColorObject::Type::Rectangle: title = "Rectangle Info"; break;
+	case ColorObject::Type::Picture: title = "Picture Info"; break;
+	}
+	QDialog dialog(this);
+	dialog.setWindowTitle(title);
+	auto *layout = new QVBoxLayout(&dialog);
+	auto *form = new QFormLayout;
+	layout->addLayout(form);
+	auto *red = new QSpinBox(&dialog);
+	auto *green = new QSpinBox(&dialog);
+	auto *blue = new QSpinBox(&dialog);
+	for (QSpinBox *spin : { red, green, blue }) {
+		spin->setRange(0, 65535);
+		spin->setSingleStep(256);
+	}
+	red->setValue(current.color.red);
+	green->setValue(current.color.green);
+	blue->setValue(current.color.blue);
+	form->addRow("Red", red);
+	form->addRow("Green", green);
+	form->addRow("Blue", blue);
+	QSpinBox *bevel = new QSpinBox(&dialog);
+	bevel->setRange(0, 6);
+	bevel->setValue(current.bevel);
+	if (current.type != ColorObject::Type::Picture) form->addRow("Bevel", bevel);
+	QSpinBox *x = nullptr, *y = nullptr, *w = nullptr, *h = nullptr;
+	QCheckBox *transparent = nullptr;
+	if (current.type == ColorObject::Type::Rectangle || current.type == ColorObject::Type::Picture) {
+		x = new QSpinBox(&dialog);
+		y = new QSpinBox(&dialog);
+		w = new QSpinBox(&dialog);
+		h = new QSpinBox(&dialog);
+		for (QSpinBox *spin : { x, y, w, h }) spin->setRange(-4000, 8000);
+		int width = current.rect.width(), height = current.rect.height();
+		if (current.type == ColorObject::Type::Picture && (width <= 0 || height <= 0)) {
+			ColorObject probe = current;
+			const QImage image = resolveColorPicture(probe);
+			if (!image.isNull()) {
+				width = image.width();
+				height = image.height();
+			}
+		}
+		x->setValue(current.rect.left);
+		y->setValue(current.rect.top);
+		w->setValue(std::max(0, width));
+		h->setValue(std::max(0, height));
+		form->addRow("X", x);
+		form->addRow("Y", y);
+		form->addRow("Width", w);
+		form->addRow("Height", h);
+		if (current.type == ColorObject::Type::Picture) {
+			transparent = new QCheckBox("Transparent", &dialog);
+			transparent->setChecked(current.transparent);
+			form->addRow(transparent);
+		}
+	}
+	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+	QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+	QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+	layout->addWidget(buttons);
+	if (dialog.exec() != QDialog::Accepted) return;
+	beginUndo("Change Color Object");
+	ColorObject *target = nullptr;
+	std::vector<ColorObject> *objects = addColorObjects(bg, layerId);
+	if (selected) {
+		if (m_addColorObject.index >= 0
+				&& m_addColorObject.index < int(objects->size())) {
+			target = &(*objects)[size_t(m_addColorObject.index)];
+		}
+	} else if (part) {
+		for (ColorObject &object : *objects) {
+			if (object.type == current.type && object.id == current.id) {
+				target = &object;
+				break;
+			}
+		}
+		if (!target) {
+			objects->push_back(current);
+			target = &objects->back();
+		}
+	}
+	if (target) {
+		target->color = ColorRGB{ uint16_t(red->value()), uint16_t(green->value()),
+			uint16_t(blue->value()) };
+		target->bevel = bevel->value();
+		target->hidden = false;
+		if (x && y && w && h) {
+			target->rect = Rect{ y->value(), x->value(),
+				y->value() + h->value(), x->value() + w->value() };
+		}
+		if (transparent) target->transparent = transparent->isChecked();
+		m_colorDirty = true;
+		touch();
+		refresh();
+		updateAddColorPalette();
+	}
+}
+
+void ZacCardWindow::openPictEditor() {
+	ColorObject *selected = selectedAddColorObject();
+	const bool hasPicture = selected && selected->type == ColorObject::Type::Picture;
+	QImage image;
+	bool isResource = false;
+	int resourceId = 0;
+	std::string resourceName;
+	QString filePath;
+	QString title = "PICT Editor - Untitled";
+	if (hasPicture) {
+		ColorObject probe = *selected;
+		image = resolveColorPicture(probe, &isResource);
+		if (image.isNull()) {
+			Alert::ask("The picture couldn't be opened.", "OK", QString());
+			return;
+		}
+		title = "PICT Editor - " + toQString(selected->picture);
+		if (isResource) {
+			const Resource *res = m_stack->resources.findNamed(fourCC("PICT"), selected->picture);
+			if (!res) {
+				char *end = nullptr;
+				const long id = std::strtol(selected->picture.c_str(), &end, 10);
+				if (end && *end == 0 && end != selected->picture.c_str()) {
+					res = m_stack->resources.find(fourCC("PICT"), int(id));
+				}
+			}
+			if (res) {
+				resourceId = res->id;
+				resourceName = res->name;
+			} else {
+				isResource = false;
+			}
+		}
+		if (!isResource) {
+			filePath = resolveMacFile(toQString(selected->picture));
+			if (filePath.isEmpty()) {
+				Alert::ask("The picture file couldn't be found.", "OK", QString());
+				return;
+			}
+		}
+	} else {
+		image = QImage(200, 150, QImage::Format_ARGB32);
+		image.fill(Qt::white);
+	}
+	const bool newPicture = !hasPicture;
+	if (newPicture) {
+		int maxId = 127;
+		for (const Resource &res : m_stack->resources.all()) {
+			if (res.type == fourCC("PICT")) maxId = std::max(maxId, int(res.id));
+		}
+		resourceId = maxId + 1;
+		int n = 1;
+		while (m_stack->resources.findNamed(fourCC("PICT"), "Picture " + std::to_string(n))) n++;
+		resourceName = "Picture " + std::to_string(n);
+		title = "PICT Editor - " + toQString(resourceName);
+	}
+	QPointer<ZacCardWindow> self(this);
+	auto *editor = new PictEditorWindow(this, title, image);
+	if (newPicture || isResource) {
+		editor->saveCallback = [self, resourceId, resourceName](const QImage &img,
+				QString &error) -> bool {
+			if (!self) return false;
+			const QByteArray data = encodePict(img, false);
+			if (data.isEmpty()) {
+				error = "The picture is empty or too large.";
+				return false;
+			}
+			self->m_stack->resources.set(fourCC("PICT"), resourceId, resourceName,
+				Bytes(data.begin(), data.end()));
+			self->m_colorDirty = true;
+			self->touch();
+			self->m_renderer.clearCache();
+			self->refresh();
+			self->updateAddColorPalette();
+			return true;
+		};
+	} else {
+		const bool pictFile = isPictFile(filePath);
+		editor->saveCallback = [self, filePath, pictFile](const QImage &img,
+				QString &error) -> bool {
+			if (!self) return false;
+			QSaveFile file(filePath);
+			if (!file.open(QIODevice::WriteOnly)) {
+				error = file.errorString();
+				return false;
+			}
+			if (pictFile) {
+				const QByteArray data = encodePict(img, true);
+				if (data.isEmpty()) {
+					error = "The picture is empty or too large.";
+					return false;
+				}
+				if (file.write(data) != data.size()) {
+					error = file.errorString();
+					return false;
+				}
+			} else {
+				QBuffer buffer;
+				buffer.open(QIODevice::WriteOnly);
+				const QByteArray suffix = QFileInfo(filePath).suffix().toLower().toLatin1();
+				if (!img.save(&buffer, suffix.isEmpty() ? "PNG" : suffix.constData())) {
+					error = "This image format can't be written.";
+					return false;
+				}
+				if (file.write(buffer.data()) != buffer.data().size()) {
+					error = file.errorString();
+					return false;
+				}
+			}
+			if (!file.commit()) {
+				error = file.errorString();
+				return false;
+			}
+			self->m_colorDirty = true;
+			self->touch();
+			self->m_renderer.clearCache();
+			self->refresh();
+			return true;
+		};
+	}
+	editor->show();
+	editor->raise();
+	editor->activateWindow();
+}
+
+void ZacCardWindow::addColorDoubleClick(QPoint at) {
+	if (!m_addColorActive) return;
+	addColorClick(at);
+	if (selectedAddColorObject() || m_addColorTarget.valid()) {
+		editAddColorSelectionInfo();
+		return;
+	}
+	if (m_addColorMode == 4) newAddColorRectangle();
+	else if (m_addColorMode == 3) placeAddColorPictureDialog();
+}
+
+void ZacCardWindow::showAddColorPalette() {
+	if (m_addColorPalette) {
+		m_addColorPalette->show();
+		m_addColorPalette->raise();
+		m_addColorActive = true;
+		setTool(Tool::Browse);
+		updateAddColorPalette();
+		return;
+	}
+	setTool(Tool::Browse);
+	m_state.color = true;
+	m_addColorMode = 1;
+	m_addColorTarget = ObjectRef();
+	m_addColorObject = {};
+	auto *panel = new QWidget(this, Qt::Tool | Qt::FramelessWindowHint
+		| Qt::WindowStaysOnTopHint);
+	panel->setWindowTitle("AddColor");
+	auto *layout = new QVBoxLayout(panel);
+	layout->setContentsMargins(5, 5, 5, 5);
+	layout->setSpacing(3);
+	auto *hint = new QLabel(panel);
+	hint->setWordWrap(true);
+	hint->setMaximumWidth(220);
+	m_addColorHint = hint;
+	layout->addWidget(hint);
+	auto *status = new QLabel("No color overlay selected.", panel);
+	status->setObjectName("addColorStatus");
+	status->setWordWrap(true);
+	status->setMaximumWidth(220);
+	m_addColorStatus = status;
+	layout->addWidget(status);
+	auto *modes = new QHBoxLayout;
+	const auto setMode = [this](int mode) {
+		const bool changed = m_addColorMode != mode;
+		m_addColorMode = mode;
+		if (changed) {
+			m_addColorTarget = ObjectRef();
+			m_addColorObject = {};
+		}
+		sendMessage(thisCard(), "AddColorMode", { std::to_string(mode) }, true);
+		updateAddColorPalette();
+	};
+	struct ModeButton : QPushButton {
+		using QPushButton::QPushButton;
+		std::function<void()> onDoubleClick;
+		void mouseDoubleClickEvent(QMouseEvent *event) override {
+			if (onDoubleClick) onDoubleClick();
+			else QPushButton::mouseDoubleClickEvent(event);
+		}
 	};
 	for (const auto &[label, mode] : std::vector<std::pair<const char *, int>>{
-			{ "Button", 1 }, { "Field", 2 }, { "Picture", 3 }, { "Rect", 4 } }) {
-		auto *button = new QPushButton(label, panel);
-		QObject::connect(button, &QPushButton::clicked, panel, [sendMode, mode] { sendMode(mode); });
+			{ "Button", 1 }, { "Field", 2 }, { "Pict", 3 }, { "Rect", 4 } }) {
+		auto *button = new ModeButton(label, panel);
+		button->setObjectName(QString("addColorMode%1").arg(mode));
+		button->setCheckable(true);
+		QObject::connect(button, &QPushButton::clicked, panel, [setMode, mode] { setMode(mode); });
+		if (mode == 3) button->onDoubleClick = [this] { placeAddColorPictureDialog(); };
+		if (mode == 4) button->onDoubleClick = [this] { newAddColorRectangle(); };
 		modes->addWidget(button);
 	}
 	layout->addLayout(modes);
+	auto *actions = new QGridLayout;
+	actions->setSpacing(2);
+	const auto addAction = [&](const char *text, const char *name,
+			std::function<void()> action) {
+		auto *button = new QPushButton(toQString(text), panel);
+		button->setObjectName(name);
+		QObject::connect(button, &QPushButton::clicked, panel, std::move(action));
+		return button;
+	};
+	actions->addWidget(addAction("New Rect", "addColorNewRect", [this] { newAddColorRectangle(); }), 0, 0);
+	actions->addWidget(addAction("Place Picture…", "addColorPlacePicture",
+		[this] { placeAddColorPictureDialog(); }), 0, 1);
+	actions->addWidget(addAction("Item Info…", "addColorItemInfo",
+		[this] { editAddColorSelectionInfo(); }), 1, 0);
+	actions->addWidget(addAction("Delete", "addColorDelete",
+		[this] { deleteAddColorSelection(); }), 1, 1);
+	actions->addWidget(addAction("Front", "addColorFront",
+		[this] { moveAddColorSelection("moveToFront"); }), 2, 0);
+	actions->addWidget(addAction("Back", "addColorBack",
+		[this] { moveAddColorSelection("moveToBack"); }), 2, 1);
+	actions->addWidget(addAction("Forward", "addColorForward",
+		[this] { moveAddColorSelection("moveForward"); }), 3, 0);
+	actions->addWidget(addAction("Backward", "addColorBackward",
+		[this] { moveAddColorSelection("moveBackward"); }), 3, 1);
+	actions->addWidget(addAction("Paint…", "addColorPaint",
+		[this] { openPictEditor(); }), 4, 0, 1, 2);
+	layout->addLayout(actions);
 	auto *grid = new QGridLayout;
 	grid->setSpacing(0);
 	std::vector<QColor> colors;
@@ -3069,27 +5468,42 @@ void ZacCardWindow::showAddColorPalette() {
 	for (int i = 0; i < int(colors.size()); i++) {
 		const QColor color = colors[size_t(i)];
 		auto *swatch = new QPushButton(panel);
+		swatch->setObjectName(QString("addColorSwatch_%1").arg(color.name().mid(1)));
 		swatch->setFixedSize(13, 13);
 		swatch->setFlat(true);
 		swatch->setStyleSheet(QString("background:%1; border:0;").arg(color.name()));
-		QObject::connect(swatch, &QPushButton::clicked, panel, [this, color, applyColor] {
+		QObject::connect(swatch, &QPushButton::clicked, panel, [this, color] {
 			const int r = color.red() * 257, g = color.green() * 257, b = color.blue() * 257;
 			sendMessage(thisCard(), "AddColorColor",
 				{ std::to_string(r), std::to_string(g), std::to_string(b) }, true);
 			/* Also apply through the native database, so a stack with no
 			 * Color Tools handlers (or a handler that did not select an
-			 * object) still colors the button/field that was clicked. */
-			applyColor(color);
+			 * object) still colors the object that was clicked. */
+			applyAddColorPaletteColor(color);
 			refresh();
 		});
 		grid->addWidget(swatch, i / 16, i % 16);
 	}
 	layout->addLayout(grid);
+	auto *custom = new QPushButton("Custom Color…", panel);
+	custom->setObjectName("addColorCustom");
+	QObject::connect(custom, &QPushButton::clicked, panel, [this, panel] {
+		const QColor color = QColorDialog::getColor(m_addColorCurrent, panel, "Color");
+		if (!color.isValid()) return;
+		const int r = color.red() * 257, g = color.green() * 257, b = color.blue() * 257;
+		sendMessage(thisCard(), "AddColorColor",
+			{ std::to_string(r), std::to_string(g), std::to_string(b) }, true);
+		applyAddColorPaletteColor(color);
+		refresh();
+	});
+	layout->addWidget(custom);
 	auto *close = new QPushButton("Close Palette", panel);
 	QObject::connect(close, &QPushButton::clicked, panel, [this, panel] {
 		sendMessage(thisCard(), "AddColorClose", { "0", "0" }, true);
 		panel->hide();
 		m_addColorActive = false;
+		m_addColorTarget = ObjectRef();
+		m_addColorObject = {};
 	});
 	layout->addWidget(close);
 	panel->adjustSize();
@@ -3097,6 +5511,877 @@ void ZacCardWindow::showAddColorPalette() {
 	panel->show();
 	m_addColorPalette = panel;
 	m_addColorActive = true;
+	updateAddColorPalette();
+}
+
+namespace {
+class CustomPaletteWidget : public QWidget {
+public:
+	CustomPaletteWidget(const QImage &image, const std::vector<ZacCardWindow::CustomPaletteButton> &buttons,
+			int hiliteMode, int hilited, bool transitory, QWidget *parent)
+		: QWidget(parent, Qt::Tool | Qt::WindowStaysOnTopHint),
+			m_image(image), m_buttons(buttons), m_hiliteMode(hiliteMode),
+			m_hilited(hilited), m_transitory(transitory) {
+		setObjectName("customPaletteWindow");
+		setAttribute(Qt::WA_DeleteOnClose);
+		setFixedSize(image.size());
+	}
+	std::function<void(int)> onCommand;
+	std::function<void()> onClose;
+	int hilitedButton() const { return m_transitory ? -1 : m_hilited; }
+	void setHilitedButton(int value) {
+		if (m_transitory) return;
+		m_hilited = std::clamp(value, 0, int(m_buttons.size()));
+		update();
+	}
+protected:
+	void paintEvent(QPaintEvent *) override {
+		QPainter p(this);
+		p.drawImage(0, 0, m_image);
+		const int highlight = m_transitory ? (m_pressed >= 0 ? m_pressed + 1 : 0) : m_hilited;
+		if (highlight > 0 && highlight <= int(m_buttons.size())) {
+			const QRect r = m_buttons[size_t(highlight - 1)].rect;
+			p.setCompositionMode(QPainter::CompositionMode_Difference);
+			if (m_hiliteMode == 1) {
+				p.setBrush(Qt::NoBrush);
+				p.setPen(QPen(Qt::white, 1));
+				p.drawRect(r.adjusted(0, 0, -1, -1));
+			} else {
+				p.fillRect(r, Qt::white);
+			}
+			p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+		}
+	}
+	void mousePressEvent(QMouseEvent *event) override {
+		if (event->button() != Qt::LeftButton) return;
+		const QPoint pos = event->position().toPoint();
+		m_pressed = -1;
+		for (int i = 0; i < int(m_buttons.size()); i++) {
+			if (m_buttons[size_t(i)].rect.contains(pos)) {
+				m_pressed = i;
+				break;
+			}
+		}
+		update();
+	}
+	void mouseReleaseEvent(QMouseEvent *event) override {
+		if (event->button() != Qt::LeftButton) return;
+		const int pressed = m_pressed;
+		m_pressed = -1;
+		const QPoint pos = event->position().toPoint();
+		if (pressed >= 0 && pressed < int(m_buttons.size())
+				&& m_buttons[size_t(pressed)].rect.contains(pos)) {
+			if (!m_transitory) m_hilited = pressed + 1;
+			update();
+			if (onCommand) onCommand(pressed);
+		} else {
+			update();
+		}
+	}
+	void closeEvent(QCloseEvent *event) override {
+		if (onClose) onClose();
+		QWidget::closeEvent(event);
+	}
+private:
+	QImage m_image;
+	std::vector<ZacCardWindow::CustomPaletteButton> m_buttons;
+	int m_hiliteMode = 0;
+	int m_hilited = 0;
+	bool m_transitory = false;
+	int m_pressed = -1;
+};
+}
+
+ZacCardWindow::CustomPalette *ZacCardWindow::findCustomPalette(const std::string &name) {
+	auto it = m_customPalettes.find(lowerAscii(trimmedAscii(name)));
+	return it == m_customPalettes.end() ? nullptr : &it->second;
+}
+
+void ZacCardWindow::createCustomPaletteWidget(CustomPalette &palette) {
+	if (palette.widget) return;
+	auto *widget = new CustomPaletteWidget(palette.image, palette.buttons, palette.hiliteMode,
+		palette.hilitedButton, palette.type < 0, this);
+	widget->setWindowTitle(toQString(palette.name));
+	const std::string key = lowerAscii(trimmedAscii(palette.name));
+	widget->onCommand = [this, key](int index) {
+		auto it = m_customPalettes.find(key);
+		if (it == m_customPalettes.end()) return;
+		CustomPalette &pal = it->second;
+		if (index < 0 || index >= int(pal.buttons.size())) return;
+		const std::string message = pal.buttons[size_t(index)].message;
+		ZacCardWindow *target = ZacCardWindow::active();
+		if (!target) target = this;
+		if (!message.empty()) target->runMessageBox(message);
+	};
+	widget->onClose = [this, key] {
+		auto it = m_customPalettes.find(key);
+		if (it == m_customPalettes.end()) return;
+		const std::string name = it->second.name;
+		const int id = it->second.windowId;
+		if (auto *cw = static_cast<CustomPaletteWidget *>(it->second.widget.data())) {
+			it->second.hilitedButton = cw->hilitedButton();
+		}
+		it->second.widget = nullptr;
+		sendMessage(thisCard(), "closePalette", { name, std::to_string(id) }, true);
+	};
+	QObject::connect(widget, &QObject::destroyed, this, [this, key] {
+		auto it = m_customPalettes.find(key);
+		if (it != m_customPalettes.end()) it->second.widget = nullptr;
+	});
+	palette.widget = widget;
+}
+
+bool ZacCardWindow::showCustomPalette(const std::string &name, int x, int y, bool hasPoint) {
+	const std::string key = lowerAscii(trimmedAscii(name));
+	CustomPalette *existing = findCustomPalette(name);
+	if (!existing) {
+		const Resource *plte = m_stack->resources.findNamed(fourCC("PLTE"), name);
+		if (!plte) {
+			char *end = nullptr;
+			const long id = std::strtol(name.c_str(), &end, 10);
+			if (end && *end == 0 && end != name.c_str()) {
+				plte = m_stack->resources.find(fourCC("PLTE"), int(id));
+			}
+		}
+		if (!plte) {
+			for (ZacCardWindow *w : s_inUse) {
+				if (!w || w == this) continue;
+				plte = w->m_stack->resources.findNamed(fourCC("PLTE"), name);
+				if (plte) break;
+			}
+		}
+		if (!plte) {
+			for (ZacCardWindow *w : s_windows) {
+				if (!w || w == this) continue;
+				plte = w->m_stack->resources.findNamed(fourCC("PLTE"), name);
+				if (plte) break;
+			}
+		}
+		if (!plte || plte->data.size() < 24) return false;
+		const Bytes &data = plte->data;
+		Reader r(data);
+		if (r.u16(0) != 0) return false;
+		CustomPalette palette;
+		palette.name = name;
+		palette.type = r.s16(4);
+		palette.hiliteMode = r.u16(6);
+		palette.pictId = r.u16(8);
+		const int vOffset = r.u16(10), hOffset = r.u16(12);
+		const int buttonCount = r.u16(22);
+		size_t pos = 24;
+		for (int i = 0; i < buttonCount; i++) {
+			if (!r.has(pos, 11)) break;
+			const size_t start = pos;
+			const int top = r.u16(pos), left = r.u16(pos + 2);
+			const int bottom = r.u16(pos + 4), right = r.u16(pos + 6);
+			pos += 8;
+			pos += 2; /* reserved */
+			const int length = r.u8(pos++);
+			if (!r.has(pos, size_t(length))) break;
+			CustomPaletteButton button;
+			button.rect = QRect(left - hOffset, top - vOffset,
+				std::max(0, right - left), std::max(0, bottom - top));
+			button.message.assign(reinterpret_cast<const char *>(data.data() + pos), size_t(length));
+			pos += size_t(length);
+			if ((pos - start) % 2) pos++;
+			palette.buttons.push_back(std::move(button));
+		}
+		const Resource *pict = nullptr;
+		if (palette.pictId) pict = m_stack->resources.find(fourCC("PICT"), palette.pictId);
+		if (!pict) pict = m_stack->resources.findNamed(fourCC("PICT"), name);
+		if (!pict) {
+			for (ZacCardWindow *w : s_inUse) {
+				if (!w || w == this) continue;
+				if (palette.pictId) pict = w->m_stack->resources.find(fourCC("PICT"), palette.pictId);
+				if (!pict) pict = w->m_stack->resources.findNamed(fourCC("PICT"), name);
+				if (pict) break;
+			}
+		}
+		if (!pict) {
+			for (ZacCardWindow *w : s_windows) {
+				if (!w || w == this) continue;
+				if (palette.pictId) pict = w->m_stack->resources.find(fourCC("PICT"), palette.pictId);
+				if (!pict) pict = w->m_stack->resources.findNamed(fourCC("PICT"), name);
+				if (pict) break;
+			}
+		}
+		if (!pict) return false;
+		palette.image = decodePict(QByteArray(reinterpret_cast<const char *>(pict->data.data()),
+			qsizetype(pict->data.size())));
+		if (palette.image.isNull()) return false;
+		palette.hilitedButton = palette.type > 0 ? palette.type : 0;
+		if (palette.hilitedButton > int(palette.buttons.size())) palette.hilitedButton = 0;
+		palette.windowId = 9000 + int(m_customPalettes.size());
+		palette.lastLoc = QPoint(10, 20);
+		existing = &m_customPalettes.emplace(key, std::move(palette)).first->second;
+	}
+	const bool wasVisible = existing->widget && existing->widget->isVisible();
+	createCustomPaletteWidget(*existing);
+	if (hasPoint) existing->lastLoc = QPoint(x, y);
+	const QPoint origin = m_view ? m_view->mapToGlobal(QPoint(0, 0))
+		: mapToGlobal(QPoint(0, 0));
+	existing->widget->move(origin + existing->lastLoc);
+	existing->widget->show();
+	existing->widget->raise();
+	if (!wasVisible) {
+		sendMessage(thisCard(), "openPalette", { existing->name,
+			std::to_string(existing->windowId) }, true);
+	}
+	return true;
+}
+
+void ZacCardWindow::closeCustomPalette(const std::string &key) {
+	auto it = m_customPalettes.find(key);
+	if (it == m_customPalettes.end()) return;
+	CustomPalette &palette = it->second;
+	if (auto *widget = static_cast<CustomPaletteWidget *>(palette.widget.data())) {
+		palette.hilitedButton = widget->hilitedButton();
+		palette.widget = nullptr;
+		widget->hide();
+		widget->deleteLater();
+	}
+	sendMessage(thisCard(), "closePalette", { palette.name,
+		std::to_string(palette.windowId) }, true);
+}
+
+bool ZacCardWindow::customPaletteProperty(const std::string &name, const std::string &rawProp,
+		std::string &value) {
+	CustomPalette *palette = findCustomPalette(name);
+	if (!palette) return false;
+	const std::string prop = lowerAscii(rawProp);
+	auto widget = static_cast<CustomPaletteWidget *>(palette->widget.data());
+	if (prop == "buttoncount") {
+		value = std::to_string(palette->buttons.size());
+	} else if (prop == "commands") {
+		std::string commands;
+		for (size_t i = 0; i < palette->buttons.size(); i++) {
+			if (i) commands += "\r";
+			commands += palette->buttons[i].message;
+		}
+		value = commands;
+	} else if (prop == "hilitedbutton") {
+		value = std::to_string(widget ? widget->hilitedButton() : palette->hilitedButton);
+	} else if (prop == "properties") {
+		value = "buttonCount,commands,hilitedButton,properties,rect,loc,visible";
+	} else if (prop == "visible") {
+		value = widget && widget->isVisible() ? "true" : "false";
+	} else if (prop == "rect" || prop == "rectangle" || prop == "loc" || prop == "location") {
+		QPoint pos = palette->lastLoc;
+		QSize size = palette->image.size();
+		if (widget) {
+			const QPoint origin = m_view ? m_view->mapToGlobal(QPoint(0, 0))
+				: mapToGlobal(QPoint(0, 0));
+			pos = widget->mapToGlobal(QPoint(0, 0)) - origin;
+			size = widget->size();
+		}
+		if (prop == "loc" || prop == "location") {
+			value = std::to_string(pos.x()) + "," + std::to_string(pos.y());
+		} else {
+			value = std::to_string(pos.x()) + "," + std::to_string(pos.y()) + ","
+				+ std::to_string(pos.x() + size.width()) + ","
+				+ std::to_string(pos.y() + size.height());
+		}
+	} else {
+		return false;
+	}
+	return true;
+}
+
+bool ZacCardWindow::setCustomPaletteProperty(const std::string &name, const std::string &rawProp,
+		const std::string &value, std::string &error) {
+	CustomPalette *palette = findCustomPalette(name);
+	if (!palette) return false;
+	const std::string prop = lowerAscii(rawProp);
+	if (prop == "visible") {
+		if (value == "true" || value == "1" || value == "yes") showWindow(name);
+		else hideWindow(name);
+		return true;
+	}
+	if (prop == "hilitedbutton") {
+		double n = 0;
+		if (toNumber(value, n)) {
+			const int number = int(n);
+			palette->hilitedButton = std::clamp(number, 0, int(palette->buttons.size()));
+			if (auto *widget = static_cast<CustomPaletteWidget *>(palette->widget.data())) {
+				widget->setHilitedButton(palette->hilitedButton);
+			}
+		}
+		return true;
+	}
+	if (prop == "loc" || prop == "location" || prop == "rect" || prop == "rectangle") {
+		QPoint pos = palette->lastLoc;
+		if (prop == "loc" || prop == "location") {
+			std::vector<int> n;
+			if (!parseInts(value, n) || n.size() < 2) {
+				error = "Expected a point here.";
+				return true;
+			}
+			pos = QPoint(n[0], n[1]);
+		} else {
+			QRect r;
+			if (!parsePictureRect(value, r)) {
+				error = "Expected a rectangle here.";
+				return true;
+			}
+			pos = r.topLeft();
+		}
+		palette->lastLoc = pos;
+		if (palette->widget) {
+			const QPoint origin = m_view ? m_view->mapToGlobal(QPoint(0, 0))
+				: mapToGlobal(QPoint(0, 0));
+			palette->widget->move(origin + pos);
+		}
+		return true;
+	}
+	return false;
+}
+
+namespace {
+class PatternButton : public QPushButton {
+public:
+	PatternButton(int number, QWidget *parent) : QPushButton(parent), pattern(number) {
+		setObjectName(QString("patternSwatch%1").arg(number));
+		setFixedSize(28, 28);
+		setFlat(true);
+		setFocusPolicy(Qt::NoFocus);
+		setToolTip(QString("Pattern %1 (double-click to edit)").arg(number));
+	}
+	int pattern = 1;
+	std::array<uint8_t, 8> rows{};
+	bool selected = false;
+	std::function<void()> onDoubleClick;
+protected:
+	void paintEvent(QPaintEvent *) override {
+		QPainter p(this);
+		p.fillRect(rect(), Qt::white);
+		const QRect inner = rect().adjusted(2, 2, -2, -2);
+		for (int y = 0; y < 8; y++) {
+			for (int x = 0; x < 8; x++) {
+				if (rows[size_t(y)] & (0x80u >> x)) {
+					p.fillRect(QRect(inner.left() + x * 3, inner.top() + y * 3, 3, 3), Qt::black);
+				}
+			}
+		}
+		p.setBrush(Qt::NoBrush);
+		p.setPen(QPen(selected ? QColor(0, 0, 200) : QColor(110, 110, 110), selected ? 2 : 1));
+		p.drawRect(rect().adjusted(0, 0, -1, -1));
+	}
+	void mouseDoubleClickEvent(QMouseEvent *event) override {
+		if (onDoubleClick) onDoubleClick();
+		else QPushButton::mouseDoubleClickEvent(event);
+	}
+};
+}
+
+void ZacCardWindow::ensurePatternsPalette() {
+	if (m_patternsPalette) return;
+	auto *panel = new QWidget(this, Qt::Tool | Qt::FramelessWindowHint
+		| Qt::WindowStaysOnTopHint);
+	panel->setObjectName("patternsPalette");
+	panel->setWindowTitle("Patterns");
+	auto *layout = new QVBoxLayout(panel);
+	layout->setContentsMargins(4, 4, 4, 4);
+	layout->setSpacing(3);
+	auto *title = new QLabel("Patterns", panel);
+	QFont titleFont = title->font();
+	titleFont.setBold(true);
+	title->setFont(titleFont);
+	layout->addWidget(title);
+	auto *grid = new QGridLayout;
+	grid->setSpacing(2);
+	for (int p = 1; p <= 40; p++) {
+		auto *button = new PatternButton(p, panel);
+		QObject::connect(button, &QPushButton::clicked, panel, [this, p] {
+			m_state.pattern = p;
+			refresh();
+			updatePatternsPalette();
+		});
+		button->onDoubleClick = [this, p] { editPattern(p); };
+		grid->addWidget(button, (p - 1) % 10, (p - 1) / 10);
+	}
+	layout->addLayout(grid);
+	panel->adjustSize();
+	panel->move(geometry().right() - panel->width() - 20, geometry().top() + 40);
+	m_patternsPalette = panel;
+	updatePatternsPalette();
+}
+
+void ZacCardWindow::updatePatternsPalette() {
+	if (!m_patternsPalette) return;
+	for (int p = 1; p <= 40; p++) {
+		auto *button = static_cast<PatternButton *>(m_patternsPalette->findChild<QPushButton *>(
+			QString("patternSwatch%1").arg(p)));
+		if (!button) continue;
+		for (int row = 0; row < 8; row++) {
+			button->rows[size_t(row)] = stackPatternRow(*m_stack, p, row);
+		}
+		button->selected = m_state.pattern == p;
+		button->update();
+	}
+}
+
+void ZacCardWindow::editPattern(int pattern) {
+	pattern = std::clamp(pattern, 1, 40);
+	QDialog dialog(this);
+	dialog.setObjectName("patternEditorDialog");
+	dialog.setWindowTitle(QString("Edit Pattern %1").arg(pattern));
+	auto *layout = new QVBoxLayout(&dialog);
+	layout->addWidget(new QLabel("Click a square to toggle it.", &dialog));
+	auto *grid = new QGridLayout;
+	grid->setSpacing(1);
+	std::vector<QPushButton *> cells;
+	cells.reserve(64);
+	for (int row = 0; row < 8; row++) {
+		const uint8_t bits = stackPatternRow(*m_stack, pattern, row);
+		for (int col = 0; col < 8; col++) {
+			auto *cell = new QPushButton(&dialog);
+			cell->setObjectName(QString("patternCell_%1_%2").arg(row).arg(col));
+			cell->setFixedSize(22, 22);
+			cell->setCheckable(true);
+			cell->setChecked((bits & (0x80u >> col)) != 0);
+			const auto style = [](QPushButton *button) {
+				button->setStyleSheet(button->isChecked()
+					? "background:black; border:1px solid #404040;"
+					: "background:white; border:1px solid #808080;");
+			};
+			style(cell);
+			QObject::connect(cell, &QPushButton::toggled, &dialog, [cell, style] { style(cell); });
+			grid->addWidget(cell, row, col);
+			cells.push_back(cell);
+		}
+	}
+	layout->addLayout(grid);
+	auto *tools = new QHBoxLayout;
+	auto *clear = new QPushButton("Clear", &dialog);
+	clear->setObjectName("patternEditorClear");
+	auto *invert = new QPushButton("Invert", &dialog);
+	invert->setObjectName("patternEditorInvert");
+	tools->addWidget(clear);
+	tools->addWidget(invert);
+	tools->addStretch(1);
+	layout->addLayout(tools);
+	QObject::connect(clear, &QPushButton::clicked, &dialog, [&cells] {
+		for (QPushButton *cell : cells) cell->setChecked(false);
+	});
+	QObject::connect(invert, &QPushButton::clicked, &dialog, [&cells] {
+		for (QPushButton *cell : cells) cell->setChecked(!cell->isChecked());
+	});
+	auto *buttons = new QHBoxLayout;
+	buttons->addStretch(1);
+	auto *cancel = new QPushButton("Cancel", &dialog);
+	cancel->setObjectName("patternEditorCancel");
+	auto *ok = new QPushButton("OK", &dialog);
+	ok->setObjectName("patternEditorOk");
+	ok->setDefault(true);
+	buttons->addWidget(cancel);
+	buttons->addWidget(ok);
+	layout->addLayout(buttons);
+	QObject::connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
+	QObject::connect(ok, &QPushButton::clicked, &dialog, &QDialog::accept);
+	if (dialog.exec() != QDialog::Accepted) return;
+	beginUndo("Edit Pattern");
+	for (int row = 0; row < 8; row++) {
+		uint8_t bits = 0;
+		for (int col = 0; col < 8; col++) {
+			if (cells[size_t(row * 8 + col)]->isChecked()) bits |= uint8_t(0x80u >> col);
+		}
+		m_stack->patterns[size_t(pattern - 1)][size_t(row)] = bits;
+	}
+	touch();
+	refresh();
+	updatePatternsPalette();
+}
+
+void ZacCardWindow::ensureDebugger() {
+	if (m_debugger) return;
+	auto *panel = new QWidget(this, Qt::Tool | Qt::WindowStaysOnTopHint);
+	panel->setObjectName("debuggerWindow");
+	panel->setWindowTitle("Debugger");
+	panel->setAttribute(Qt::WA_DeleteOnClose);
+	auto *layout = new QVBoxLayout(panel);
+	layout->setContentsMargins(5, 5, 5, 5);
+	layout->setSpacing(4);
+	auto *status = new QLabel("Paused.", panel);
+	status->setObjectName("debuggerStatus");
+	status->setWordWrap(true);
+	layout->addWidget(status);
+	auto *list = new QListWidget(panel);
+	list->setObjectName("debuggerList");
+	list->setFont(QFont("Nimbus Mono PS", 10));
+	list->setMinimumSize(440, 240);
+	layout->addWidget(list, 1);
+	auto *buttons = new QHBoxLayout;
+	const auto addButton = [&](const char *text, const char *name, DebugAction action) {
+		auto *button = new QPushButton(QString::fromLatin1(text), panel);
+		button->setObjectName(name);
+		QObject::connect(button, &QPushButton::clicked, panel,
+			[this, action] { finishDebugBreak(action); });
+		buttons->addWidget(button);
+		return button;
+	};
+	addButton("Continue", "debuggerContinue", DebugAction::Continue);
+	addButton("Step", "debuggerStep", DebugAction::Step);
+	addButton("Trace", "debuggerTrace", DebugAction::Trace);
+	addButton("Stop", "debuggerStop", DebugAction::Stop);
+	buttons->addStretch(1);
+	layout->addLayout(buttons);
+	m_debugger = panel;
+	m_debuggerList = list;
+	m_debuggerStatus = status;
+	QObject::connect(panel, &QObject::destroyed, this, [this] {
+		m_debuggerList = nullptr;
+		m_debuggerStatus = nullptr;
+		if (m_debuggerPaused) {
+			m_debuggerAction = DebugAction::Continue;
+			m_debuggerPaused = false;
+			if (m_debuggerLoop) m_debuggerLoop->quit();
+		}
+	});
+}
+
+void ZacCardWindow::finishDebugBreak(DebugAction action) {
+	m_debuggerAction = action;
+	m_debuggerPaused = false;
+	if (m_debuggerLoop) m_debuggerLoop->quit();
+	if (m_debugger && (action == DebugAction::Continue || action == DebugAction::Stop)) {
+		m_debugger->hide();
+	}
+}
+
+DebugAction ZacCardWindow::debugBreak(const ObjectRef &object, const std::string &handler,
+		int line, const std::string &script, const std::string &reason) {
+	ensureDebugger();
+	if (!m_debugger) return DebugAction::Continue;
+	std::string objectName;
+	property(object, "name", objectName);
+	std::string kind = "HyperCard";
+	switch (object.kind) {
+	case ObjectRef::Kind::Button: kind = "Button"; break;
+	case ObjectRef::Kind::Field: kind = "Field"; break;
+	case ObjectRef::Kind::Card: kind = "Card"; break;
+	case ObjectRef::Kind::Background: kind = "Background"; break;
+	case ObjectRef::Kind::Stack: kind = "Stack"; break;
+	case ObjectRef::Kind::Family: kind = "Family"; break;
+	case ObjectRef::Kind::None: break;
+	}
+	if (m_debuggerStatus) {
+		QString status = reason == "checkpoint" ? "Checkpoint" : "Paused";
+		status += QString(" in %1").arg(toQString(handler));
+		if (!objectName.empty()) {
+			status += QString(" of %1 \"%2\"").arg(toQString(kind), toQString(objectName));
+		}
+		status += QString(" (line %1)").arg(line);
+		m_debuggerStatus->setText(status);
+	}
+	if (m_debuggerList) {
+		m_debuggerList->clear();
+		QString text = toQString(script);
+		text.replace('\r', '\n');
+		const QStringList lines = text.split('\n');
+		if (lines.size() == 1 && lines[0].isEmpty()) {
+			m_debuggerList->addItem("(no script text)");
+		} else {
+			for (const QString &sourceLine : lines) m_debuggerList->addItem(sourceLine);
+			const int row = std::clamp(line - 1, 0, m_debuggerList->count() - 1);
+			m_debuggerList->setCurrentRow(row);
+			if (QListWidgetItem *item = m_debuggerList->item(row)) {
+				m_debuggerList->scrollToItem(item);
+			}
+		}
+	}
+	m_debugger->show();
+	m_debugger->raise();
+	m_debugger->activateWindow();
+	m_debuggerAction = DebugAction::Continue;
+	m_debuggerPaused = true;
+	QEventLoop loop;
+	m_debuggerLoop = &loop;
+	if (m_debuggerPaused) loop.exec();
+	m_debuggerLoop = nullptr;
+	m_debuggerPaused = false;
+	return m_debuggerAction;
+}
+
+namespace {
+constexpr int kMessageWatcherMaxLines = 150;
+
+QString watcherRectString(const QWidget *widget, const std::string &fallback) {
+	if (widget && widget->isVisible()) {
+		const QRect r = widget->geometry();
+		return QString("%1,%2,%3,%4").arg(r.left()).arg(r.top())
+			.arg(r.right() + 1).arg(r.bottom() + 1);
+	}
+	return toQString(fallback.empty() ? "100,100,360,320" : fallback);
+}
+
+void applyWatcherRect(QWidget *widget, const std::string &text) {
+	QRect r;
+	if (parsePictureRect(text, r)) widget->setGeometry(r);
+}
+
+bool isWatcherName(const std::string &raw, bool &message) {
+	const std::string l = lowerAscii(trimmedAscii(raw));
+	if (l == "message watcher") { message = true; return true; }
+	if (l == "variable watcher") { message = false; return true; }
+	return false;
+}
+}
+
+void ZacCardWindow::ensureMessageWatcher() {
+	if (m_messageWatcher) return;
+	auto *panel = new QWidget(this, Qt::Tool | Qt::WindowStaysOnTopHint);
+	panel->setObjectName("messageWatcherWindow");
+	panel->setWindowTitle("Message Watcher");
+	auto *layout = new QVBoxLayout(panel);
+	layout->setContentsMargins(4, 4, 4, 4);
+	layout->setSpacing(3);
+	auto *checks = new QHBoxLayout;
+	auto *hideUnused = new QCheckBox("Hide unused messages", panel);
+	hideUnused->setObjectName("hideUnusedMessages");
+	hideUnused->setChecked(m_watcherHideUnused);
+	auto *hideIdle = new QCheckBox("Hide idle", panel);
+	hideIdle->setObjectName("hideIdleMessages");
+	hideIdle->setChecked(m_watcherHideIdle);
+	QObject::connect(hideUnused, &QCheckBox::toggled, panel, [this](bool on) {
+		m_watcherHideUnused = on;
+		rebuildMessageWatcher();
+	});
+	QObject::connect(hideIdle, &QCheckBox::toggled, panel, [this](bool on) {
+		m_watcherHideIdle = on;
+		rebuildMessageWatcher();
+	});
+	checks->addWidget(hideUnused);
+	checks->addWidget(hideIdle);
+	layout->addLayout(checks);
+	auto *list = new QListWidget(panel);
+	list->setObjectName("messageWatcherList");
+	list->setFont(QFont("Nimbus Mono PS", 10));
+	list->setMinimumSize(280, 180);
+	layout->addWidget(list, 1);
+	if (m_messageWatcherRect.empty()) m_messageWatcherRect = "100,100,380,300";
+	applyWatcherRect(panel, m_messageWatcherRect);
+	m_messageWatcher = panel;
+	m_messageList = list;
+	rebuildMessageWatcher();
+}
+
+void ZacCardWindow::ensureVariableWatcher() {
+	if (m_variableWatcher) return;
+	auto *panel = new QWidget(this, Qt::Tool | Qt::WindowStaysOnTopHint);
+	panel->setObjectName("variableWatcherWindow");
+	panel->setWindowTitle("Variable Watcher");
+	auto *layout = new QVBoxLayout(panel);
+	layout->setContentsMargins(4, 4, 4, 4);
+	layout->setSpacing(3);
+	auto *header = new QLabel("Global and local variables", panel);
+	layout->addWidget(header);
+	auto *list = new QListWidget(panel);
+	list->setObjectName("variableWatcherList");
+	list->setFont(QFont("Nimbus Mono PS", 10));
+	list->setMinimumSize(240, 200);
+	layout->addWidget(list, 1);
+	if (m_variableWatcherRect.empty()) m_variableWatcherRect = "120,140,380,380";
+	applyWatcherRect(panel, m_variableWatcherRect);
+	m_variableWatcher = panel;
+	m_variableList = list;
+	rebuildVariableWatcher();
+}
+
+void ZacCardWindow::rebuildMessageWatcher() {
+	if (!m_messageList) return;
+	m_messageList->clear();
+	for (const MessageTraceEntry &entry : m_messageTrace) {
+		if (m_watcherHideIdle && entry.idle) continue;
+		if (m_watcherHideUnused && !entry.handled) continue;
+		m_messageList->addItem(toQString(entry.text));
+	}
+	m_messageList->scrollToBottom();
+}
+
+void ZacCardWindow::rebuildVariableWatcher() {
+	if (!m_variableList) return;
+	m_variableList->clear();
+	for (const auto &[name, value] : m_watchedVariables) {
+		m_variableList->addItem(toQString(name + " = " + value));
+	}
+}
+
+void ZacCardWindow::traceMessage(const ObjectRef &target, const std::string &message,
+		const std::vector<std::string> &args, bool function, bool handled) {
+	(void)function;
+	std::string targetName;
+	switch (target.kind) {
+	case ObjectRef::Kind::Button:
+		targetName = std::string(target.backgroundPart ? "bkgnd button id " : "card button id ")
+			+ std::to_string(target.partId);
+		break;
+	case ObjectRef::Kind::Field:
+		targetName = std::string(target.backgroundPart ? "bkgnd field id " : "card field id ")
+			+ std::to_string(target.partId);
+		break;
+	case ObjectRef::Kind::Card:
+		targetName = "card id " + std::to_string(target.layerId);
+		break;
+	case ObjectRef::Kind::Background:
+		targetName = "bkgnd id " + std::to_string(target.layerId);
+		break;
+	case ObjectRef::Kind::Stack:
+		targetName = "stack";
+		break;
+	case ObjectRef::Kind::Family:
+		targetName = "family " + std::to_string(target.partId);
+		break;
+	case ObjectRef::Kind::None:
+		targetName = "HyperCard";
+		break;
+	}
+	std::string line = targetName + " " + message;
+	for (size_t i = 0; i < args.size(); i++) {
+		line += (i == 0 ? " " : ",") + args[i];
+	}
+	if (!handled) line = "(" + line + ")";
+	MessageTraceEntry entry;
+	entry.text = line;
+	entry.idle = lowerAscii(message) == "idle";
+	entry.handled = handled;
+	m_messageTrace.push_back(std::move(entry));
+	if (m_messageTrace.size() > size_t(kMessageWatcherMaxLines)) {
+		m_messageTrace.erase(m_messageTrace.begin());
+	}
+	if (m_messageWatcher && m_messageList && m_messageWatcher->isVisible()) {
+		const MessageTraceEntry &last = m_messageTrace.back();
+		if (!(m_watcherHideIdle && last.idle) && !(m_watcherHideUnused && !last.handled)) {
+			m_messageList->addItem(toQString(last.text));
+			while (m_messageList->count() > kMessageWatcherMaxLines) {
+				delete m_messageList->takeItem(0);
+			}
+			m_messageList->scrollToBottom();
+		}
+	}
+}
+
+void ZacCardWindow::traceVariable(const std::string &name, const std::string &value, bool global) {
+	(void)global;
+	m_watchedVariables[name] = value;
+	if (m_variableWatcher && m_variableList && m_variableWatcher->isVisible()) {
+		rebuildVariableWatcher();
+	}
+}
+
+bool ZacCardWindow::watcherWindowProperty(const std::string &name,
+		const std::string &rawProp, std::string &value) {
+	bool message = false;
+	if (!isWatcherName(name, message)) return false;
+	const std::string prop = lowerAscii(rawProp);
+	if (prop == "visible") {
+		QWidget *widget = message ? m_messageWatcher : m_variableWatcher;
+		value = widget && widget->isVisible() ? "true" : "false";
+		return true;
+	}
+	if (prop == "rect" || prop == "rectangle") {
+		value = fromQString(watcherRectString(message ? m_messageWatcher : m_variableWatcher,
+			message ? m_messageWatcherRect : m_variableWatcherRect));
+		return true;
+	}
+	if (prop == "loc" || prop == "location") {
+		QRect r;
+		const std::string rect = fromQString(watcherRectString(message ? m_messageWatcher : m_variableWatcher,
+			message ? m_messageWatcherRect : m_variableWatcherRect));
+		if (!parsePictureRect(rect, r)) return false;
+		value = std::to_string(r.left()) + "," + std::to_string(r.top());
+		return true;
+	}
+	if (message) {
+		if (prop == "hideidle") value = m_watcherHideIdle ? "true" : "false";
+		else if (prop == "hideunused") value = m_watcherHideUnused ? "true" : "false";
+		else return false;
+		return true;
+	}
+	if (prop == "hbarloc") value = std::to_string(m_watcherHBarLoc);
+	else if (prop == "vbarloc") value = std::to_string(m_watcherVBarLoc);
+	else return false;
+	return true;
+}
+
+bool ZacCardWindow::setWatcherWindowProperty(const std::string &name,
+		const std::string &rawProp, const std::string &value, std::string &error) {
+	bool message = false;
+	if (!isWatcherName(name, message)) return false;
+	const std::string prop = lowerAscii(rawProp);
+	auto setBool = [&](bool &target) {
+		const std::string l = lowerAscii(value);
+		target = l == "true" || l == "1" || l == "yes";
+	};
+	if (message && (prop == "hideidle" || prop == "hideunused")) {
+		if (prop == "hideidle") setBool(m_watcherHideIdle);
+		else setBool(m_watcherHideUnused);
+		if (m_messageWatcher) {
+			if (auto *box = m_messageWatcher->findChild<QCheckBox *>(
+					prop == "hideidle" ? "hideIdleMessages" : "hideUnusedMessages")) {
+				QSignalBlocker block(box);
+				box->setChecked(prop == "hideidle" ? m_watcherHideIdle : m_watcherHideUnused);
+			}
+		}
+		rebuildMessageWatcher();
+		return true;
+	}
+	if (prop == "visible") {
+		if (value == "true" || value == "1" || value == "yes") {
+			showWindow(message ? "Message Watcher" : "Variable Watcher");
+		} else {
+			hideWindow(message ? "Message Watcher" : "Variable Watcher");
+		}
+		return true;
+	}
+	if (prop == "rect" || prop == "rectangle") {
+		QRect r;
+		if (!parsePictureRect(value, r)) {
+			error = "Expected a rectangle here.";
+			return true;
+		}
+		const std::string normalized = std::to_string(r.left()) + "," + std::to_string(r.top())
+			+ "," + std::to_string(r.right() + 1) + "," + std::to_string(r.bottom() + 1);
+		if (message) {
+			m_messageWatcherRect = normalized;
+			if (m_messageWatcher) applyWatcherRect(m_messageWatcher, normalized);
+		} else {
+			m_variableWatcherRect = normalized;
+			if (m_variableWatcher) applyWatcherRect(m_variableWatcher, normalized);
+		}
+		return true;
+	}
+	if (prop == "loc" || prop == "location") {
+		std::vector<int> n;
+		if (!parseInts(value, n) || n.size() < 2) {
+			error = "Expected a point here.";
+			return true;
+		}
+		QWidget *widget = message ? m_messageWatcher : m_variableWatcher;
+		std::string &saved = message ? m_messageWatcherRect : m_variableWatcherRect;
+		QRect r;
+		if (!parsePictureRect(fromQString(watcherRectString(widget, saved)), r)) {
+			r = message ? QRect(100, 100, 280, 200) : QRect(120, 140, 260, 240);
+		}
+		r.moveTopLeft(QPoint(n[0], n[1]));
+		saved = std::to_string(r.left()) + "," + std::to_string(r.top())
+			+ "," + std::to_string(r.right() + 1) + "," + std::to_string(r.bottom() + 1);
+		if (widget) applyWatcherRect(widget, saved);
+		return true;
+	}
+	if (!message && (prop == "hbarloc" || prop == "vbarloc")) {
+		double n = 0;
+		if (toNumber(value, n)) {
+			if (prop == "hbarloc") m_watcherHBarLoc = std::clamp(int(n), 0, 1000);
+			else m_watcherVBarLoc = std::clamp(int(n), 0, 1000);
+		}
+		return true;
+	}
+	return false;
+}
+
+bool ZacCardWindow::showPalette(const std::string &name, int x, int y, bool hasPoint) {
+	if (showPowerPalette(name)) return true;
+	return showCustomPalette(name, x, y, hasPoint);
 }
 
 bool ZacCardWindow::showPowerPalette(const std::string &name) {
@@ -3467,6 +6752,8 @@ bool ZacCardWindow::windowProperty(const std::string &window, const std::string 
 		else value = {};
 		return true;
 	}
+	if (customPaletteProperty(window, property, value)) return true;
+	if (watcherWindowProperty(window, property, value)) return true;
 	if (!m_xcmd || !m_xcmd->running()) return false;
 	bool found = false;
 	std::string helperError;
@@ -3533,6 +6820,8 @@ bool ZacCardWindow::setWindowProperty(const std::string &window, const std::stri
 		syncPictureWindow(*picture);
 		return true;
 	}
+	if (setCustomPaletteProperty(window, property, value, error)) return true;
+	if (setWatcherWindowProperty(window, property, value, error)) return true;
 	if (!m_xcmd || !m_xcmd->running()) return false;
 	if (!hasWindow(window)) {
 		error = "No such window.";
@@ -3555,10 +6844,14 @@ bool ZacCardWindow::setWindowProperty(const std::string &window, const std::stri
 
 std::string ZacCardWindow::addColor(const std::string &rawSelector,
 		const std::vector<std::string> &args) {
-	const std::string selector = lowerAscii(rawSelector);
+	const std::string selector = lowerAscii(trimmedAscii(rawSelector));
 	const auto arg = [&](size_t i) { return i < args.size() ? args[i] : std::string(); };
+	if (!m_addColorEnabled && selector != "enable" && selector != "disable"
+			&& selector != "install" && selector != "remove" && selector != "depth") {
+		return {};
+	}
 	const auto isBackground = [](const std::string &layer) {
-		const std::string l = lowerAscii(layer);
+		const std::string l = lowerAscii(trimmedAscii(layer));
 		return l == "bg" || l == "bkgnd" || l == "background";
 	};
 	int layerId = 0;
@@ -3612,15 +6905,41 @@ std::string ZacCardWindow::addColor(const std::string &rawSelector,
 		return std::to_string(color.red) + "," + std::to_string(color.green) + ","
 			+ std::to_string(color.blue);
 	};
-	const auto typeText = [](ColorObject::Type type) -> std::string {
-		switch (type) {
-		case ColorObject::Type::Button: return "btn";
-		case ColorObject::Type::Field: return "fld";
-		case ColorObject::Type::Rectangle: return "rect";
-		default: return "pict";
+	const auto findPictResource = [&](const std::string &name) -> const Resource * {
+		if (name.empty()) return nullptr;
+		const Resource *res = m_stack->resources.findNamed(fourCC("PICT"), name);
+		if (!res) {
+			char *end = nullptr;
+			const long id = std::strtol(name.c_str(), &end, 10);
+			if (end && *end == 0 && end != name.c_str()) {
+				res = m_stack->resources.find(fourCC("PICT"), int(id));
+			}
 		}
+		return res;
 	};
-	const auto typeNumber = [](ColorObject::Type type) { return int(type); };
+	const auto isPictureFile = [&](const std::string &name) {
+		return findPictResource(name) == nullptr;
+	};
+	const auto objectTypeNumber = [&](const ColorObject &object) {
+		switch (object.type) {
+		case ColorObject::Type::Button: return 1;
+		case ColorObject::Type::Field: return 2;
+		case ColorObject::Type::Rectangle: return 3;
+		case ColorObject::Type::Picture:
+			return isPictureFile(object.picture) ? 5 : 4;
+		}
+		return 0;
+	};
+	const auto typeText = [&](const ColorObject &object) -> std::string {
+		switch (object.type) {
+		case ColorObject::Type::Button: return "buttonType";
+		case ColorObject::Type::Field: return "fieldType";
+		case ColorObject::Type::Rectangle: return "rectType";
+		case ColorObject::Type::Picture:
+			return isPictureFile(object.picture) ? "pictFileType" : "pictType";
+		}
+		return {};
+	};
 	const auto indexOf = [](const std::vector<ColorObject> &objects, int index) {
 		if (index < 1 || index > int(objects.size())) return -1;
 		return index - 1;
@@ -3637,49 +6956,205 @@ std::string ZacCardWindow::addColor(const std::string &rawSelector,
 		touch();
 		refresh();
 	};
+	const auto isPart = [](const ColorObject &object) {
+		return object.type == ColorObject::Type::Button || object.type == ColorObject::Type::Field;
+	};
+	const auto naturalPicture = [&](const std::string &name, bool asFile) -> QSize {
+		ColorObject probe;
+		probe.type = ColorObject::Type::Picture;
+		probe.picture = name;
+		probe.pictureFile = asFile;
+		const QImage image = resolveColorPicture(probe);
+		return image.isNull() ? QSize() : image.size();
+	};
+	const auto parsePictureBounds = [&](const std::string &text, const std::string &name,
+			bool asFile, Rect &rect) -> bool {
+		std::vector<int> values;
+		if (!parseInts(text, values)) return false;
+		if (values.size() >= 4) {
+			rect = Rect{ values[1], values[0], values[3], values[2] };
+			return true;
+		}
+		if (values.size() >= 2) {
+			const QSize size = naturalPicture(name, asFile);
+			rect = Rect{ values[1], values[0], values[1] + std::max(size.height(), 0),
+				values[0] + std::max(size.width(), 0) };
+			return true;
+		}
+		return false;
+	};
+	const auto previewsFor = [&](const std::string &layerName) -> std::vector<ColorObject> & {
+		if (isBackground(layerName)) {
+			layerId = background().id;
+			return m_colorBackgroundPreviews[layerId];
+		}
+		layerId = card().id;
+		return m_colorCardPreviews[layerId];
+	};
+	const auto parseEffect = [](const std::string &name) -> VisualEffect {
+		VisualEffect effect;
+		const std::string l = lowerAscii(name);
+		if (l == "fromleft") effect.effect = "wipe left";
+		else if (l == "fromright") effect.effect = "wipe right";
+		else if (l == "fromtop") effect.effect = "wipe down";
+		else if (l == "frombottom") effect.effect = "wipe up";
+		else if (l == "fromtopleft" || l == "frombottomright") effect.effect = "wipe left";
+		else if (l == "fromtopright" || l == "frombottomleft") effect.effect = "wipe right";
+		else if (l == "dissolve") effect.effect = "dissolve";
+		else if (l == "irisopen") effect.effect = "iris open";
+		else if (l == "irisclose") effect.effect = "iris close";
+		else if (l == "checkerboardopen" || l == "checkerboardclose"
+				|| l == "circlecheckeropen" || l == "circlecheckerclose") effect.effect = "checkerboard";
+		else if (l == "barndooropen") effect.effect = "barn door open";
+		else if (l == "barndoorclose") effect.effect = "barn door close";
+		else if (l == "combvertical" || l == "combhorizontal"
+				|| l == "venetianblindshorizontal" || l == "venetianblindsvertical") {
+			effect.effect = "venetian blinds";
+		} else if (l == "rectopen" || l == "rakehorizopen" || l == "rakevertopen") {
+			effect.effect = "iris open";
+		} else if (l == "rectclose" || l == "rakehorizclose" || l == "rakevertclose") {
+			effect.effect = "iris close";
+		} else if (l == "stamp" || l.empty()) {
+			effect.effect = "plain";
+		} else {
+			effect.effect = l;
+		}
+		return effect;
+	};
 
 	if (selector == "install") {
+		double depth = 8;
+		if (!arg(0).empty()) toNumber(arg(0), depth);
+		if (std::isfinite(depth)) m_addColorDepth = std::clamp(int(depth), 1, 32);
+		else m_addColorDepth = 8;
+		m_addColorEnabled = true;
 		m_state.color = true;
 		refresh();
 		return {};
 	}
 	if (selector == "remove") {
+		m_addColorEnabled = false;
 		m_state.color = false;
+		m_addColorActive = false;
+		m_state.colorCardPreviews.clear();
+		m_state.colorBackgroundPreviews.clear();
+		m_colorCardPreviews.clear();
+		m_colorBackgroundPreviews.clear();
 		refresh();
 		return {};
 	}
 	if (selector == "enable") {
+		m_addColorEnabled = true;
 		m_state.color = true;
 		refresh();
 		return {};
 	}
 	if (selector == "disable") {
+		m_addColorEnabled = false;
 		m_state.color = false;
 		refresh();
 		return {};
 	}
-	if (selector == "depth") return "8";
+	if (selector == "depth") return std::to_string(m_addColorDepth);
 	if (selector == "colorcard" || selector == "colorcardlayered" || selector == "colorbackground") {
+		const std::string effectName = arg(0);
+		int duration = 60;
+		if (!arg(1).empty()) {
+			double n = 0;
+			if (toNumber(arg(1), n)) duration = std::max(0, int(n));
+		}
+		const bool animate = !effectName.empty() && m_view
+			&& QGuiApplication::platformName() != "offscreen";
+		const QImage before = animate ? m_renderer.render(m_current, m_state) : QImage();
+		m_colorCardPreviews.erase(card().id);
+		m_colorBackgroundPreviews.erase(background().id);
+		m_state.colorCardPreviews.clear();
+		m_state.colorBackgroundPreviews.clear();
+		if (selector == "colorbackground") {
+			m_state.colorCardVisible = false;
+			m_state.colorLayered = false;
+		} else {
+			m_state.colorCardVisible = true;
+			m_state.colorLayered = selector == "colorcardlayered";
+		}
+		syncColorState();
+		if (animate && !before.isNull()) {
+			VisualEffect effect = parseEffect(effectName);
+			effect.durationMs = std::clamp(duration * 1000 / 60, 1, 5000);
+			const QImage after = m_renderer.render(m_current, m_state);
+			m_view->playVisualEffects({ effect }, before, after);
+		}
 		refresh();
 		return {};
 	}
-	if (selector == "compact" || selector == "sort") return {};
+	if (selector == "compact") {
+		const std::string layerName = arg(0);
+		std::vector<ColorObject> &objects = *layer(layerName);
+		const bool bg = isBackground(layerName);
+		const Layer *l = layerFor(layerId, bg);
+		if (!l) return {};
+		beginUndo("Compact Color Database");
+		const size_t before = objects.size();
+		objects.erase(std::remove_if(objects.begin(), objects.end(),
+			[l, &isPart](const ColorObject &object) {
+				if (!isPart(object)) return false;
+				const Part *part = l->part(object.id);
+				return !part || part->isButton != (object.type == ColorObject::Type::Button);
+			}), objects.end());
+		if (objects.size() != before) changed();
+		return {};
+	}
+	if (selector == "sort") {
+		std::vector<ColorObject> &objects = *layer(arg(0));
+		beginUndo("Sort Color Database");
+		std::stable_partition(objects.begin(), objects.end(),
+			[](const ColorObject &object) {
+				return object.type == ColorObject::Type::Rectangle
+					|| object.type == ColorObject::Type::Picture;
+			});
+		changed();
+		return {};
+	}
 	if (selector == "getbitscall") return {};
 	if (selector == "ispictureduplicate" || selector == "isduplicatepicture"
 			|| selector == "isduplicatepicturefile") {
-		return "false";
+		const std::string name = arg(0);
+		int refs = 0;
+		auto countIn = [&](const std::map<int, std::vector<ColorObject>> &db) {
+			for (const auto &[id, objects] : db) {
+				(void)id;
+				for (const ColorObject &object : objects) {
+					if (object.type == ColorObject::Type::Picture
+							&& lowerAscii(object.picture) == lowerAscii(name)) refs++;
+				}
+			}
+		};
+		countIn(m_stack->colorCards);
+		countIn(m_stack->colorBackgrounds);
+		return refs > 1 ? "true" : "false";
 	}
 	if (selector == "palette") {
 		showAddColorPalette();
 		return {};
 	}
 	if (selector == "mode") {
-		m_addColorMode = std::atoi(arg(0).c_str());
+		if (!arg(0).empty()) {
+			const int mode = std::atoi(arg(0).c_str());
+			if (mode != m_addColorMode) {
+				m_addColorTarget = ObjectRef();
+				m_addColorObject = {};
+			}
+			m_addColorMode = mode;
+			updateAddColorPalette();
+		}
 		return {};
 	}
 	if (selector == "close") {
 		if (m_addColorPalette) m_addColorPalette->hide();
 		m_addColorActive = false;
+		m_addColorTarget = ObjectRef();
+		m_addColorObject = {};
+		updateAddColorPalette();
 		return {};
 	}
 
@@ -3700,13 +7175,27 @@ std::string ZacCardWindow::addColor(const std::string &rawSelector,
 		std::vector<ColorObject> &objects = *layer(arg(0));
 		const bool bg = isBackground(arg(0));
 		std::vector<int> point;
-		if (!parseInts(arg(1), point) || point.size() < 2) return "-1,0";
+		if (!parseInts(arg(1), point) || point.size() < 2) return "-1,-1";
+		std::string filter = lowerAscii(arg(2));
+		filter.erase(std::remove_if(filter.begin(), filter.end(), [](char c) {
+			return !std::isalnum(uint8_t(c));
+		}), filter.end());
+		int wanted = 0;
+		if (filter == "buttontype" || filter == "btn" || filter == "button") wanted = 1;
+		else if (filter == "fieldtype" || filter == "fld" || filter == "field") wanted = 2;
+		else if (filter == "recttype" || filter == "rect" || filter == "rectangle") wanted = 3;
+		else if (filter == "picttype" || filter == "pict") wanted = 4;
+		else if (filter == "pictfiletype" || filter == "pictfile") wanted = 5;
 		for (int i = int(objects.size()) - 1; i >= 0; i--) {
+			const ColorObject &object = objects[size_t(i)];
+			if (object.hidden) continue;
+			const int typeNum = objectTypeNumber(object);
+			if (wanted && typeNum != wanted) continue;
 			QRect rect;
-			if (!objectRect(objects[size_t(i)], bg, rect) || !rect.contains(point[0], point[1])) continue;
-			return std::to_string(i + 1) + "," + std::to_string(typeNumber(objects[size_t(i)].type));
+			if (!objectRect(object, bg, rect) || !rect.contains(point[0], point[1])) continue;
+			return std::to_string(i + 1) + "," + std::to_string(typeNum);
 		}
-		return "-1,0";
+		return "-1,-1";
 	}
 
 	if (selector == "getobjectbounds" || selector == "getobjectcolor" || selector == "getobjectbevel"
@@ -3715,10 +7204,18 @@ std::string ZacCardWindow::addColor(const std::string &rawSelector,
 		const int i = indexOf(objects, std::atoi(arg(1).c_str()));
 		if (i < 0) return {};
 		const ColorObject &object = objects[size_t(i)];
-		if (selector == "getobjectcolor") return colorText(object.color);
+		if (selector == "getobjectcolor") {
+			const std::string colors = colorText(object.color);
+			if (object.type == ColorObject::Type::Picture) {
+				return colors + "," + (object.transparent ? "t" : "o");
+			}
+			return colors;
+		}
 		if (selector == "getobjectbevel") return std::to_string(object.bevel);
-		if (selector == "getobjecttype") return typeText(object.type);
-		if (selector == "getpictname") return object.picture;
+		if (selector == "getobjecttype") return typeText(object);
+		if (selector == "getpictname") {
+			return object.type == ColorObject::Type::Picture ? object.picture : std::string();
+		}
 		QRect rect;
 		if (!objectRect(object, isBackground(arg(0)), rect)) return {};
 		return std::to_string(rect.left()) + "," + std::to_string(rect.top()) + ","
@@ -3756,7 +7253,10 @@ std::string ZacCardWindow::addColor(const std::string &rawSelector,
 		ColorObject object;
 		object.type = ColorObject::Type::Picture;
 		object.picture = arg(1);
-		parseRect(arg(2), object.rect);
+		object.pictureFile = selector == "addpictfile";
+		if (!parsePictureBounds(arg(2), object.picture, object.pictureFile, object.rect)) {
+			object.rect = Rect{};
+		}
 		object.transparent = lowerAscii(arg(3)) == "t";
 		beginUndo("Color Picture");
 		int index = arg(4).empty() ? -1 : std::atoi(arg(4).c_str());
@@ -3767,8 +7267,29 @@ std::string ZacCardWindow::addColor(const std::string &rawSelector,
 
 	if (selector == "colorrect" || selector == "colorbutton" || selector == "colorfield"
 			|| selector == "colorpict" || selector == "colorpictfile") {
-		/* These are temporary previews.  Persistent add* calls are what Color
-		 * Tools stores, and colorCard redraws from the database. */
+		std::vector<ColorObject> &previews = previewsFor(arg(0));
+		ColorObject object;
+		if (selector == "colorbutton" || selector == "colorfield") {
+			object.type = selector == "colorbutton" ? ColorObject::Type::Button : ColorObject::Type::Field;
+			object.id = std::atoi(arg(1).c_str());
+			parseColor(arg(2), object.color);
+			object.bevel = std::atoi(arg(3).c_str());
+		} else if (selector == "colorrect") {
+			object.type = ColorObject::Type::Rectangle;
+			parseRect(arg(1), object.rect);
+			parseColor(arg(2), object.color);
+			object.bevel = std::atoi(arg(3).c_str());
+		} else {
+			object.type = ColorObject::Type::Picture;
+			object.picture = arg(1);
+			object.pictureFile = selector == "colorpictfile";
+			if (!parsePictureBounds(arg(2), object.picture, object.pictureFile, object.rect)) {
+				object.rect = Rect{};
+			}
+			object.transparent = lowerAscii(arg(3)) == "t";
+		}
+		previews.push_back(std::move(object));
+		refresh();
 		return {};
 	}
 
@@ -3800,9 +7321,19 @@ std::string ZacCardWindow::addColor(const std::string &rawSelector,
 		ColorObject &object = objects[size_t(i)];
 		beginUndo("Change Color Object");
 		if (selector == "changeobjectcolor") parseColor(arg(2), object.color);
-		else if (selector == "changeobjectbounds") parseRect(arg(2), object.rect);
+		else if (selector == "changeobjectbounds") parsePictureBounds(arg(2),
+			object.picture, object.pictureFile, object.rect);
 		else if (selector == "changeobjectbevel") object.bevel = std::atoi(arg(2).c_str());
 		else object.transparent = lowerAscii(arg(2)) == "t";
+		changed();
+		return {};
+	}
+
+	if (selector == "enableobject" || selector == "disableobject") {
+		std::vector<ColorObject> &objects = *layer(arg(0));
+		const int i = indexOf(objects, std::atoi(arg(1).c_str()));
+		if (i < 0) return {};
+		objects[size_t(i)].hidden = selector == "disableobject";
 		changed();
 		return {};
 	}
@@ -3815,12 +7346,22 @@ std::string ZacCardWindow::addColor(const std::string &rawSelector,
 		beginUndo("Move Color Object");
 		ColorObject object = objects[size_t(i)];
 		objects.erase(objects.begin() + i);
-		if (selector == "movetofront") objects.push_back(object);
-		else if (selector == "movetoback") objects.insert(objects.begin(), object);
-		else if (selector == "moveforward") objects.insert(objects.begin() + std::min(i + 1, int(objects.size())), object);
-		else objects.insert(objects.begin() + std::max(i - 1, 0), object);
+		int newIndex = 0;
+		if (selector == "movetofront") {
+			objects.push_back(object);
+			newIndex = int(objects.size()) - 1;
+		} else if (selector == "movetoback") {
+			objects.insert(objects.begin(), object);
+			newIndex = 0;
+		} else if (selector == "moveforward") {
+			newIndex = std::min(i + 1, int(objects.size()));
+			objects.insert(objects.begin() + newIndex, object);
+		} else {
+			newIndex = std::max(i - 1, 0);
+			objects.insert(objects.begin() + newIndex, object);
+		}
 		changed();
-		return {};
+		return std::to_string(newIndex + 1);
 	}
 
 	return {};
@@ -4474,10 +8015,32 @@ void ZacCardWindow::showWindow(const std::string &name) {
 		m_windowManager->show();
 		m_windowManager->raise();
 		refreshWindowList();
+	} else if (wanted.compare("Message Watcher", Qt::CaseInsensitive) == 0) {
+		ensureMessageWatcher();
+		rebuildMessageWatcher();
+		m_messageWatcher->show();
+		m_messageWatcher->raise();
+	} else if (wanted.compare("Variable Watcher", Qt::CaseInsensitive) == 0) {
+		ensureVariableWatcher();
+		rebuildVariableWatcher();
+		m_variableWatcher->show();
+		m_variableWatcher->raise();
+	} else if (wanted.compare("Patterns", Qt::CaseInsensitive) == 0) {
+		ensurePatternsPalette();
+		updatePatternsPalette();
+		m_patternsPalette->show();
+		m_patternsPalette->raise();
+	} else if (CustomPalette *palette = findCustomPalette(name)) {
+		createCustomPaletteWidget(*palette);
+		if (palette->widget) {
+			palette->widget->show();
+			palette->widget->raise();
+		}
 	} else if (m_addColorPalette && wanted.compare("AddColor", Qt::CaseInsensitive) == 0) {
 		m_addColorPalette->show();
 		m_addColorPalette->raise();
 		m_addColorActive = true;
+		updateAddColorPalette();
 	} else if (m_xcmd && m_xcmd->running()) {
 		std::string helperError;
 		m_xcmd->showWindow(name, true, helperError);
@@ -4502,6 +8065,14 @@ void ZacCardWindow::hideWindow(const std::string &name) {
 	} else if (m_windowManager && (wanted.compare("Window Mgr.", Qt::CaseInsensitive) == 0
 			|| wanted.compare("Window Manager", Qt::CaseInsensitive) == 0)) {
 		m_windowManager->hide();
+	} else if (wanted.compare("Message Watcher", Qt::CaseInsensitive) == 0) {
+		if (m_messageWatcher) m_messageWatcher->hide();
+	} else if (wanted.compare("Variable Watcher", Qt::CaseInsensitive) == 0) {
+		if (m_variableWatcher) m_variableWatcher->hide();
+	} else if (wanted.compare("Patterns", Qt::CaseInsensitive) == 0) {
+		if (m_patternsPalette) m_patternsPalette->hide();
+	} else if (CustomPalette *palette = findCustomPalette(name)) {
+		if (palette->widget) palette->widget->hide();
 	} else if (m_addColorPalette && wanted.compare("AddColor", Qt::CaseInsensitive) == 0) {
 		m_addColorPalette->hide();
 		m_addColorActive = false;
@@ -4520,6 +8091,13 @@ void ZacCardWindow::closeWindow(const std::string &name) {
 		removePictureWindow(id);
 		refresh();
 		return;
+	}
+	for (QWidget *widget : QApplication::topLevelWidgets()) {
+		if (widget != this && widget->objectName() == "textDocumentWindow"
+				&& widget->windowTitle().compare(wanted, Qt::CaseInsensitive) == 0) {
+			widget->close();
+			return;
+		}
 	}
 	if (m_templatePalette && wanted.compare("StackTemplatePal", Qt::CaseInsensitive) == 0) {
 		m_templatePalette->hide();
@@ -4543,11 +8121,37 @@ void ZacCardWindow::closeWindow(const std::string &name) {
 		m_windowManager->deleteLater();
 		m_windowManager = nullptr;
 		m_windowList = nullptr;
+	} else if (wanted.compare("Message Watcher", Qt::CaseInsensitive) == 0) {
+		if (m_messageWatcher) {
+			m_messageWatcher->hide();
+			m_messageWatcher->deleteLater();
+		}
+		m_messageWatcher = nullptr;
+		m_messageList = nullptr;
+	} else if (wanted.compare("Variable Watcher", Qt::CaseInsensitive) == 0) {
+		if (m_variableWatcher) {
+			m_variableWatcher->hide();
+			m_variableWatcher->deleteLater();
+		}
+		m_variableWatcher = nullptr;
+		m_variableList = nullptr;
+	} else if (wanted.compare("Patterns", Qt::CaseInsensitive) == 0) {
+		if (m_patternsPalette) {
+			m_patternsPalette->hide();
+			m_patternsPalette->deleteLater();
+		}
+		m_patternsPalette = nullptr;
+	} else if (findCustomPalette(name)) {
+		closeCustomPalette(lowerAscii(trimmedAscii(name)));
 	} else if (m_addColorPalette && wanted.compare("AddColor", Qt::CaseInsensitive) == 0) {
 		m_addColorPalette->hide();
 		m_addColorPalette->deleteLater();
 		m_addColorPalette = nullptr;
+		m_addColorHint = nullptr;
+		m_addColorStatus = nullptr;
 		m_addColorActive = false;
+		m_addColorTarget = ObjectRef();
+		m_addColorObject = {};
 	} else if (m_xcmd && m_xcmd->running()) {
 		std::string helperError;
 		m_xcmd->closeWindow(name, helperError);
@@ -4607,6 +8211,7 @@ bool ZacCardWindow::createStackFromBackground(const std::string &path, int backg
 }
 
 void ZacCardWindow::chooseTool(const std::string &name) {
+	if (m_view) m_view->commitPaintText();
 	const std::string t = lowerAscii(name);
 	auto has = [&t](const char *word) { return t.find(word) != std::string::npos; };
 	if (has("browse")) setTool(Tool::Browse);
@@ -4829,9 +8434,24 @@ bool ZacCardWindow::openStack(const std::string &name) {
 			stackName().compare(wanted, Qt::CaseInsensitive) == 0) {
 		return true;
 	}
+	/* Going to another stack sends the current stack's close messages, with
+	 * `the destination` naming the stack being entered. */
+	const auto leaveFor = [&](const QString &destination) {
+		if (m_engine.messagesLocked()) return;
+		if (m_view) m_view->commitFieldEdit();
+		const std::string previous = m_destination;
+		m_destination = macPath(destination);
+		sendMessage(thisCard(), "closeCard", {}, true);
+		sendMessage(parent(thisCard()), "closeBackground", {}, true);
+		sendMessage(ObjectRef{ ObjectRef::Kind::Stack }, "closeStack", {}, true);
+		sendMessage(ObjectRef{ ObjectRef::Kind::Stack }, "suspendStack", {}, true);
+		m_destination = previous;
+	};
 	for (ZacCardWindow *w : s_windows) {
+		if (w == this) continue;
 		if (w->shortStackName().compare(wanted, Qt::CaseInsensitive) == 0 ||
 				w->stackName().compare(wanted, Qt::CaseInsensitive) == 0) {
+			leaveFor(w->m_path);
 			w->show();
 			w->raise();
 			w->activateWindow();
@@ -4841,6 +8461,7 @@ bool ZacCardWindow::openStack(const std::string &name) {
 	}
 	const QString path = findStackFile(wanted);
 	if (path.isEmpty()) return false;
+	leaveFor(path);
 	return open(path) != nullptr;
 }
 
@@ -4864,7 +8485,8 @@ void ZacCardWindow::showHelp() {
 		"Paint tools: draw on the card, or turn on Edit > Background.\n"
 		"File: New Stack, Open, Save, Print.\n"
 		"Edit: Undo, Cut/Copy/Paste, New/Delete Card, Text Style.\n"
-		"Go > Home opens the Home stack when it is nearby; Go > Message opens the Message Box.",
+		"Go > Home opens the Home stack when it is nearby; Go > Message opens the Message Box.\n\n"
+		"Dedicated to Bill Atkinson (1951–2025), creator of HyperCard.",
 		"OK", QString());
 }
 
@@ -4874,18 +8496,31 @@ bool ZacCardWindow::goTo(const ObjectRef &target) {
 		for (ZacCardWindow *w : s_windows) {
 			if (w->m_windowId == target.stackWindow) other = w;
 		}
-		if (!other) return false;
+		if (!other) {
+			m_visualEffects.clear();
+			return false;
+		}
+		if (!m_visualEffects.empty()) {
+			other->m_visualEffects = m_visualEffects;
+			m_visualEffects.clear();
+		}
 		int index = -1;
 		if (target.kind == ObjectRef::Kind::Card) {
 			index = other->m_stack->cardIndexById(target.layerId);
 			if (index < 0) return false;
 		}
 		/* Going to another stack leaves the current card, so HyperCard sends
-		 * its close messages before switching windows. */
+		 * its close messages before switching windows.  `the destination`
+		 * names the stack being entered for those handlers. */
 		if (!m_engine.messagesLocked()) {
 			if (m_view) m_view->commitFieldEdit();
+			const std::string previous = m_destination;
+			m_destination = macPath(other->m_path);
 			sendMessage(thisCard(), "closeCard", {}, true);
 			sendMessage(parent(thisCard()), "closeBackground", {}, true);
+			sendMessage(ObjectRef{ ObjectRef::Kind::Stack }, "closeStack", {}, true);
+			sendMessage(ObjectRef{ ObjectRef::Kind::Stack }, "suspendStack", {}, true);
+			m_destination = previous;
 		}
 		ObjectRef local = target;
 		local.stackWindow = 0;
@@ -4903,6 +8538,7 @@ bool ZacCardWindow::goTo(const ObjectRef &target) {
 			other->m_state.selectedPart = 0;
 			other->m_state.fieldScroll.clear();
 			other->m_state.externalOverlay = QImage();
+			other->m_visualEffects.clear();
 			other->refresh();
 			if (!other->m_engine.messagesLocked()) {
 				other->sendMessage(other->parent(other->thisCard()), "openBackground", {}, true);
@@ -4946,6 +8582,25 @@ bool ZacCardWindow::goBack() {
 		m_history.pop_back();
 		const int i = m_stack->cardIndexById(id);
 		if (i >= 0 && i != m_current) {
+			m_forward.push_back(card().id);
+			if (m_forward.size() > 100) m_forward.erase(m_forward.begin());
+			goToCard(i, false);
+			updateMenus();
+			return true;
+		}
+	}
+	updateMenus();
+	return false;
+}
+
+bool ZacCardWindow::goForth() {
+	while (!m_forward.empty()) {
+		const int id = m_forward.back();
+		m_forward.pop_back();
+		const int i = m_stack->cardIndexById(id);
+		if (i >= 0 && i != m_current) {
+			m_history.push_back(card().id);
+			if (m_history.size() > 100) m_history.erase(m_history.begin());
 			goToCard(i, false);
 			updateMenus();
 			return true;
@@ -5084,13 +8739,12 @@ void ZacCardWindow::changeEvent(QEvent *event) {
 
 /* ---- Info ---- */
 
-void ZacCardWindow::showInfo(bool background, int partId) {
-	const Layer &layer = background ? static_cast<const Layer &>(this->background()) : static_cast<const Layer &>(card());
+void ZacCardWindow::showPartInfo(bool background, Layer &layer, Card &context, int partId) {
 	const Part *p = layer.part(partId);
 	if (!p) return;
 	Part edited = *p;
 	QString text;
-	if (const PartContent *content = partText(*m_stack, card(), *p, background)) {
+	if (const PartContent *content = partText(*m_stack, context, *p, background)) {
 		text = toQString(content->text);
 	}
 	std::vector<std::pair<int, std::string>> icons;
@@ -5109,18 +8763,32 @@ void ZacCardWindow::showInfo(bool background, int partId) {
 	Part *part = const_cast<Part *>(p);
 	*part = edited;
 	if (!edited.isButton) {
-		setPartText(*m_stack, card(), *part, background, fromQString(text));
+		setPartText(*m_stack, context, *part, background, fromQString(text));
 	}
 	touch();
 	refresh();
 }
 
+void ZacCardWindow::showInfo(bool background, int partId) {
+	if (background) {
+		showPartInfo(true, const_cast<Layer &>(static_cast<const Layer &>(this->background())),
+			card(), partId);
+	} else {
+		showPartInfo(false, static_cast<Layer &>(card()), card(), partId);
+	}
+}
+
 void ZacCardWindow::showCardInfo() {
-	Card &c = card();
+	showCardInfoFor(m_current);
+}
+
+void ZacCardWindow::showCardInfoFor(int index) {
+	if (index < 0 || index >= int(m_stack->cards.size())) return;
+	Card &c = m_stack->cards[size_t(index)];
 	int buttons = 0, fields = 0;
 	for (const Part &p : c.parts) (p.isButton ? buttons : fields)++;
 	QString facts = QString("Card %1 out of %2, ID %3\n%4 card fields, %5 card buttons\n%6")
-		.arg(m_current + 1).arg(m_stack->cards.size()).arg(c.id).arg(fields).arg(buttons)
+		.arg(index + 1).arg(m_stack->cards.size()).arg(c.id).arg(fields).arg(buttons)
 		.arg(QString(c.marked ? "Marked  " : "") + (c.dontSearch ? "Don't Search  " : "")
 			+ (c.cantDelete ? "Can't Delete" : ""));
 	QString name = toQString(c.name), script = toQString(c.script);
@@ -5134,14 +8802,23 @@ void ZacCardWindow::showCardInfo() {
 }
 
 void ZacCardWindow::showBackgroundInfo() {
-	Background &bg = *m_stack->background(card().backgroundId);
+	const Background *bg = m_stack->background(card().backgroundId);
+	if (bg) showBackgroundInfoFor(bg->id);
+}
+
+void ZacCardWindow::showBackgroundInfoFor(int backgroundId) {
+	Background *found = m_stack->background(backgroundId);
+	if (!found) return;
+	Background &bg = *found;
 	int buttons = 0, fields = 0;
 	for (const Part &p : bg.parts) (p.isButton ? buttons : fields)++;
+	int shared = 0;
+	for (const Card &c : m_stack->cards) if (c.backgroundId == bg.id) shared++;
 	std::string number;
 	property(ObjectRef{ ObjectRef::Kind::Background, false, bg.id, 0 }, "number", number);
 	QString facts = QString("Background %1 out of %2, ID %3\nShared by %4 cards\n%5 background fields, %6 background buttons")
 		.arg(QString::fromStdString(number)).arg(m_stack->backgrounds.size()).arg(bg.id)
-		.arg(count(ObjectSpec::Type::Card, ObjectSpec::Layer::Background)).arg(fields).arg(buttons);
+		.arg(shared).arg(fields).arg(buttons);
 	QString name = toQString(bg.name), script = toQString(bg.script);
 	if (editInfoDialog(this, "Background Info", facts, name, script, true,
 			[this](const QString &source) { return m_engine.check(source.toStdString()); })) {
@@ -5149,6 +8826,53 @@ void ZacCardWindow::showBackgroundInfo() {
 		bg.name = fromQString(name);
 		bg.script = fromQString(script);
 		touch();
+	}
+}
+
+void ZacCardWindow::editScript(const ObjectRef &object) {
+	if (object.stackWindow != 0 && object.stackWindow != m_windowId) {
+		for (ZacCardWindow *w : s_windows) {
+			if (w->m_windowId != object.stackWindow) continue;
+			ObjectRef local = object;
+			local.stackWindow = 0;
+			w->show();
+			w->raise();
+			w->activateWindow();
+			s_active = w;
+			w->editScript(local);
+			return;
+		}
+		return;
+	}
+	switch (object.kind) {
+	case ObjectRef::Kind::Button:
+	case ObjectRef::Kind::Field: {
+		Layer *layer = nullptr;
+		if (object.backgroundPart) {
+			layer = m_stack->background(object.layerId);
+		} else {
+			const int i = m_stack->cardIndexById(object.layerId);
+			if (i >= 0) layer = &m_stack->cards[size_t(i)];
+		}
+		if (!layer) return;
+		Card &context = object.backgroundPart ? cardForRef(object)
+			: m_stack->cards[size_t(m_stack->cardIndexById(object.layerId))];
+		showPartInfo(object.backgroundPart, *layer, context, object.partId);
+		break;
+	}
+	case ObjectRef::Kind::Card: {
+		const int i = m_stack->cardIndexById(object.layerId);
+		if (i >= 0) showCardInfoFor(i);
+		break;
+	}
+	case ObjectRef::Kind::Background:
+		showBackgroundInfoFor(object.layerId);
+		break;
+	case ObjectRef::Kind::Stack:
+		showStackInfo();
+		break;
+	default:
+		break;
 	}
 }
 
@@ -5164,6 +8888,7 @@ void ZacCardWindow::showStackInfo() {
 	if (s.cantAbort) protection += "Can't Abort  ";
 	if (s.cantPeek) protection += "Can't Peek  ";
 	if (s.hasPassword) protection += "Password  ";
+	if (s.privateAccess) protection += "Private Access  ";
 	const int icons = s.resources.count(fourCC("ICON"));
 	QString facts = QString("%1\n%2\nHyperCard %3 stack (format %4), from its %5\nCreated by %6; last changed by %7\n"
 		"%8 cards, %9 backgrounds; %10 × %11\nResources: %12\nProtection: %13")

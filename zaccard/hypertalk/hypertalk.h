@@ -47,6 +47,7 @@ struct Handler {
 
 struct Script {
 	std::vector<Handler> handlers;
+	std::string source; /* the text it was compiled from */
 	std::string error; /* a structural error found while compiling */
 	int errorLine = 0;
 	const Handler *find(const std::string &name, bool function) const;
@@ -56,7 +57,7 @@ Script compile(const std::string &text);
 
 /* A HyperCard object, as the host identifies it. */
 struct ObjectRef {
-	enum class Kind { None, Button, Field, Card, Background, Stack };
+	enum class Kind { None, Button, Field, Card, Background, Stack, Family };
 	Kind kind = Kind::None;
 	bool backgroundPart = false; /* a part on the background layer */
 	int layerId = 0;             /* the card or background (holding the part) */
@@ -74,7 +75,7 @@ struct ObjectRef {
 /* "card field 2", "next card", "background id 3": an object as a script
  * names it, resolved by the host against the current card. */
 struct ObjectSpec {
-	enum class Type { Button, Field, Card, Background, Stack };
+	enum class Type { Button, Field, Card, Background, Stack, Family };
 	enum class Layer { Unspecified, Card, Background };
 	enum class By { Number, Id, Name, This, Next, Prev, First, Last, Middle, Any };
 	Type type = Type::Card;
@@ -86,6 +87,33 @@ struct ObjectSpec {
 	 * page 400; the Home stack depends on it. */
 	std::shared_ptr<ObjectSpec> owner;
 };
+
+/* One `visual effect` transition queued before a `go`. */
+struct VisualEffect {
+	std::string effect;
+	std::string speed;
+	std::string image;
+	int durationMs = 0; /* explicit duration for Color Tools transitions */
+};
+
+/* Options for HyperTalk's `read from file` command. */
+struct TextReadRequest {
+	bool hasStart = false;
+	long long start = 0; /* >= 0 from start, < 0 from end */
+	bool hasCount = false;
+	long long count = 0;
+	bool hasUntil = false;
+	std::string until; /* stop after first char in this set; empty = eof */
+};
+
+struct TextWriteRequest {
+	bool hasOffset = false;
+	bool atEnd = false;
+	long long offset = 0; /* >= 0 from start, < 0 from end */
+};
+
+/* What the debugger asked for at a checkpoint or step pause. */
+enum class DebugAction { Continue, Step, Trace, Stop };
 
 class Host {
 public:
@@ -107,11 +135,28 @@ public:
 	/* Go to a card; the host sends closeCard, openCard and the rest. */
 	virtual bool goTo(const ObjectRef &card) = 0;
 	virtual bool goBack() = 0;
+	virtual bool goForth() { return false; }
 	/* "the number of cards", "the number of bg fields", ... */
 	virtual int count(ObjectSpec::Type type, ObjectSpec::Layer layer) = 0;
+	/* selectedButton(family): the highlighted button in a card or
+	 * background family, as an object descriptor, or empty. */
+	virtual std::string selectedButton(int family, bool background) {
+		(void)family; (void)background;
+		return {};
+	}
+	/* the destination / destination(): the stack being moved to during
+	 * closeCard, closeBackground, closeStack and suspendStack, else the
+	 * current stack's Mac path. */
+	virtual std::string destination() { return {}; }
 	/* Returns the button clicked. */
 	virtual std::string answer(const std::string &prompt, const std::vector<std::string> &buttons) = 0;
 	virtual bool ask(const std::string &prompt, const std::string &initial, std::string &reply) = 0;
+	/* ask password: the reply is typed hidden; ask password clear passes it
+	 * through, otherwise the command hashes it with HyperCard's algorithm. */
+	virtual bool askPassword(const std::string &prompt, const std::string &initial,
+		std::string &reply) {
+		return ask(prompt, initial, reply);
+	}
 	virtual void beep() = 0;
 	virtual std::string messageBox() = 0;
 	virtual void setMessageBox(const std::string &text) = 0;
@@ -175,6 +220,11 @@ public:
 	}
 	/* `palette "Super Grouper"` and `palette "Window Mgr."`. */
 	virtual bool showPowerPalette(const std::string &name) { (void)name; return false; }
+	/* `palette name, point`: built-in palettes or a PLTE/PICT resource. */
+	virtual bool showPalette(const std::string &name, int x, int y, bool hasPoint) {
+		(void)x; (void)y; (void)hasPoint;
+		return showPowerPalette(name);
+	}
 	/* AddColor selector and its comma-separated arguments.  The return
 	 * value becomes HyperCard's `the result`. */
 	virtual std::string addColor(const std::string &selector,
@@ -243,19 +293,149 @@ public:
 		const std::string &property, const std::string &value) {
 		(void)menu; (void)item; (void)property; (void)value;
 	}
+	/* `edit script of object`: open the object's script editor. */
+	virtual void editScript(const ObjectRef &object) { (void)object; }
+	/* `type text [with commandKey]`: insert at the insertion point or run
+	 * the command-key shortcut. */
+	virtual void typeText(const std::string &text, bool commandKey) {
+		(void)text; (void)commandKey;
+	}
+	/* HyperCard's `flash n` screen inversion command. */
+	virtual void flash(int times) { (void)times; }
+	/* `keyDown`, `arrowKey`, `enterInField`, etc. default actions. */
+	virtual void keyCommand(const std::string &command, const std::string &arg) {
+		(void)command; (void)arg;
+	}
+	/* Script debugging / watcher callbacks. */
+	virtual bool tracingMessages() const { return false; }
+	virtual bool tracingVariables() const { return false; }
+	virtual void traceMessage(const ObjectRef &target, const std::string &message,
+		const std::vector<std::string> &args, bool function, bool handled) {
+		(void)target; (void)message; (void)args; (void)function; (void)handled;
+	}
+	virtual void traceVariable(const std::string &name, const std::string &value, bool global) {
+		(void)name; (void)value; (void)global;
+	}
+	/* A debug checkpoint or debugger step. The host pauses (usually in a
+	 * nested event loop) and returns the next action. */
+	virtual DebugAction debugBreak(const ObjectRef &object, const std::string &handler,
+		int line, const std::string &script, const std::string &reason) {
+		(void)object; (void)handler; (void)line; (void)script; (void)reason;
+		return DebugAction::Continue;
+	}
+	/* Visual transitions to use on the next card change. */
+	virtual void setVisualEffects(const std::vector<VisualEffect> &effects) {
+		(void)effects;
+	}
+	/* HyperCard's painting properties (`pattern`, `brush`, `lineSize`, ...). */
+	virtual bool paintProperty(const std::string &name, std::string &value) {
+		(void)name; (void)value;
+		return false;
+	}
+	virtual bool setPaintProperty(const std::string &name, const std::string &value) {
+		(void)name; (void)value;
+		return false;
+	}
+	virtual void resetPaintProperties() {}
+	/* HyperCard printing.  beginPrinting starts a job (`report` chooses report
+	 * printing; `templateName` empty uses the saved/active template or dialog);
+	 * the return value is the HyperTalk `the result`. printCard receives card
+	 * coordinates for an optional clipped rectangle. endPrinting sends the
+	 * queued pages to the printer and returns `the result`. */
+	virtual std::string beginPrinting(bool report, bool withDialog,
+		const std::string &templateName) {
+		(void)report; (void)withDialog; (void)templateName;
+		return "ZacCard can't print yet.";
+	}
+	virtual std::string endPrinting() { return {}; }
+	virtual void printCard(const ObjectRef &card, bool hasRect,
+		int left, int top, int right, int bottom) {
+		(void)card; (void)hasRect; (void)left; (void)top; (void)right; (void)bottom;
+	}
+	virtual void printAllCards() {}
+	virtual void printMarkedCards() {}
+	virtual void printNextCards(int count) { (void)count; }
+	virtual void printPart(const ObjectRef &part) { (void)part; }
+	virtual void printText(const std::string &text) { (void)text; }
+	virtual std::string printFileWithApp(const std::string &file, const std::string &app) {
+		(void)file; (void)app;
+		return "Couldn't open that application.";
+	}
+	virtual std::string copyTemplate(const std::string &name, const std::string &stackName) {
+		(void)name; (void)stackName;
+		return "ZacCard can't copy report templates yet.";
+	}
+	virtual bool printProperty(const std::string &name, std::string &value) {
+		if (name == "printmargins") value = "0,0,0,0";
+		else if (name == "printtextalign") value = "left";
+		else if (name == "printtextfont") value = "Geneva";
+		else if (name == "printtextheight") value = "13";
+		else if (name == "printtextsize") value = "10";
+		else if (name == "printtextstyle") value = "plain";
+		else return false;
+		return true;
+	}
+	virtual bool setPrintProperty(const std::string &name, const std::string &value,
+		std::string &error) {
+		(void)name; (void)value;
+		error = "ZacCard can't set that printing property yet.";
+		return false;
+	}
+	virtual void resetPrintProperties() {}
+	/* `dial number [with modem [commands]]`. */
+	virtual void dial(const std::string &number, bool modem,
+			const std::string &modemCommands) {
+		(void)number; (void)modem; (void)modemCommands;
+	}
+	/* MacPaint picture import/export; returns the HyperTalk result. */
+	virtual std::string exportPaint(const std::string &fileName) {
+		(void)fileName;
+		return "ZacCard can't export paint yet.";
+	}
+	virtual std::string importPaint(const std::string &fileName) {
+		(void)fileName;
+		return "ZacCard can't import paint yet.";
+	}
 	/* `answer file`: the path, when one was chosen. */
 	virtual bool answerFile(const std::string &prompt, const std::string &filter,
 		std::string &path) {
 		(void)prompt; (void)filter; (void)path;
 		return false;
 	}
-	/* `open file` / `read from file` / `close file`: a file opened for reading. */
-	virtual bool openTextFile(const std::string &name) { (void)name; return false; }
-	virtual std::string readTextFile(const std::string &name, int count) {
-		(void)name; (void)count;
-		return {};
+	virtual bool answerFolder(const std::string &prompt, std::string &path) {
+		(void)prompt; (void)path;
+		return false;
 	}
-	virtual void closeTextFile(const std::string &name) { (void)name; }
+	virtual bool answerProgram(const std::string &prompt, const std::string &processType,
+		std::string &path) {
+		(void)prompt; (void)processType; (void)path;
+		return false;
+	}
+	/* `open file` / `read from file` / `close file`: a text file stream.
+	 * `error` becomes the HyperTalk `the result` on failure. */
+	virtual bool openTextFile(const std::string &name, std::string &error) {
+		(void)name;
+		error = "Can't open that file.";
+		return false;
+	}
+	virtual bool readTextFile(const std::string &name, const TextReadRequest &request,
+			std::string &data, std::string &error) {
+		(void)name; (void)request;
+		data.clear();
+		error = "File not open.";
+		return false;
+	}
+	virtual bool writeTextFile(const std::string &name, const std::string &text,
+			const TextWriteRequest &request, std::string &error) {
+		(void)name; (void)text; (void)request;
+		error = "File not open.";
+		return false;
+	}
+	virtual bool closeTextFile(const std::string &name, std::string &error) {
+		(void)name;
+		error = "File not open.";
+		return false;
+	}
 	/* `open <document>`: open a stack, picture, or other file. Returns the
 	 * HyperTalk result (empty on success). */
 	virtual std::string openDocument(const std::string &name, const std::string &withApp,
@@ -283,6 +463,12 @@ public:
 		(void)h; (void)v;
 		return false;
 	}
+	/* Scripted `drag from x,y to x,y` with the current tool. */
+	virtual void drag(int fromH, int fromV, int toH, int toV, bool shiftKey,
+			bool optionKey, bool commandKey) {
+		(void)fromH; (void)fromV; (void)toH; (void)toV;
+		(void)shiftKey; (void)optionKey; (void)commandKey;
+	}
 	/* `put ... after menu` / `before menu`: add one item to an existing
 	 * menu without replacing its other items. */
 	virtual void putMenu(const std::string &name, const std::string &item, int mode,
@@ -295,6 +481,29 @@ public:
 	/* The Select command changed the text selection in a field. */
 	virtual void selectionChanged(const ObjectRef &part, int lineFrom, int lineTo) {
 		(void)part; (void)lineFrom; (void)lineTo;
+	}
+	/* Select text offsets in a field (empty part clears/commits the editor). */
+	virtual void selectFieldRange(const ObjectRef &part, int start, int end) {
+		(void)part; (void)start; (void)end;
+	}
+	/* Select a button or field as an object. */
+	virtual void selectPart(const ObjectRef &part) { (void)part; }
+	/* `select empty` leaves list-field and pop-up-button highlights intact. */
+	virtual bool preserveSelectionOnEmpty(const ObjectRef &part) {
+		(void)part;
+		return false;
+	}
+	/* `select line N of popupButton`: set its selected menu line. */
+	virtual bool selectPartLine(const ObjectRef &part, int lineFrom, int lineTo) {
+		(void)part; (void)lineFrom; (void)lineTo;
+		return false;
+	}
+	/* `delete button` / `delete field`: remove a part from the current card
+	 * or background. Returns false with an error when it can't be removed. */
+	virtual bool deletePart(const ObjectRef &part, std::string &error) {
+		(void)part;
+		error = "ZacCard can't delete parts yet.";
+		return false;
 	}
 	/* The Picture command: display `file` in a window named after the
 	 * file's short name. Returns an error message, or empty on success. */
@@ -381,6 +590,10 @@ private:
 	bool m_blindTyping = false;
 	bool m_powerKeys = false;
 	bool m_textArrows = false;
+	std::string m_debugger = "ScriptEditor";
+	std::string m_messageWatcher = "MessageWatcher";
+	std::string m_variableWatcher = "VariableWatcher";
+	int m_traceDelay = 0;
 	/* The last Select command's field, line and text (handbook p. 752). */
 	ObjectRef m_selectionPart;
 	int m_selectionLine = 0;
@@ -389,6 +602,9 @@ private:
 	long m_steps = 0;
 	long m_stepLimit = 2000000;
 	int m_depth = 0;
+	bool m_debugStepping = false;
+	bool m_debugTrace = false;
+	int m_debugStepDepth = 0;
 	friend struct Impl;
 };
 

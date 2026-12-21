@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <map>
 
 namespace zaccard {
@@ -11,19 +12,76 @@ constexpr size_t kMaxResources = 32768;
 
 bool ResourceFork::parse(const Bytes &fork, std::string &error) {
 	m_resources.clear();
-	const Reader r(fork);
+	/* Some copies of classic resource forks have a four-byte "\x01src"
+	 * marker inserted after every 64K of the original stream. Remove those
+	 * markers so resource data crossing a 64K boundary stays intact. */
+	Bytes cleaned;
+	const Bytes *source = &fork;
+	if (fork.size() > 0x10004 && std::memcmp(fork.data() + 0x10000, "\x01src", 4) == 0) {
+		cleaned.reserve(fork.size());
+		size_t at = 0, original = 0;
+		while (at < fork.size()) {
+			if (original > 0 && original % 0x10000 == 0 && at + 4 <= fork.size()
+					&& std::memcmp(fork.data() + at, "\x01src", 4) == 0) {
+				at += 4;
+			}
+			if (at >= fork.size()) break;
+			cleaned.push_back(fork[at++]);
+			original++;
+		}
+		source = &cleaned;
+	}
+	const Reader r(*source);
 	if (r.size() < 16) {
 		error = "The resource fork is too short.";
 		return false;
 	}
 	const uint32_t dataOffset = r.u32(0), mapOffset = r.u32(4);
-	const uint32_t dataLength = r.u32(8), mapLength = r.u32(12);
-	if (!r.has(dataOffset, dataLength) || !r.has(mapOffset, mapLength) || mapLength < 30) {
+	const uint32_t declaredDataLength = r.u32(8);
+	uint32_t declaredMapLength = r.u32(12);
+	if (mapOffset <= r.size() && declaredMapLength > r.size() - mapOffset) {
+		const uint32_t available = uint32_t(r.size() - mapOffset);
+		if (available >= 30) declaredMapLength = available;
+	}
+	const auto mapPlausible = [&](size_t start, size_t length) {
+		if (start < 28 || length < 30 || start > r.size() || length > r.size() - start) return false;
+		const Reader m = r.sub(start, length);
+		const uint16_t typeOffset = m.u16(24), nameOffset = m.u16(26);
+		if (typeOffset < 28 || size_t(typeOffset) + 2 > length || size_t(nameOffset) > length) return false;
+		const int types = (m.u16(typeOffset) + 1) & 0xFFFF;
+		return types > 0 && types <= 4096;
+	};
+	uint32_t dataLength = declaredDataLength, mapStart = mapOffset, mapLength = declaredMapLength;
+	if (mapOffset > r.size() || !r.has(dataOffset, declaredDataLength)
+			|| !mapPlausible(mapOffset, declaredMapLength)) {
+		/* Some older resource forks have their data area longer than the
+		 * header claims (extra bytes before the map) and the map shifted
+		 * forward; the map itself still starts with a copy of the header. */
+		bool recovered = false;
+		if (r.has(0, 16) && mapOffset <= r.size()) {
+			const size_t limit = std::min<size_t>(r.size() - 28, size_t(mapOffset) + (1u << 20));
+			for (size_t candidate = mapOffset; candidate <= limit; candidate++) {
+				if (std::memcmp(r.data() + candidate, r.data(), 16) != 0) continue;
+				const size_t candidateLength = r.size() - candidate;
+				if (!mapPlausible(candidate, candidateLength)) continue;
+				mapStart = uint32_t(candidate);
+				mapLength = uint32_t(candidateLength);
+				if (candidate > dataOffset) dataLength = uint32_t(candidate - dataOffset);
+				recovered = true;
+				break;
+			}
+		}
+		if (!recovered) {
+			error = "The resource fork header is damaged.";
+			return false;
+		}
+	}
+	if (!r.has(dataOffset, dataLength)) {
 		error = "The resource fork header is damaged.";
 		return false;
 	}
 	const Reader data = r.sub(dataOffset, dataLength);
-	const Reader map = r.sub(mapOffset, mapLength);
+	const Reader map = r.sub(mapStart, mapLength);
 	const uint16_t typeListOffset = map.u16(24), nameListOffset = map.u16(26);
 	if (!map.has(typeListOffset, 2)) {
 		error = "The resource map is damaged.";
@@ -50,15 +108,32 @@ bool ResourceFork::parse(const Bytes &fork, std::string &error) {
 			res.type = type;
 			res.id = typeList.s16(ref);
 			const uint16_t nameOffset = typeList.u16(ref + 2);
-			const uint32_t offset = typeList.u32(ref + 4) & 0xFFFFFF;
+			const uint32_t declaredOffset = typeList.u32(ref + 4) & 0xFFFFFF;
 			if (nameOffset != 0xFFFF && map.has(size_t(nameListOffset) + nameOffset, 1)) {
 				res.name = map.pString(size_t(nameListOffset) + nameOffset);
 			}
-			const uint32_t length = data.u32(offset);
-			if (!data.has(size_t(offset) + 4, length)) {
+			/* A few old forks have an extra few data bytes inserted between
+			 * resources without updating every reference offset, so try a
+			 * small window around the declared offset. */
+			static const int shifts[] = { 0, 4, -4, 8, -8, 12, -12, 16, -16,
+				20, -20, 24, -24, 32, -32, 48, -48, 60, -60 };
+			bool found = false;
+			uint32_t length = 0;
+			size_t actualOffset = 0;
+			for (int shift : shifts) {
+				const long long candidate = (long long)declaredOffset + shift;
+				if (candidate < 0 || !data.has(size_t(candidate), 4)) continue;
+				const uint32_t candidateLength = data.u32(size_t(candidate));
+				if (candidateLength > data.size() - size_t(candidate) - 4) continue;
+				actualOffset = size_t(candidate);
+				length = candidateLength;
+				found = true;
+				break;
+			}
+			if (!found) {
 				continue; /* a damaged resource: skip it, keep the rest */
 			}
-			res.data = data.bytes(size_t(offset) + 4, length);
+			res.data = data.bytes(actualOffset + 4, length);
 			m_resources.push_back(std::move(res));
 		}
 	}

@@ -5,6 +5,9 @@ target is HyperCard 2.4.1 behaviour. It is a ZacOS extra: Software installs
 it from the `zaccard-vVERSION` release, and removing it stops the program and
 removes the application, its desktop entry and its file type.
 
+Dedicated to Bill Atkinson (1951–2025), the creator of HyperCard and
+QuickDraw.
+
 ## Layout
 
 | Part | Path | Notes |
@@ -146,7 +149,10 @@ at a local copy (test `zaccard-render`).
   updated when colors change.
 - Every read is bounds-checked (`Reader`), and sizes and counts are capped.
   Corruption is fuzzed in `zaccard-core`.
-- Private Access stacks are refused rather than decrypted.
+- Password-protected and Private Access stacks use HyperCard's password hash
+  and encrypted-header procedure; the password is requested when opening,
+  and saving a Private Access stack re-encrypts its header. A missing or
+  wrong password is rejected without guessing at the header.
 - XCMDs/XFCNs are never loaded in-process; they run only in the separate
   `zacos9-zaccard-xcmd` helper. HyperTalk has no shell, file or network
   access.
@@ -177,7 +183,29 @@ at a local copy (test `zaccard-render`).
     elsewhere.
 - Messages: `mouseDown`/`mouseUp` (with autoHilite, check-box and radio
   families, pop-ups), `keyDown`, `arrowKey`, `mouseEnter`/`mouseWithin`,
-  `idle`, and open/close for stack, background and card.
+  `idle`, and open/close for stack, background and card. `the destination` /
+  `destination()` names the target stack during closeCard, closeBackground,
+  closeStack and suspendStack transitions, and the current stack otherwise.
+  Floating native **Message Watcher** and **Variable Watcher** windows can
+  be shown/hidden with `show/hide [window] "…"`, keep the last 150 messages
+  (handled/unhandled, with `hideIdle`/`hideUnused` filters), and display
+  globals/locals updated as scripts assign them (`rect`, `loc`, `hBarLoc`,
+  `vBarLoc` are readable/settable). `debug checkpoint` (at userLevel 5) opens
+  a native Debugger window showing the handler's script at the current line;
+  Continue, Step, Trace and Stop drive the interpreter, with Step pausing at
+  the next statement and Trace pausing inside called handlers.
+- Key-event commands: `keyDown`, `commandKeyDown`, `controlKey`,
+  `functionKey`, `arrowKey`, `enterInField`, `returnInField`, `enterKey`,
+  `returnKey` and `tabKey` dispatch their messages and fall back to built-in
+  behavior: key input, menu shortcuts, card navigation/back, field editor
+  commit or newline, Message Box typing and Enter/Return execution, or
+  moving to the next editable field.
+- Button families: assigning a 1–15 `family` turns autoHilite on, setting
+  `hilite` true or clicking any autoHilite member leaves only that button
+  highlighted, and `selectedButton` returns its `card`/`bkgnd button`
+  descriptor through both `the selectedButton of family N` and
+  `selectedButton(family)` forms. Assigning family 0 restores the prior
+  autoHilite state.
 - `picture` windows: PICT files and `PICT` resources decode with the native
   decoder. The borderless `rect` style is drawn over the card in card
   coordinates; framed styles such as `zoom` open a separate viewer with
@@ -218,6 +246,22 @@ at a local copy (test `zaccard-render`).
     the card or (Edit > Background) the background. Select and Lasso make a
     pixel selection; drag it to move it, Cut/Copy/Paste it, Delete to clear
     it, or Escape to drop it.
+  - Paint properties (`pattern`, `brush`, `lineSize`, `filled`, `centered`,
+    `grid`, `polySides`, `multiple`, `multiSpace`, `dragSpeed`, `textFont`,
+    `textSize`, `textStyle`, `textAlign`, `textHeight`) are readable and
+    settable; `reset paint` restores defaults. Filled shapes, brushes and
+    the Bucket use the stack's 8×8 patterns (with an internal fallback for
+    stacks without a pattern table); `multiple` leaves nested copies
+    `multiSpace` pixels apart, `dragSpeed` throttles scripted drags, and
+    the 32 brushes select HyperCard's 16×16 stamps in palette order (four
+    sizes each of squares, circles, `/` and `\` diagonals, vertical and
+    horizontal lines, plus dotted diagonals, dotted rules, scattered dots
+    and the 2×2 dot; brush 8 is the default 4×4 round). The Patterns palette
+    (Shift-Tab or `show window "Patterns"`) displays the stack's 40 patterns
+    and selects `the pattern`; double-clicking a swatch opens an 8x8 editor
+    (with Clear/Invert) and writes the pattern back to the stack. The Paint
+    Text tool sets an insertion point on the card and types with the paint
+    text properties; `click at` and `type` drive it from scripts.
   - Button and Field tools: drag out a new part, move it, double-click for
     an editable Info box (name, style, icon, family, rectangle, font, text
     size/style/alignment, flags, script, field text), Delete to remove it,
@@ -228,7 +272,18 @@ at a local copy (test `zaccard-render`).
     the selected text (or the whole field when nothing is selected).
   - Edit > New Card, Delete Card, Cut/Copy/Paste Card and Text Style;
     Objects > New Background; File > Compact, Protect and Delete Stack.
-  - Printing the current card or every card in the stack.
+    Protect Stack sets or removes a password, optionally turns on Private
+    Access encryption, and saves the protection flags with the stack.
+  - Printing the current card or every card in the stack, through the Print
+    menu or HyperTalk's `print card`, `print all cards`, `print marked cards`,
+    `print N cards`, `print field`/`button`, `print expression` and
+    `open/close printing`. `open report printing` lays out cards using a
+    stack's PRNT/PRFT report templates (with per-item HyperTalk expressions,
+    frames, inversion and fonts); `copy template` copies a template to
+    another stack, and `the reportTemplates` lists them. The printing
+    properties `printMargins`, `printTextAlign`, `printTextFont`,
+    `printTextSize`, `printTextHeight`, `printTextStyle` and
+    `reset printing` work.
   - Undo and Redo keep the last twenty changes.
 - Card, Background and Stack Info show their facts with an editable name
   (card/background) and script. The Info boxes' **Check Script** button
@@ -236,25 +291,55 @@ at a local copy (test `zaccard-render`).
 - HyperTalk:
   - Expressions, chunks, `the` properties and functions.
   - `if`/`repeat`, globals, `pass`, `send`, `do`, user handlers and functions.
-  - `go`, `answer` (including `answer file`), `ask`, `put`, `get`,
+  - `go`, `answer` (including `answer file`, `answer folder` and
+    `answer program`), `ask` (including `ask password` with HyperCard's
+    Atkinson hash and `ask password clear`), `put`, `get`,
     `add`/`subtract`/`multiply`/`divide`, `show`/`hide`, `set` (common part
     properties), `wait`, `beep`, `push`/`pop`, `find`, `sort`,
-    `save`, `mark`/`unmark`, `help`, `reset`, `close`, `delete` chunks, and
-    `enable`/`disable` for buttons and menu items.
+    `save`, `mark`/`unmark`, `help`, `reset` (painting and printing),
+    `close` (stack, file, window and printing), `delete` chunks,
+    `delete button`/`delete field` parts (sending `deleteButton` or
+    `deleteField` first), `copy template`, `run`, `request`/`reply`, and
+    `enable`/`disable` for buttons and menu items. `open printing` and
+    `close printing` queue and emit a real print job instead of closing the
+    stack.
   - Object references chain with `of` as in the handbook (page 400):
     `bg fld "Paths" of cd "Stacks" of bg "Paths"`, and background-field
-    contents follow the named card. `the number of this card` and
+    contents follow the named card; fields and properties in another open
+    stack window resolve too. `the number of this card` and
     `the number of this bg` give positions; `the stacks` lists open stacks
     frontmost first; `the menus` and `there is a menu` see the real menu bar.
   - The Home stack's menu calls (`create menu`, `menuItem` check marks,
     enabled state, ⌘ keys, `put item after menu` and `the menumessage of
     menuItem`) reach the window's menu bar.
+  - `flash n` inverts the card window and restores it n times.
+    `dial` synthesizes DTMF touch tones for phone numbers (modem dialing is
+    accepted without a serial backend).
+  - `export paint to file name` writes the current card (or background
+    while Background editing is chosen) as a MacPaint document;
+    `import paint from file name` loads a MacPaint picture onto the current
+    card or background bitmap as the current selection. Both require a
+    paint or selection tool.
+  - `drag from x,y to x,y [with shiftKey, optionKey or commandKey]` performs
+    the drag with the current tool (painting, moving parts or selecting);
+    the actual pointer does not move. `type text` inserts at the active
+    field editor's insertion point, and `type key with commandKey` sends
+    `commandKeyDown` then triggers the matching menu shortcut.
   - Text selection: `select` records the field and line, highlights it
-    and scrolls it into view; `select empty` clears it, and
+    and scrolls it into view; `select text of`, `select before/after text`
+    and chunk forms place the field editor's cursor or selected range, and
+    `select button`/`select field` selects an object; `select line` on a
+    pop-up button chooses its menu line, and `select empty` clears the
+    field selection (preserving list-field and pop-up highlights).
     `the selectedText`, `the selectedLine`, `the selectedChunk` and
-    `the selectedField` read it. `the clickLine` and its relatives name
+    `the selectedField` read it, including their explicit `of button`/
+    `of field` and function forms. Part properties include `autoSelect`,
+    `multipleLines`, `fixedLineHeight`, `sharedText`, `sharedHilite`,
+    `wideMargins`, `dontSearch`, `autoTab` and `titleWidth`.
+    `the clickLine` and its relatives name
     the line under the press; `the clickLoc` is the last click; `click at`
-    selects the word under a card point and `the selection` returns it.
+    opens an unlocked field's editor, selects the word under a locked field
+    point (`the selection` returns it), or clicks a button.
     ReadyMade Buttons, Stack Templates and People at Leisure use these.
   - Menu items by name or place (`last menuItem`), quoted words stay one
     word even when an HFS path contains spaces, and `the stacks` lists
@@ -262,63 +347,130 @@ at a local copy (test `zaccard-render`).
     `the windows` lists the open windows for Power Tools' palette tests.
   - `doMenu` dispatches to stack handlers (including the optional menu-name
     argument) before HyperCard's built-in action; `push card` and `pop card`
-    cross stack windows.
+    cross stack windows. `edit script of object` opens the matching Info box
+    (card, background, stack, button or field) for editing its script.
+  - Command statements are sent up the message path before ZacCard's
+    built-in action, so handlers can intercept commands and `pass` to let
+    them through; `the param of n` / `param(n)` see the raw command words.
   - `go home` and `go help` open Apple's Home and Help stacks when they are
     next to the current stack (or in `ZACCARD_STACK_PATH`); otherwise
     ZacCard's own Home and Help windows. `go stack "name"` opens a stack by
     name or file in its own window, including HyperCard's `in a new window`
-    form.
+    form. `go back`, `go forth`/`go recent card` and the up/down arrow-key
+    default actions move through the recent-card history.
   - `push recent card` keeps the current card, and the commands original
     stacks use while opening — `choose`, and `start`/`stop using` — are
-    accepted; unsupported visual effects and screen locking are no-ops.
+    accepted; screen locking is a no-op. `palette` shows the native Super
+    Grouper and Window Manager palettes, and opens custom PLTE/PICT palette
+    resources (with optional point placement): the PICT image is displayed,
+    invisible PLTE buttons run their HyperTalk commands, `openPalette`/
+    `closePalette` are sent, and `buttonCount`, `commands`, `hilitedButton`,
+    `properties`, `rect`, `loc` and `visible` window properties work.
+  - `visual [effect]` queues transitions for the next `go`: dissolve,
+    checkerboard, wipes, pushes, scrolls, iris, barn door, venetian blinds,
+    zoom and shrink/stretch effects, optionally to black, white, gray or the
+    inverted card, with fast/slow speeds and stacked effects. The pointer
+    stays put; unknown effects fall back to a dissolve.
   - `play` decodes `snd ` resources (format 1 and 2, standard, extended,
     MACE 3:1/6:1 and SoundEdit 4:1/8:1 compressed headers) and plays them
     through SDL's audio output; `play stop` flushes the queue.
-  - `open` opens stacks, displays PICT files as picture windows, reads text
-    files with `open file`/`read from file`/`close file`, and explains that
-    standalone classic Mac applications (such as Farallon MediaTracks
-    tutorials) cannot run in ZacCard.
+  - `open` opens stacks, displays PICT files as picture windows, opens text
+    documents in a native read-only viewer (including `with "SimpleText"`,
+    `"TeachText"` or `"TextEdit"`), reads text files with `open file`/`read
+    from file`/`close file`, and explains that standalone classic Mac
+    applications (such as Farallon MediaTracks tutorials) cannot run in
+    ZacCard.  Text-file streams track read and write
+    positions per open file; `read` supports `at` (including negative offsets
+    from the end), `for`, and `until` (single character or constant,
+    including the delimiter in `it`).  `write` replaces contents on the first
+    sequential write, continues sequentially afterward, accepts
+    `at` offsets/`eof`/`end`, and reports errors through `the result`.
+  - `convert` changes dates and times between `seconds`, `dateItems`,
+    short/long/abbreviated dates and times, and date+time pairs, with an
+    optional `from` format. Container and chunk input is written back in
+    place; literal input goes to `it`; an impossible date sets `the result`
+    to `Invalid date`.
 
-- AddColor color databases (`HCcd`/`HCbg`): colored buttons, fields and
-  rectangles are drawn under the black-and-white card and saved back to the
-  stack's resource fork. The core AddColor selectors for adding, changing,
-  removing and layering color objects are implemented, and `AddColorpalette`
-  opens a native 256-color palette with Button/Field/Picture/Rectangle modes.
-  The Color menu opens it in any stack, and Color Tools' Install button adds
-  a Color Tools button to Home plus the Home script marker.
+- AddColor color databases (`HCcd`/`HCbg`): colored buttons, fields,
+  rectangles and PICT resources/files are drawn under the black-and-white
+  card in the documented `colorCard`/`colorCardLayered`/`colorBackground`
+  orders and saved back to the stack's resource fork. PICT files are looked
+  up beside the stack and scaled into their bounds, with transparent white
+  and opaque modes. The AddColor selectors cover adding, changing, removing,
+  hiding (`enableObject`/`disableObject`), layering/moving/sorting/compacting,
+  `getObjectClicked` with all five type filters, `getObjectBounds/Color/
+  Bevel/Type/PictName`, `getButtonIndex`/`getFieldIndex`, duplicate-picture
+  checks, `install` color depth and `depth`, and `enable`/`disable`/`remove`.
+  Temporary `colorButton`/`colorField`/`colorRect`/`colorPict`/`colorPictFile`
+  previews display immediately and are cleared by a color redraw, which also
+  accepts Color Tools transition effects and durations. `AddColorpalette`
+  opens a native 256-color palette with Button/Field/Pict/Rect modes; the
+  Color menu opens it in any stack, and Color Tools' Install button adds a
+  Color Tools button to Home plus the Home script marker. In the palette,
+  Pict and Rect modes select picture and rectangle overlays (with a dashed
+  selection outline on the card), dragging the middle of a selected overlay
+  moves it and dragging an edge or corner resizes it; swatches and Custom
+  Color edit the selected overlay, and New Rect, Place Picture…, Delete,
+  Front/Back, Forward/Backward and Item Info… drive the color database
+  directly.
+  Double-clicking the Pict/Rect mode buttons or empty card creates or places
+  an overlay; double-clicking a selected overlay opens Item Info. Paint opens
+  a native PICT editor for the selected PICT resource/file (or a new picture)
+  with pencil, brush, eraser, line, rectangle, oval, bucket fill, color
+  palette/color picker, undo, marquee selection, crop/clear, proportional or
+  free resize, and PICT/PNG/other image import/export; Save writes the edited
+  image back as a version-2 PICT resource or file, and new pictures are saved
+  as stack PICT resources.
 
 ## Known gaps
 
-- Painting has one-pixel lines and no patterns or custom brushes.
-- `open` can open stacks and PICT files and read text files. It cannot
-  launch classic Macintosh applications or documents with a particular Mac
-  application; self-running Farallon MediaTracks tutorial applications show
-  an explanation instead.
+- The native Patterns palette (Shift-Tab, `show window "Patterns"`) shows
+  the stack's 40 patterns, selects `the pattern`, and double-clicking a
+  swatch opens an 8x8 pattern editor (Clear/Invert) whose changes are saved
+  with the stack. Paint text supports typing/flush-left/multi-line editing;
+  the full quick-draw caret/mouse selection editing UI is simplified.
+- `open` can open stacks, PICT files and text documents (in a native viewer)
+  and read text files. It cannot launch classic Macintosh applications or
+  documents with an arbitrary classic Mac application; self-running Farallon
+  MediaTracks tutorial applications and APPL files show an explanation
+  instead.
 - Color Tools' Install button adds a Color Tools button to Home and the
   Home script marker, and every stack window has a Color menu with Open
-  Color Tools, Close Color Tools and overlay control. The native palette
-  can color a selected button or field directly. The rest of Apple's
-  Color Tools editor (picture editing, temporary previews, transitions)
-  and color PICT objects in the AddColor database are still missing.
-- Object references can name another card or background in the same open
-  stack, but not an object in a different stack (Home's `of stack "Home"`
-  works while Home is the current stack). HyperCard's `destination()` and
-  the 2.4 button-family `selectedButton` are not implemented, and the
-  New Features stack's AddColor XCMD is not loaded.
-- No script debugger, tracing or variable watcher (scripts are edited and
-  checked in the Info boxes). The remaining HyperTalk commands are
-  `edit`, `drag`, `type`, `dial`, `flash`, `palette`, `convert`, `export`,
-  `import`, `debug` and `write`; `start`/`stop using` are accepted, as are
-  unsupported visual effects and screen locking. `choose` switches ZacCard's
-  tool. `doMenu` drives a stack's own menu and the common built-in card
-  commands.
-- `picture` decodes PICT v1/v2 bitmaps, indexed and direct-colour PixMaps;
-  AddColor rectangles, buttons and fields are drawn, but color PICT objects
-  in the AddColor database and animated/vector-only PICT nuances remain
-  missing. `open` cannot launch classic Mac applications.
-- Saved pictures are written uncompressed, so an edited stack can be larger
-  than HyperCard's own. Round-trip through ZacCard is tested; opening a
-  saved stack in HyperCard 2.4.1 itself has not been checked here.
+  Color Tools, Close Color Tools and overlay control. The native Color
+  Editor palette selects and edits button/field/rectangle/picture overlays
+  and drives the color database; the native PICT editor paints, selects,
+  resizes, crops, imports and exports PICT resources/files, while the AddColor
+  scripting database, PICT display/previews and color-redraw transitions
+  work.
+- Native Message Watcher/Variable Watcher windows and the Debugger window
+  are implemented, with `debug checkpoint` pausing and Continue/Step/Trace/
+  Stop controls; the `debugger`, `messageWatcher`, `variableWatcher` and
+  `traceDelay` properties keep their values (traceDelay is not applied to
+  stepping). `edit script of object` opens the object's Info box for its
+  script. `palette` opens the native Super Grouper and Window Manager
+  palettes as well as custom PLTE/PICT palettes; unknown palette names are
+  no-ops. `start`/`stop using` are accepted, as is screen locking. `choose`
+  switches ZacCard's tool. `doMenu` drives a stack's own menu and the common
+  built-in card commands.
+- `picture` decodes PICT v1/v2 bitmaps, indexed and direct-colour PixMaps
+  (including font-name, line-justify, glyph-state and reserved opcodes),
+  compressed QuickTime PICT still images (`0x8200` JPEG/PNG payloads), and
+  edited pictures are encoded as direct-colour v2 PICTs; AddColor pictures
+  draw resources and files with scaling and transparency, while animated
+  and other QuickTime-only PICT nuances remain simplified. `open` cannot
+  launch classic Mac applications.
+- Saved stack pictures use WOBA row compression (white/black rows, repeated
+  bytes and repeated-row opcodes); PICT resources/files written by the PICT
+  editor use component-packed PackBits v2 PICTs (24-bit data in 32-bit
+  pixels). Round-trip through ZacCard is tested; opening a saved stack in
+  HyperCard 2.4.1 itself has not been checked here.
+- Damaged resource forks whose map/data split is offset (some classic
+  shared-folder copies, including the New Features AddColor XCMD and Color
+  Tools PICT/AddColor resources) are recovered by finding the map header
+  copy and tolerating small inter-resource shifts. Copies with the
+  four-byte `\x01src` marker inserted after every 64K of the original
+  stream are cleaned first, so resources crossing a 64K boundary stay
+  intact (all Color Tools and New Features PICTs decode).
 - The standard HyperCard icons that Home uses are built in; application
   icons outside that set still lay out without the icon.
 - Font stand-ins:
@@ -327,14 +479,10 @@ at a local copy (test `zaccard-render`).
   - Korinna and its bold/italic faces: P052 (Palatino).
   - Otherwise Nimbus fonts; metrics differ slightly from the originals.
 - HyperTalk gaps:
-  - `visual` effects are accepted but not shown.
-  - An object reference can reach another card or background in the current
-    stack, not an object in a different stack. `go home`, `go help` and
-    `go stack "name"` do open other stacks.
-  - Most built-in commands can't be intercepted by handlers (`doMenu` can).
+  - `go home`, `go help` and `go stack "name"` open other stacks; object
+    references reach cards, backgrounds and parts in other open stacks.
   - Unsupported commands say so in an error.
-- Not supported: Private Access stacks, launching classic Mac applications,
-  and the script editor or debugger.
+- Not supported: launching classic Mac applications.
 
 ## Build and test
 

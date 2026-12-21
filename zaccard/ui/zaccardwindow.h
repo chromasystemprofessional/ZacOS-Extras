@@ -12,6 +12,7 @@
 #include "stack.h"
 #include "xcmdclient.h"
 
+#include <QColor>
 #include <QMainWindow>
 #include <QPointer>
 #include <QTimer>
@@ -21,6 +22,7 @@
 #include <vector>
 
 class QAction;
+class QEventLoop;
 class QLabel;
 class QListWidget;
 class QMenu;
@@ -55,7 +57,8 @@ public:
 	/* Open a stack in a new window; on failure tells the user and returns null.
 	 * A library stack (`library`) opens hidden without taking the active slot
 	 * and is registered as a start-using stack before its open messages run. */
-	static ZacCardWindow *open(const QString &path, bool show = true, bool library = false);
+	static ZacCardWindow *open(const QString &path, bool show = true, bool library = false,
+		const QString &password = QString());
 	/* A blank stack in a new window; asks for its size. */
 	static ZacCardWindow *createBlank(int width = 512, int height = 342);
 	static void newStackDialog(QWidget *parent);
@@ -111,11 +114,20 @@ public:
 	/* AddColor: the worker in Color Tools catches card clicks. */
 	bool addColorActive() const { return m_addColorActive; }
 	void addColorClick(QPoint at);
+	void addColorPress(QPoint at);
+	void addColorDragMove(QPoint at);
+	void addColorDragRelease(QPoint at);
+	void addColorDoubleClick(QPoint at);
+	QRect addColorSelectionRect();
 	void finishGroupSelection();
 	void showInfo(bool background, int partId);
 	void showCardInfo();
 	void showBackgroundInfo();
 	void showStackInfo();
+	void showPartInfo(bool background, zaccard::Layer &layer, zaccard::Card &context,
+		int partId);
+	void showCardInfoFor(int index);
+	void showBackgroundInfoFor(int backgroundId);
 	void newCard();
 	void deleteCard();
 	void newBackground();
@@ -152,7 +164,10 @@ public:
 	void setText(const zaccard::hypertalk::ObjectRef &part, const std::string &text) override;
 	bool goTo(const zaccard::hypertalk::ObjectRef &card) override;
 	bool goBack() override;
+	bool goForth() override;
 	int count(zaccard::hypertalk::ObjectSpec::Type type, zaccard::hypertalk::ObjectSpec::Layer layer) override;
+	std::string selectedButton(int family, bool isBackground) override;
+	std::string destination() override;
 	std::string answer(const std::string &prompt, const std::vector<std::string> &buttons) override;
 	bool ask(const std::string &prompt, const std::string &initial, std::string &reply) override;
 	void beep() override;
@@ -184,6 +199,7 @@ public:
 		int x, int y) override;
 	void showGeneralPalette(const std::string &center, int x, int y) override;
 	bool showPowerPalette(const std::string &name) override;
+	bool showPalette(const std::string &name, int x, int y, bool hasPoint) override;
 	std::string addColor(const std::string &selector,
 		const std::vector<std::string> &args) override;
 	bool hasExternal(const std::string &name, bool function) override;
@@ -221,18 +237,70 @@ public:
 		const std::string &property, const std::string &value) override;
 	bool answerFile(const std::string &prompt, const std::string &filter,
 		std::string &path) override;
-	bool openTextFile(const std::string &name) override;
-	std::string readTextFile(const std::string &name, int count) override;
-	void closeTextFile(const std::string &name) override;
+	bool answerFolder(const std::string &prompt, std::string &path) override;
+	bool answerProgram(const std::string &prompt, const std::string &processType,
+		std::string &path) override;
+	bool askPassword(const std::string &prompt, const std::string &initial,
+		std::string &reply) override;
+	bool openTextFile(const std::string &name, std::string &error) override;
+	bool readTextFile(const std::string &name, const zaccard::hypertalk::TextReadRequest &request,
+		std::string &data, std::string &error) override;
+	bool writeTextFile(const std::string &name, const std::string &text,
+		const zaccard::hypertalk::TextWriteRequest &request, std::string &error) override;
+	bool closeTextFile(const std::string &name, std::string &error) override;
+	void editScript(const zaccard::hypertalk::ObjectRef &object) override;
+	void typeText(const std::string &text, bool commandKey) override;
+	void flash(int times) override;
+	void keyCommand(const std::string &command, const std::string &arg) override;
+	bool tracingMessages() const override { return m_messageWatcher != nullptr; }
+	bool tracingVariables() const override { return true; }
+	void traceMessage(const zaccard::hypertalk::ObjectRef &target,
+		const std::string &message, const std::vector<std::string> &args,
+		bool function, bool handled) override;
+	void traceVariable(const std::string &name, const std::string &value, bool global) override;
+	zaccard::hypertalk::DebugAction debugBreak(const zaccard::hypertalk::ObjectRef &object,
+		const std::string &handler, int line, const std::string &script,
+		const std::string &reason) override;
+	std::string beginPrinting(bool report, bool withDialog,
+		const std::string &templateName) override;
+	std::string endPrinting() override;
+	void printCard(const zaccard::hypertalk::ObjectRef &card, bool hasRect,
+		int left, int top, int right, int bottom) override;
+	void printAllCards() override;
+	void printMarkedCards() override;
+	void printNextCards(int count) override;
+	void printPart(const zaccard::hypertalk::ObjectRef &part) override;
+	void printText(const std::string &text) override;
+	std::string printFileWithApp(const std::string &file, const std::string &app) override;
+	std::string copyTemplate(const std::string &name, const std::string &stackName) override;
+	bool printProperty(const std::string &name, std::string &value) override;
+	bool setPrintProperty(const std::string &name, const std::string &value,
+		std::string &error) override;
+	void resetPrintProperties() override;
+	void setVisualEffects(const std::vector<zaccard::hypertalk::VisualEffect> &effects) override;
+	bool paintProperty(const std::string &name, std::string &value) override;
+	bool setPaintProperty(const std::string &name, const std::string &value) override;
+	void resetPaintProperties() override;
+	void dial(const std::string &number, bool modem,
+		const std::string &modemCommands) override;
+	std::string exportPaint(const std::string &fileName) override;
+	std::string importPaint(const std::string &fileName) override;
 	std::string openDocument(const std::string &name, const std::string &withApp,
 		bool stackOnly) override;
 	void mousePosition(int &h, int &v) override;
 	bool modifierDown(const std::string &key) override;
 	void clickPosition(int &h, int &v) override;
 	bool clickAt(int h, int v) override;
+	void drag(int fromH, int fromV, int toH, int toV, bool shiftKey,
+		bool optionKey, bool commandKey) override;
 	std::string selectWordAt(int h, int v, zaccard::hypertalk::ObjectRef &part) override;
 	void selectionChanged(const zaccard::hypertalk::ObjectRef &part, int lineFrom,
 		int lineTo) override;
+	void selectFieldRange(const zaccard::hypertalk::ObjectRef &part, int start, int end) override;
+	void selectPart(const zaccard::hypertalk::ObjectRef &part) override;
+	bool preserveSelectionOnEmpty(const zaccard::hypertalk::ObjectRef &part) override;
+	bool selectPartLine(const zaccard::hypertalk::ObjectRef &part, int lineFrom, int lineTo) override;
+	bool deletePart(const zaccard::hypertalk::ObjectRef &part, std::string &error) override;
 	void playSound(const std::string &name) override;
 	void stopSound() override;
 	bool mouseDown() override;
@@ -264,10 +332,13 @@ private:
 	void buildMenus();
 	void updateMenus();
 	void updateTitle();
+	void triggerMenuShortcut(const std::string &key);
 	void scheduleAutoSave();
 	void autoSave();
 	bool resolveIn(const zaccard::hypertalk::ObjectSpec &spec,
 		const zaccard::hypertalk::ObjectRef *owner, zaccard::hypertalk::ObjectRef &out);
+	std::string selectedButtonIn(const zaccard::Card &context, const zaccard::Layer &layer,
+		int family, bool isBackground) const;
 	zaccard::Part *findPart(const zaccard::hypertalk::ObjectRef &ref, zaccard::Layer **layer = nullptr);
 	/* The card whose background-field contents an object reference means. */
 	const zaccard::Card &cardForRef(const zaccard::hypertalk::ObjectRef &ref) const;
@@ -275,6 +346,8 @@ private:
 	void reportError(const zaccard::hypertalk::Result &result, bool quiet = false);
 	/* A stack file named `name` in this stack's folder or a search folder. */
 	QString findStackFile(const QString &name) const;
+	/* A text file for `open file`/`read from file`/`close file`. */
+	QString resolveTextFile(const QString &name, bool create) const;
 	/* Picture-command windows: lookup by script name (the oldest match),
 	 * creation, updating and removal. */
 	ZacPictureWindow *findPictureWindow(const std::string &name);
@@ -287,7 +360,15 @@ private:
 	void armMenuItem(QAction *action, const std::string &message);
 
 	QString m_path;
+	std::string m_destination; /* stack being left for during close messages */
 	int m_windowId = 0;
+	struct OpenTextFile {
+		qint64 readPosition = 0;
+		qint64 writePosition = 0;
+		bool written = false;
+		bool readOnly = false;
+	};
+	std::map<QString, OpenTextFile> m_textFiles;
 	bool m_modified = false;
 	std::unique_ptr<zaccard::XcmdClient> m_xcmd;
 	std::unique_ptr<AudioOutput> m_audio;
@@ -307,6 +388,7 @@ private:
 	zaccard::RenderState m_state;
 	int m_current = 0;
 	std::vector<int> m_history; /* card IDs, for Back */
+	std::vector<int> m_forward; /* card IDs, for Forth */
 	CardView *m_view = nullptr;
 	QMenu *m_stackMenu = nullptr; /* the Home stack's own menu, when it makes one */
 	QAction *m_prev = nullptr, *m_next = nullptr, *m_first = nullptr, *m_last = nullptr;
@@ -321,18 +403,157 @@ private:
 	QWidget *m_superGrouper = nullptr;
 	QWidget *m_windowManager = nullptr;
 	QWidget *m_addColorPalette = nullptr;
+	QWidget *m_patternsPalette = nullptr;
+public:
+	struct CustomPaletteButton {
+		QRect rect;
+		std::string message;
+	};
+private:
+	struct CustomPalette {
+		std::string name;
+		int windowId = 0;
+		int type = 0;
+		int hiliteMode = 0;
+		int pictId = 0;
+		QImage image;
+		std::vector<CustomPaletteButton> buttons;
+		int hilitedButton = 0;
+		QPoint lastLoc = QPoint(10, 20);
+		QPointer<QWidget> widget;
+	};
+	std::map<std::string, CustomPalette> m_customPalettes;
+	CustomPalette *findCustomPalette(const std::string &name);
+	bool showCustomPalette(const std::string &name, int x, int y, bool hasPoint);
+	void createCustomPaletteWidget(CustomPalette &palette);
+	void closeCustomPalette(const std::string &key);
+	bool customPaletteProperty(const std::string &name, const std::string &prop,
+		std::string &value);
+	bool setCustomPaletteProperty(const std::string &name, const std::string &prop,
+		const std::string &value, std::string &error);
+	void ensurePatternsPalette();
+	void updatePatternsPalette();
+	void editPattern(int pattern);
+	struct MessageTraceEntry {
+		std::string text;
+		bool idle = false;
+		bool handled = true;
+	};
+	QWidget *m_messageWatcher = nullptr;
+	QListWidget *m_messageList = nullptr;
+	QWidget *m_variableWatcher = nullptr;
+	QListWidget *m_variableList = nullptr;
+	std::vector<MessageTraceEntry> m_messageTrace;
+	std::map<std::string, std::string> m_watchedVariables;
+	bool m_watcherHideIdle = false;
+	bool m_watcherHideUnused = false;
+	int m_watcherHBarLoc = 0, m_watcherVBarLoc = 0;
+	std::string m_messageWatcherRect, m_variableWatcherRect;
+	void ensureMessageWatcher();
+	void ensureVariableWatcher();
+	void rebuildMessageWatcher();
+	void rebuildVariableWatcher();
+	bool watcherWindowProperty(const std::string &name, const std::string &prop,
+		std::string &value);
+	bool setWatcherWindowProperty(const std::string &name, const std::string &prop,
+		const std::string &value, std::string &error);
+	QPointer<QWidget> m_debugger;
+	QListWidget *m_debuggerList = nullptr;
+	QLabel *m_debuggerStatus = nullptr;
+	QEventLoop *m_debuggerLoop = nullptr;
+	zaccard::hypertalk::DebugAction m_debuggerAction =
+		zaccard::hypertalk::DebugAction::Continue;
+	bool m_debuggerPaused = false;
+	void ensureDebugger();
+	void finishDebugBreak(zaccard::hypertalk::DebugAction action);
 	bool m_addColorActive = false;
 	int m_addColorMode = 1;
 	QLabel *m_groupStatus = nullptr;
 	QListWidget *m_windowList = nullptr;
 	std::vector<zaccard::hypertalk::ObjectRef> m_group;
 	bool m_groupSelecting = false;
+	/* Character range of the current field selection, by (background, part ID). */
+	std::map<std::pair<bool, int>, std::pair<int, int>> m_fieldSelection;
 
 	void showSuperGrouper();
 	void showWindowManager();
 	void showAddColorPalette();
+	void updateAddColorPalette();
 	void installColorTools(bool install);
 	zaccard::hypertalk::ObjectRef m_addColorTarget;
+	struct AddColorObjectSelection {
+		bool active = false;
+		bool background = false;
+		int layerId = 0;
+		int index = -1;
+	} m_addColorObject;
+	QColor m_addColorCurrent = QColor(0, 0, 0);
+	QLabel *m_addColorHint = nullptr;
+	QLabel *m_addColorStatus = nullptr;
+	std::vector<zaccard::ColorObject> *addColorObjects(bool background, int layerId);
+	zaccard::ColorObject *selectedAddColorObject();
+	void clearAddColorSelection();
+	void applyAddColorPaletteColor(const QColor &color);
+	void newAddColorRectangle();
+	void placeAddColorPictureDialog();
+	bool placeAddColorPicture(const std::string &name, bool file);
+	void deleteAddColorSelection();
+	void moveAddColorSelection(const std::string &selector);
+	void editAddColorSelectionInfo();
+	void openPictEditor();
+	struct AddColorDragState {
+		enum class Mode { None, Move, Left, Right, Top, Bottom, TopLeft, TopRight, BottomLeft, BottomRight };
+		bool active = false;
+		Mode mode = Mode::None;
+		QPoint start;
+		QRect originalRect;
+		bool undoStarted = false;
+		bool isPart = false;
+		bool background = false;
+		bool partBackground = false;
+		int layerId = 0;
+		int index = -1;
+		int partId = 0;
+	} m_addColorDrag;
+	std::map<int, std::vector<zaccard::ColorObject>> m_colorCardPreviews;
+	std::map<int, std::vector<zaccard::ColorObject>> m_colorBackgroundPreviews;
+	int m_addColorDepth = 8;
+	bool m_addColorEnabled = true;
+	void syncColorState();
+	QImage resolveColorPicture(const zaccard::ColorObject &object, bool *isResource = nullptr) const;
+	struct PrintStyleState {
+		std::string margins = "0,0,0,0";
+		std::string textAlign = "left";
+		std::string textFont = "Geneva";
+		int textSize = 10;
+		int textHeight = 13;
+		uint8_t textStyle = 0;
+	};
+	struct PrintJobEntry {
+		enum class Kind { Card, Part, Text } kind = Kind::Text;
+		int cardIndex = -1;
+		bool hasRect = false;
+		int left = 0, top = 0, right = 0, bottom = 0;
+		std::string text;
+		int fontId = 0;
+		std::string fontName;
+		int textSize = 10;
+		int textHeight = 13;
+		uint8_t textStyle = 0;
+		int align = 0; /* 0 left, 1 center, 2 right */
+	};
+	struct PrintJob {
+		bool active = false;
+		bool report = false;
+		bool withDialog = false;
+		std::string templateName;
+		std::vector<PrintJobEntry> entries;
+	};
+	PrintStyleState m_printStyle;
+	PrintJob m_printJob;
+	std::string m_lastReportTemplate;
+	void appendPrintEntry(PrintJobEntry entry);
+	std::vector<QImage> buildPrintPages();
 	void updateGroupPalette();
 	void refreshWindowList();
 	ZacCardWindow *selectedWindow();
@@ -345,4 +566,6 @@ private:
 	std::string m_clipboardText;
 	std::unique_ptr<zaccard::Card> m_cardClipboard;
 	int m_errorsShown = 0;
+	Qt::KeyboardModifiers m_syntheticModifiers = Qt::NoModifier;
+	std::vector<zaccard::hypertalk::VisualEffect> m_visualEffects;
 };

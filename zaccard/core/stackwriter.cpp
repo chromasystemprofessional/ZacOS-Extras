@@ -12,6 +12,7 @@ namespace {
 constexpr uint32_t kSTAK = fourCC("STAK"), kMAST = fourCC("MAST"), kLIST = fourCC("LIST"),
 	kPAGE = fourCC("PAGE"), kCARD = fourCC("CARD"), kBKGD = fourCC("BKGD"),
 	kBMAP = fourCC("BMAP"), kSTBL = fourCC("STBL"), kFTBL = fourCC("FTBL"),
+	kPRNT = fourCC("PRNT"), kPRFT = fourCC("PRFT"), kPRST = fourCC("PRST"),
 	kTAIL = fourCC("TAIL");
 
 constexpr int kListId = 100, kPageId = 200, kStyleTableId = 600, kFontTableId = 700;
@@ -172,8 +173,9 @@ Bytes bitmapBytes(int id, const MaskedBitmap &bitmap, std::string &error) {
 	const int rowBytes = ((width + 31) / 32) * 4;
 	auto plane = [&](const std::vector<uint8_t> &pixels) {
 		W data;
+		std::vector<uint8_t> previous, beforePrevious;
 		for (int y = 0; y < height; y++) {
-			data.u8(0x80); /* raw row */
+			std::vector<uint8_t> row(size_t(rowBytes), 0);
 			for (int x = 0; x < rowBytes; x++) {
 				uint8_t byte = 0;
 				for (int bit = 0; bit < 8; bit++) {
@@ -184,8 +186,31 @@ Bytes bitmapBytes(int id, const MaskedBitmap &bitmap, std::string &error) {
 					}
 					if (on) byte |= uint8_t(0x80 >> bit);
 				}
-				data.u8(byte);
+				row[size_t(x)] = byte;
 			}
+			const bool allZero = std::all_of(row.begin(), row.end(),
+				[](uint8_t v) { return v == 0; });
+			const bool allOnes = std::all_of(row.begin(), row.end(),
+				[](uint8_t v) { return v == 0xFF; });
+			const bool sameByte = std::all_of(row.begin(), row.end(),
+				[&](uint8_t v) { return v == row[0]; });
+			if (allZero) {
+				data.u8(0x81); /* white row */
+			} else if (allOnes) {
+				data.u8(0x82); /* black row */
+			} else if (sameByte) {
+				data.u8(0x83); /* repeated byte */
+				data.u8(row[0]);
+			} else if (y >= 1 && row == previous) {
+				data.u8(0x85); /* copy previous row */
+			} else if (y >= 2 && row == beforePrevious) {
+				data.u8(0x86); /* copy row before previous */
+			} else {
+				data.u8(0x80); /* raw row */
+				data.bytes(row);
+			}
+			beforePrevious = std::move(previous);
+			previous = std::move(row);
 		}
 		return data.b;
 	};
@@ -244,6 +269,65 @@ Bytes fontTable(const Stack &stack) {
 		w.u16(uint32_t(uint16_t(int16_t(id))));
 		w.str(name);
 		w.alignTo(2);
+	}
+	return finish(w);
+}
+
+Bytes printSettingsBlock(const Stack &stack, int id) {
+	W w;
+	header(w, kPRNT, id);
+	w.pad(0x20); /* 0x10..0x30 unknown */
+	w.u16(uint32_t(stack.printSettings.pageSetupId));
+	w.pad(0x102); /* 0x32..0x134 unknown */
+	w.u16(uint32_t(stack.printSettings.templateRefs.size()));
+	for (const auto &[templateId, name] : stack.printSettings.templateRefs) {
+		const size_t start = w.size();
+		w.u32(uint32_t(templateId));
+		w.u8(uint32_t(std::min<size_t>(name.size(), 31)));
+		const size_t length = std::min<size_t>(name.size(), 31);
+		w.b.insert(w.b.end(), name.begin(), name.begin() + ptrdiff_t(length));
+		while (w.size() < start + 36) w.u8(0);
+	}
+	return finish(w);
+}
+
+Bytes reportTemplateBlock(const ReportTemplate &tmpl) {
+	W w;
+	header(w, kPRFT, tmpl.id);
+	w.u8(uint32_t(tmpl.unit));
+	w.u8(uint32_t(tmpl.unknown));
+	auto putRect = [&](W &dst, const Rect &r) {
+		dst.u16(uint32_t(uint16_t(int16_t(r.top))));
+		dst.u16(uint32_t(uint16_t(int16_t(r.left))));
+		dst.u16(uint32_t(uint16_t(int16_t(r.bottom))));
+		dst.u16(uint32_t(uint16_t(int16_t(r.right))));
+	};
+	putRect(w, tmpl.margins);
+	w.u16(uint32_t(tmpl.spacingHeight));
+	w.u16(uint32_t(tmpl.spacingWidth));
+	w.u16(uint32_t(tmpl.cellHeight));
+	w.u16(uint32_t(tmpl.cellWidth));
+	w.u16(uint32_t(tmpl.flags));
+	const size_t headerLength = std::min<size_t>(tmpl.header.size(), 255);
+	w.u8(uint32_t(headerLength));
+	w.b.insert(w.b.end(), tmpl.header.begin(), tmpl.header.begin() + ptrdiff_t(headerLength));
+	while (w.size() < 0x124) w.u8(0);
+	w.u16(uint32_t(tmpl.items.size()));
+	for (const ReportItem &item : tmpl.items) {
+		W it;
+		it.u16(0); /* size patched below */
+		putRect(it, item.rect);
+		it.u16(uint32_t(item.columns));
+		it.u16(uint32_t(item.flags));
+		it.u16(uint32_t(item.textSize));
+		it.u16(uint32_t(item.textHeight));
+		it.u16(uint32_t(item.textStyle));
+		it.u16(item.textAlign == Align::Center ? 1 : item.textAlign == Align::Right ? 0xFFFF : 0);
+		it.str(item.content);
+		it.str(item.font);
+		while (it.size() % 2) it.u8(0);
+		it.put16(0, uint32_t(it.size()));
+		w.bytes(it.b);
 	}
 	return finish(w);
 }
@@ -320,10 +404,11 @@ Bytes writeStack(Stack &stack, std::string &error) {
 	uint32_t protection = 0;
 	if (stack.cantPeek) protection |= 0x0400;
 	if (stack.cantAbort) protection |= 0x0800;
+	if (stack.privateAccess) protection |= 0x2000;
 	if (stack.cantDelete) protection |= 0x4000;
 	if (stack.cantModify) protection |= 0x8000;
 	stak.put16(0x4C, protection);
-	stak.put32(0x44, stack.hasPassword ? 1 : 0);
+	stak.put32(0x44, stack.hasPassword ? stack.passwordHash : 0);
 	stak.put32(0x60, stack.createdVersion ? stack.createdVersion : 0x02418000);
 	stak.put32(0x64, stack.compactedVersion ? stack.compactedVersion : 0x02418000);
 	stak.put32(0x68, stack.modifiedSinceCompactVersion);
@@ -418,6 +503,39 @@ Bytes writeStack(Stack &stack, std::string &error) {
 
 	blocks.push_back({ kSTBL, kStyleTableId, styleTable(stack) });
 	blocks.push_back({ kFTBL, kFontTableId, fontTable(stack) });
+	/* Print settings and report templates (PRNT/PRFT/PRST). */
+	auto allocatePrintId = [&](uint32_t type) {
+		for (int candidate = 0x4000; candidate < 0x7F00; candidate++) {
+			if (stack.blocks.count({ type, candidate })) continue;
+			if (stack.printSettings.id == candidate) continue;
+			if (stack.reportTemplates.count(candidate)) continue;
+			if (stack.pageSetupBlocks.count(candidate)) continue;
+			bool used = false;
+			for (const auto &[id, tmpl] : stack.reportTemplates) {
+				(void)tmpl;
+				if (id == candidate) used = true;
+			}
+			if (!used) return candidate;
+		}
+		return 0x4F00;
+	};
+	int printId = stack.printSettings.id;
+	if (!printId && (!stack.reportTemplates.empty()
+			|| !stack.printSettings.templateRefs.empty())) {
+		printId = allocatePrintId(kPRNT);
+		stack.printSettings.id = printId;
+	}
+	if (printId) {
+		blocks.push_back({ kPRNT, printId, printSettingsBlock(stack, printId) });
+	}
+	for (const auto &[id, raw] : stack.pageSetupBlocks) {
+		blocks.push_back({ kPRST, id, raw });
+	}
+	for (const auto &[id, tmpl] : stack.reportTemplates) {
+		ReportTemplate copy = tmpl;
+		copy.id = id;
+		blocks.push_back({ kPRFT, id, reportTemplateBlock(copy) });
+	}
 	blocks.push_back({ kTAIL, -1, tailBlock(stack) });
 
 	/* Lay the blocks out, then fill the master map and the STAK fields. */
@@ -458,6 +576,7 @@ Bytes writeStack(Stack &stack, std::string &error) {
 	};
 	put32(stakBlock.data, 0x18, uint32_t(blockOffsets[1]));
 	put32(stakBlock.data, 0x14, uint32_t(total));
+	if (printId) put32(stakBlock.data, 0x40, uint32_t(printId));
 	/* The header's 32-bit words sum to zero. */
 	uint32_t sum = 0;
 	for (size_t i = 0; i < 0x600; i += 4) {
@@ -465,6 +584,16 @@ Bytes writeStack(Stack &stack, std::string &error) {
 			| (uint32_t(stakBlock.data[i + 2]) << 8) | stakBlock.data[i + 3];
 	}
 	put32(stakBlock.data, 0x70, uint32_t(0) - sum);
+
+	/* Private Access encrypts 0x18..0x49 after the checksum is computed
+	 * (HyperCard checks the checksum after decrypting). */
+	if (stack.privateAccess) {
+		if (stack.privateAccessKey == 0) {
+			error = "A Private Access stack needs its password to be saved.";
+			return {};
+		}
+		cryptStackHeader(stakBlock.data, stack.privateAccessKey);
+	}
 
 	/* The final file, with the same 32-byte alignment between blocks. */
 	Bytes out;

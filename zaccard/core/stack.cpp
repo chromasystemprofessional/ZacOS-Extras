@@ -12,6 +12,7 @@ namespace {
 constexpr uint32_t kSTAK = fourCC("STAK"), kLIST = fourCC("LIST"),
 	kPAGE = fourCC("PAGE"), kCARD = fourCC("CARD"), kBKGD = fourCC("BKGD"),
 	kBMAP = fourCC("BMAP"), kSTBL = fourCC("STBL"), kFTBL = fourCC("FTBL"),
+	kPRNT = fourCC("PRNT"), kPRFT = fourCC("PRFT"), kPRST = fourCC("PRST"),
 	kFREE = fourCC("FREE"), kTAIL = fourCC("TAIL");
 
 /* Limits well past anything HyperCard produced, so damage can't make us
@@ -20,9 +21,51 @@ constexpr size_t kMaxBlocks = 1u << 20;
 constexpr size_t kMaxCards = 1u << 20;
 constexpr int kMaxBitmapSide = 8192;
 
+uint32_t passwordHashNumber(uint32_t x) {
+	uint64_t result = uint64_t(x) * 0x41A7u;
+	result += result >> 31;
+	return uint32_t(result & 0x7FFFFFFFu);
+}
+
+std::string normalizePassword(const std::string &password) {
+	std::string out = password;
+	for (char &c : out) {
+		const uint8_t b = uint8_t(c);
+		if (b >= 'A' && b <= 'Z') c = char(b + ('a' - 'A'));
+	}
+	return out;
+}
+
+uint32_t hashPasswordString(const std::string &password) {
+	uint32_t x = 0;
+	const int first = password.empty() ? 0 : uint8_t(password[0]);
+	uint32_t s = uint32_t(first + int(password.size()));
+	if (s > 0xFFu) s &= 0xFFu;
+	else if (first > 0x80) s |= 0xFFFFFF00u;
+	for (char raw : password) {
+		const uint8_t character = uint8_t(raw);
+		for (int bit = 7; bit >= 0; bit--) {
+			s = passwordHashNumber(s);
+			if ((character >> bit) & 1) x += s;
+		}
+	}
+	if (x == 0) return 0x42696C6Cu; /* 'Bill' */
+	return x;
+}
+
+uint32_t hashPasswordFourChars(uint32_t firstHash) {
+	std::string four(4, '\0');
+	four[0] = char((firstHash >> 24) & 0xFF);
+	four[1] = char((firstHash >> 16) & 0xFF);
+	four[2] = char((firstHash >> 8) & 0xFF);
+	four[3] = char(firstHash & 0xFF);
+	return hashPasswordString(four);
+}
+
 bool knownBlockType(uint32_t type) {
 	return type == kSTAK || type == kLIST || type == kPAGE || type == kCARD
 		|| type == kBKGD || type == kBMAP || type == kSTBL || type == kFTBL
+		|| type == kPRNT || type == kPRFT || type == kPRST
 		|| type == kFREE || type == kTAIL;
 }
 
@@ -128,6 +171,91 @@ struct Parser {
 			style.style = bits == -1 ? -1 : (uint16_t(bits) >> 8) & 0xFF;
 			style.size = r.s16(o + 0x10);
 			stack.styles[int(r.u32(o))] = style;
+		}
+	}
+
+	bool parseReportTemplate(int id, ReportTemplate &out) {
+		Reader r;
+		if (!find(kPRFT, id, r) || !r.has(0x126, 1)) return false;
+		out.id = id;
+		out.unit = r.u8(0x10);
+		out.unknown = r.u8(0x11);
+		out.margins = readRect(r, 0x12);
+		out.spacingHeight = r.u16(0x1A);
+		out.spacingWidth = r.u16(0x1C);
+		out.cellHeight = r.u16(0x1E);
+		out.cellWidth = r.u16(0x20);
+		out.flags = r.u16(0x22);
+		if (r.has(0x24, 1)) out.header = r.pString(0x24);
+		if (!r.has(0x124, 2)) return true;
+		const int count = r.u16(0x124);
+		size_t off = 0x126;
+		for (int i = 0; i < count; i++) {
+			if (!r.has(off, 2)) break;
+			const uint16_t size = r.u16(off);
+			if (size < 0x16 || !r.has(off, size)) break;
+			const Reader item = r.sub(off, size);
+			ReportItem outItem;
+			outItem.rect = readRect(item, 2);
+			outItem.columns = item.u16(0xA);
+			outItem.flags = item.u16(0xC);
+			outItem.textSize = item.u16(0xE);
+			outItem.textHeight = item.u16(0x10);
+			outItem.textStyle = item.u16(0x12);
+			const int16_t align = item.s16(0x14);
+			outItem.textAlign = align == 1 ? Align::Center : align == -1 ? Align::Right : Align::Left;
+			size_t next = 0;
+			outItem.content = item.cString(0x16, &next);
+			if (next < item.size()) outItem.font = item.cString(next);
+			out.items.push_back(std::move(outItem));
+			off += size;
+		}
+		return true;
+	}
+
+	void parsePrintBlocks() {
+		/* PRST blocks are preserved byte for byte; PRFT blocks are parsed
+		 * whether or not PRNT references them. */
+		for (const auto &entry : stack.blocks) {
+			if (entry.first.first == kPRST) {
+				stack.pageSetupBlocks[entry.first.second] =
+					file.bytes(entry.second.offset, entry.second.size);
+			}
+		}
+		for (const auto &entry : stack.blocks) {
+			if (entry.first.first != kPRFT) continue;
+			ReportTemplate tmpl;
+			if (parseReportTemplate(entry.first.second, tmpl)) {
+				stack.reportTemplates[entry.first.second] = std::move(tmpl);
+			}
+		}
+		Reader pr;
+		int printId = file.s32(0x40);
+		if (printId == 0 || !find(kPRNT, printId, pr)) {
+			printId = 0;
+			for (const auto &entry : stack.blocks) {
+				if (entry.first.first == kPRNT) {
+					printId = entry.first.second;
+					if (find(kPRNT, printId, pr)) break;
+				}
+			}
+			if (printId == 0) return;
+		}
+		stack.printSettings.id = printId;
+		stack.printSettings.pageSetupId = pr.u16(0x30);
+		if (!pr.has(0x134, 2)) return;
+		const int count = pr.u16(0x134);
+		size_t off = 0x136;
+		for (int i = 0; i < count; i++) {
+			if (!pr.has(off, 36)) break;
+			const int id = pr.s32(off);
+			const size_t length = std::min<size_t>(pr.u8(off + 4), 31);
+			const std::string name(reinterpret_cast<const char *>(pr.data() + off + 5), length);
+			stack.printSettings.templateRefs.push_back({ id, name });
+			if (auto it = stack.reportTemplates.find(id); it != stack.reportTemplates.end()) {
+				it->second.name = name;
+			}
+			off += 36;
 		}
 	}
 
@@ -424,11 +552,6 @@ struct Parser {
 		stack.privateAccess = (protection >> 13) & 1;
 		stack.cantDelete = (protection >> 14) & 1;
 		stack.cantModify = (protection >> 15) & 1;
-		if (stack.privateAccess) {
-			error = "This stack has Private Access: it is encrypted, and ZacCard can't open "
-				"password-protected stacks yet.";
-			return false;
-		}
 		if (stack.isV2()) {
 			uint32_t sum = 0;
 			for (size_t o = 0; o < 0x600; o += 4) {
@@ -439,7 +562,8 @@ struct Parser {
 			}
 		}
 		stack.fileSize = r.size();
-		stack.hasPassword = r.u32(0x44) != 0;
+		stack.passwordHash = r.u32(0x44);
+		stack.hasPassword = stack.passwordHash != 0;
 		const uint16_t level = r.u16(0x48);
 		stack.userLevel = level == 0 || level > 5 ? 5 : level;
 		stack.freeSize = r.u32(0x3C);
@@ -466,6 +590,7 @@ struct Parser {
 			parseFonts(r.s32(0x1B0));
 			parseStyles(r.s32(0x1B4));
 		}
+		parsePrintBlocks();
 		parseBackgrounds();
 		if (stack.backgrounds.empty()) {
 			error = "The stack has no backgrounds; it is damaged.";
@@ -780,16 +905,99 @@ std::string versionString(uint32_t v) {
 	return s;
 }
 
-std::unique_ptr<Stack> parseStack(std::shared_ptr<const Bytes> dataFork, std::string &error) {
+bool stackNeedsPassword(const Bytes &dataFork) {
+	if (dataFork.size() < 0x50) return false;
+	const Reader r(dataFork);
+	if (r.u32(4) != fourCC("STAK")) return false;
+	const int version = int(r.u32(0x10));
+	if (version < 8 || version > 10) return false;
+	const uint16_t protection = r.u16(0x4C);
+	if ((protection >> 13) & 1) return true;
+	return r.u32(0x44) != 0;
+}
+
+void cryptStackHeader(Bytes &stackBlock, uint32_t firstPasswordHash) {
+	if (stackBlock.size() < 0x4A) return;
+	uint32_t x = firstPasswordHash;
+	for (int i = 0; i < 10; i++) x = passwordHashNumber(x);
+	for (size_t i = 0; i <= 0x32 - 4; i += 2) {
+		x = passwordHashNumber(x);
+		stackBlock[0x18 + i] ^= uint8_t(x >> 24);
+		stackBlock[0x18 + i + 1] ^= uint8_t(x >> 16);
+		stackBlock[0x18 + i + 2] ^= uint8_t(x >> 8);
+		stackBlock[0x18 + i + 3] ^= uint8_t(x);
+	}
+}
+
+void setStackPassword(Stack &stack, const std::string &password, bool privateAccess) {
+	if (password.empty()) {
+		stack.hasPassword = false;
+		stack.passwordHash = 0;
+		stack.privateAccess = false;
+		stack.privateAccessKey = 0;
+		return;
+	}
+	const uint32_t first = hashPasswordString(normalizePassword(password));
+	stack.hasPassword = true;
+	stack.passwordHash = hashPasswordFourChars(first);
+	stack.privateAccess = privateAccess;
+	stack.privateAccessKey = privateAccess ? first : 0;
+}
+
+std::unique_ptr<Stack> parseStack(std::shared_ptr<const Bytes> dataFork, std::string &error,
+		const std::string *password) {
 	if (!dataFork) {
 		error = "No data.";
 		return nullptr;
 	}
+	std::shared_ptr<const Bytes> source = dataFork;
+	bool wasPrivate = false;
+	uint32_t privateKey = 0;
+	if (dataFork->size() >= 0x600) {
+		const Reader raw(*dataFork);
+		const int version = int(raw.u32(0x10));
+		if (raw.u32(4) == fourCC("STAK") && version >= 8 && version <= 10) {
+			const uint16_t protection = raw.u16(0x4C);
+			wasPrivate = ((protection >> 13) & 1) != 0;
+			const uint32_t headerHash = raw.u32(0x44);
+			if (wasPrivate) {
+				if (!password) {
+					error = "This stack has Private Access. A password is required.";
+					return nullptr;
+				}
+				privateKey = hashPasswordString(normalizePassword(*password));
+				const uint32_t expected = hashPasswordFourChars(privateKey);
+				auto copy = std::make_shared<Bytes>(*dataFork);
+				cryptStackHeader(*copy, privateKey);
+				const Reader decrypted(*copy);
+				if (decrypted.u32(0x44) != expected) {
+					error = "The password wasn't correct.";
+					return nullptr;
+				}
+				source = copy;
+			} else if (headerHash != 0) {
+				if (!password) {
+					error = "This stack is password-protected. A password is required.";
+					return nullptr;
+				}
+				const uint32_t first = hashPasswordString(normalizePassword(*password));
+				if (hashPasswordFourChars(first) != headerHash) {
+					error = "The password wasn't correct.";
+					return nullptr;
+				}
+			}
+		}
+	}
 	auto stack = std::make_unique<Stack>();
-	stack->data = dataFork;
-	Parser parser{ dataFork, Reader(*dataFork), *stack };
+	stack->data = source;
+	Parser parser{ source, Reader(*source), *stack };
 	if (!parser.parse(error)) {
 		return nullptr;
+	}
+	if (wasPrivate) {
+		stack->privateAccess = true;
+		stack->hasPassword = true;
+		stack->privateAccessKey = privateKey;
 	}
 	return stack;
 }
@@ -1069,6 +1277,40 @@ Bytes writeColorObjects(const std::vector<ColorObject> &objects) {
 
 } // namespace
 
+uint8_t stackPatternRow(const Stack &stack, int pattern, int row) {
+	pattern = std::clamp(pattern, 1, 40);
+	row = std::clamp(row, 0, 7);
+	const auto &rows = stack.patterns[size_t(pattern - 1)];
+	bool any = false;
+	for (int r = 0; r < 8; r++) {
+		if (rows[size_t(r)] != 0) { any = true; break; }
+	}
+	if (any) return rows[size_t(row)];
+	static const uint8_t base[8][8] = {
+		{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, /* white */
+		{ 0x80, 0x00, 0x08, 0x00, 0x80, 0x00, 0x08, 0x00 }, /* sparse dots */
+		{ 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 }, /* 50% checker */
+		{ 0x88, 0x22, 0x88, 0x22, 0x88, 0x22, 0x88, 0x22 }, /* 25% gray */
+		{ 0xDD, 0x77, 0xDD, 0x77, 0xDD, 0x77, 0xDD, 0x77 }, /* 75% gray */
+		{ 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88 }, /* vertical lines */
+		{ 0xFF, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00 }, /* horizontal lines */
+		{ 0xCC, 0xCC, 0x33, 0x33, 0xCC, 0xCC, 0x33, 0x33 }, /* small checks */
+	};
+	if (pattern == 1) return 0x00;
+	if (pattern == 12) return 0xFF;
+	if (pattern == 22) return (row & 1) ? 0xAA : 0x55;
+	const int p = ((pattern - 1) % 40 + 40) % 40;
+	const int idx = p % 8;
+	const int group = p / 8;
+	uint8_t v = base[idx][(row + group * (idx == 5 || idx == 6 ? 0 : 2)) % 8];
+	if (group == 1) v = uint8_t((v >> 1) | (v << 7));
+	else if (group == 2) v = uint8_t(~v);
+	else if (group == 3) v = uint8_t((v >> 4) | (v << 4));
+	else if (group == 4) v = uint8_t(v ^ ((row & 1) ? 0xFF : 0x00));
+	if (v == 0x00 && pattern != 1) v = uint8_t(0x80 >> (row % 8));
+	return v;
+}
+
 void Stack::syncColorResources() {
 	resources.removeAll(fourCC("HCcd"));
 	resources.removeAll(fourCC("HCbg"));
@@ -1080,7 +1322,8 @@ void Stack::syncColorResources() {
 	}
 }
 
-std::unique_ptr<Stack> openStackFile(const std::string &path, MacFile &info, std::string &error) {
+std::unique_ptr<Stack> openStackFile(const std::string &path, MacFile &info, std::string &error,
+		const std::string *password) {
 	if (!loadMacFile(path, info, error)) {
 		return nullptr;
 	}
@@ -1092,7 +1335,7 @@ std::unique_ptr<Stack> openStackFile(const std::string &path, MacFile &info, std
 	}
 	auto data = std::make_shared<const Bytes>(std::move(info.dataFork));
 	info.dataFork.clear();
-	auto stack = parseStack(data, error);
+	auto stack = parseStack(data, error, password);
 	if (!stack) {
 		return nullptr;
 	}

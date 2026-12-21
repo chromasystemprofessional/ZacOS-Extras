@@ -36,6 +36,7 @@ struct MockHost : Host {
 	std::vector<Card> cards = { { 101, "One", "" }, { 102, "Two", "" }, { 103, "Three", "" } };
 	int current = 0, previous = -1;
 	std::string buttonScript, bgScript, stackScript, fieldText = "alpha beta";
+	std::string buttonText = "Alpha\rBeta\rGamma";
 	std::string msg, lastAnswer;
 	std::vector<std::string> answerButtons;
 	std::string answerReply;
@@ -68,6 +69,53 @@ struct MockHost : Host {
 	bool windowVisibleResult = true;
 	std::string windowsList;
 	std::string windowVisibleQuery;
+	int editScriptCalls = 0;
+	ObjectRef editedScriptObject;
+	int dragCalls = 0;
+	int dragFromH = 0, dragFromV = 0, dragToH = 0, dragToV = 0;
+	bool dragShift = false, dragOption = false, dragCommand = false;
+	int typeCalls = 0;
+	std::string typedText;
+	bool typedCommandKey = false;
+	int flashCalls = 0, flashTimes = 0;
+	int forthCalls = 0;
+	int askPasswordCalls = 0;
+	bool askPasswordCancel = false;
+	std::string askPasswordPrompt, askPasswordInitial;
+	int answerFolderCalls = 0, answerProgramCalls = 0;
+	std::string answerFolderPrompt, answerFolderPath = ":Vol:Folder";
+	std::string answerProgramPrompt, answerProgramType, answerProgramPath = ":Apps:App";
+	int debugBreakCalls = 0;
+	std::vector<DebugAction> debugActions;
+	std::vector<std::string> debugReasons, debugScripts, debugHandlers;
+	std::vector<int> debugLines;
+	int dialCalls = 0;
+	std::string dialNumber, dialModemCommands;
+	bool dialModem = false;
+	int exportPaintCalls = 0, importPaintCalls = 0;
+	std::string exportPaintFile, importPaintFile;
+	std::string exportPaintResult, importPaintResult;
+	int visualEffectCalls = 0;
+	std::vector<VisualEffect> visualEffects;
+	int keyCommandCalls = 0;
+	std::string lastKeyCommand, lastKeyArg;
+	int printBeginCalls = 0, printEndCalls = 0, printResetCalls = 0;
+	bool printReport = false, printWithDialog = false;
+	std::string printTemplate;
+	std::string printBeginResult, printEndResult;
+	std::vector<std::string> printCalls;
+	std::string printTextValue, printPartText, printFile, printApp, copiedTemplate, copiedTarget;
+	int printCardLeft = 0, printCardTop = 0, printCardRight = 0, printCardBottom = 0;
+	bool printCardRect = false;
+	int printNextCount = 0;
+	std::map<std::string, std::string> printProps;
+	int selectRangeCalls = 0, selectStart = -1, selectEnd = -1;
+	ObjectRef selectRangePart, selectedPartObject;
+	int selectPartCalls = 0;
+	int selectPartLineCalls = 0, selectLineFrom = -1, selectLineTo = -1;
+	int deletePartCalls = 0;
+	ObjectRef deletedPart;
+	std::string deletePartResult;
 	unsigned long clicks = 0;
 	bool clickOnPump = false;
 	std::string soundName;
@@ -83,6 +131,17 @@ struct MockHost : Host {
 	std::string putMenuItem, putMenuMessage;
 	int putMenuMode = 0;
 	std::string fileContent;
+	struct MockTextStream {
+		std::string content;
+		size_t readPos = 0;
+		size_t writePos = 0;
+		bool written = false;
+		bool readOnly = false;
+	};
+	std::map<std::string, MockTextStream> textStreams;
+	std::map<std::string, std::string> textFiles;
+	std::map<std::string, bool> readOnlyTextFiles;
+	std::string openTextError, readTextError, writeTextError, closeTextError;
 	bool openedTextFile = false, closedTextFile = false;
 	std::vector<std::string> inUse;
 	std::vector<ObjectRef> libraryRefs;
@@ -234,7 +293,11 @@ struct MockHost : Host {
 		error = "Can't set that.";
 		return false;
 	}
-	std::string text(const ObjectRef &o) override { return o.kind == ObjectRef::Kind::Field ? fieldText : ""; }
+	std::string text(const ObjectRef &o) override {
+		if (o.kind == ObjectRef::Kind::Field) return fieldText;
+		if (o.kind == ObjectRef::Kind::Button) return buttonText;
+		return "";
+	}
 	void setText(const ObjectRef &o, const std::string &t) override { if (o.kind == ObjectRef::Kind::Field) fieldText = t; }
 	bool goTo(const ObjectRef &c) override {
 		for (size_t i = 0; i < cards.size(); i++) {
@@ -254,6 +317,10 @@ struct MockHost : Host {
 		std::swap(current, previous);
 		return true;
 	}
+	bool goForth() override {
+		forthCalls++;
+		return true;
+	}
 	int count(ObjectSpec::Type t, ObjectSpec::Layer) override {
 		if (t == ObjectSpec::Type::Card) return int(cards.size());
 		if (t == ObjectSpec::Type::Background) return 1;
@@ -267,6 +334,31 @@ struct MockHost : Host {
 	}
 	bool ask(const std::string &, const std::string &initial, std::string &reply) override {
 		reply = initial + "!";
+		return true;
+	}
+	bool askPassword(const std::string &prompt, const std::string &initial,
+			std::string &reply) override {
+		askPasswordCalls++;
+		askPasswordPrompt = prompt;
+		askPasswordInitial = initial;
+		if (askPasswordCancel) return false;
+		reply = "Secret";
+		return true;
+	}
+	bool answerFolder(const std::string &prompt, std::string &path) override {
+		answerFolderCalls++;
+		answerFolderPrompt = prompt;
+		if (answerFolderPath.empty()) return false;
+		path = answerFolderPath;
+		return true;
+	}
+	bool answerProgram(const std::string &prompt, const std::string &processType,
+			std::string &path) override {
+		answerProgramCalls++;
+		answerProgramPrompt = prompt;
+		answerProgramType = processType;
+		if (answerProgramPath.empty()) return false;
+		path = answerProgramPath;
 		return true;
 	}
 	void beep() override { beeps++; }
@@ -296,14 +388,216 @@ struct MockHost : Host {
 		openedStackOnly = stackOnly;
 		return openDocumentResult;
 	}
-	bool openTextFile(const std::string &) override {
-		openedTextFile = true;
+	void editScript(const ObjectRef &object) override {
+		editScriptCalls++;
+		editedScriptObject = object;
+	}
+	void drag(int fromH, int fromV, int toH, int toV, bool shiftKey,
+			bool optionKey, bool commandKey) override {
+		dragCalls++;
+		dragFromH = fromH;
+		dragFromV = fromV;
+		dragToH = toH;
+		dragToV = toV;
+		dragShift = shiftKey;
+		dragOption = optionKey;
+		dragCommand = commandKey;
+	}
+	void typeText(const std::string &text, bool commandKey) override {
+		typeCalls++;
+		typedText = text;
+		typedCommandKey = commandKey;
+	}
+	void flash(int times) override {
+		flashCalls++;
+		flashTimes = times;
+	}
+	DebugAction debugBreak(const ObjectRef &, const std::string &handler,
+			int line, const std::string &script, const std::string &reason) override {
+		debugBreakCalls++;
+		debugHandlers.push_back(handler);
+		debugLines.push_back(line);
+		debugScripts.push_back(script);
+		debugReasons.push_back(reason);
+		if (debugBreakCalls - 1 < int(debugActions.size())) return debugActions[size_t(debugBreakCalls - 1)];
+		return DebugAction::Continue;
+	}
+	void dial(const std::string &number, bool modem,
+			const std::string &modemCommands) override {
+		dialCalls++;
+		dialNumber = number;
+		dialModem = modem;
+		dialModemCommands = modemCommands;
+	}
+	std::string exportPaint(const std::string &fileName) override {
+		exportPaintCalls++;
+		exportPaintFile = fileName;
+		return exportPaintResult;
+	}
+	std::string importPaint(const std::string &fileName) override {
+		importPaintCalls++;
+		importPaintFile = fileName;
+		return importPaintResult;
+	}
+	void setVisualEffects(const std::vector<VisualEffect> &effects) override {
+		visualEffectCalls++;
+		visualEffects = effects;
+	}
+	void keyCommand(const std::string &command, const std::string &arg) override {
+		keyCommandCalls++;
+		lastKeyCommand = command;
+		lastKeyArg = arg;
+	}
+	std::string beginPrinting(bool report, bool withDialog, const std::string &templateName) override {
+		printBeginCalls++;
+		printReport = report;
+		printWithDialog = withDialog;
+		printTemplate = templateName;
+		return printBeginResult;
+	}
+	std::string endPrinting() override {
+		printEndCalls++;
+		return printEndResult;
+	}
+	void printCard(const ObjectRef &card, bool hasRect, int left, int top, int right, int bottom) override {
+		printCalls.push_back("card:" + std::to_string(card.layerId));
+		printCardRect = hasRect;
+		printCardLeft = left; printCardTop = top; printCardRight = right; printCardBottom = bottom;
+	}
+	void printAllCards() override { printCalls.push_back("all"); }
+	void printMarkedCards() override { printCalls.push_back("marked"); }
+	void printNextCards(int count) override { printNextCount = count; printCalls.push_back("next:" + std::to_string(count)); }
+	void printPart(const ObjectRef &part) override {
+		printCalls.push_back("part:" + std::to_string(part.partId));
+		printPartText = text(part);
+	}
+	void printText(const std::string &value) override { printCalls.push_back("text"); printTextValue = value; }
+	std::string printFileWithApp(const std::string &file, const std::string &app) override {
+		printFile = file; printApp = app;
+		return "Couldn't open that application.";
+	}
+	std::string copyTemplate(const std::string &name, const std::string &stackName) override {
+		copiedTemplate = name; copiedTarget = stackName;
+		return {};
+	}
+	bool printProperty(const std::string &name, std::string &value) override {
+		auto it = printProps.find(name);
+		if (it == printProps.end()) return Host::printProperty(name, value);
+		value = it->second;
 		return true;
 	}
-	std::string readTextFile(const std::string &, int count) override {
-		return count > 0 ? fileContent.substr(0, size_t(count)) : fileContent;
+	bool setPrintProperty(const std::string &name, const std::string &value, std::string &error) override {
+		if (name.rfind("print", 0) != 0) { error = "Unknown printing property."; return false; }
+		printProps[name] = value;
+		error.clear();
+		return true;
 	}
-	void closeTextFile(const std::string &) override { closedTextFile = true; }
+	void resetPrintProperties() override { printResetCalls++; printProps.clear(); }
+	void selectFieldRange(const ObjectRef &part, int start, int end) override {
+		selectRangeCalls++;
+		selectRangePart = part;
+		selectStart = start;
+		selectEnd = end;
+	}
+	void selectPart(const ObjectRef &part) override {
+		selectPartCalls++;
+		selectedPartObject = part;
+	}
+	bool selectPartLine(const ObjectRef &part, int lineFrom, int lineTo) override {
+		selectPartLineCalls++;
+		selectedPartObject = part;
+		selectLineFrom = lineFrom;
+		selectLineTo = lineTo;
+		return true;
+	}
+	bool deletePart(const ObjectRef &part, std::string &error) override {
+		deletePartCalls++;
+		deletedPart = part;
+		if (!deletePartResult.empty()) { error = deletePartResult; return false; }
+		error.clear();
+		return true;
+	}
+	bool openTextFile(const std::string &name, std::string &error) override {
+		openedTextFile = true;
+		if (!openTextError.empty()) { error = openTextError; return false; }
+		if (textStreams.count(name)) { error = "File is already open."; return false; }
+		MockTextStream stream;
+		const auto contentEntry = textFiles.find(name);
+		stream.content = contentEntry != textFiles.end() ? contentEntry->second : fileContent;
+		const auto readOnlyEntry = readOnlyTextFiles.find(name);
+		stream.readOnly = readOnlyEntry != readOnlyTextFiles.end() && readOnlyEntry->second;
+		textStreams[name] = stream;
+		error.clear();
+		return true;
+	}
+	bool readTextFile(const std::string &name, const TextReadRequest &request,
+			std::string &data, std::string &error) override {
+		data.clear();
+		if (!readTextError.empty()) { error = readTextError; return false; }
+		auto entry = textStreams.find(name);
+		if (entry == textStreams.end()) { error = "File not open."; return false; }
+		const std::string &content = entry->second.content;
+		const long long size = (long long)content.size();
+		long long pos = (long long)entry->second.readPos;
+		if (request.hasStart) pos = request.start >= 0 ? request.start : size + request.start;
+		pos = std::clamp<long long>(pos, 0, size);
+		long long end = size;
+		if (request.hasCount) end = std::min<long long>(size, pos + std::max<long long>(0, request.count));
+		if (request.hasUntil && !request.until.empty()) {
+			for (long long i = pos; i < end; i++) {
+				if (request.until.find(content[size_t(i)]) != std::string::npos) {
+					end = i + 1;
+					break;
+				}
+			}
+		}
+		data = content.substr(size_t(pos), size_t(end - pos));
+		for (char &c : data) if (c == '\0') c = ' ';
+		entry->second.readPos = size_t(end);
+		error.clear();
+		return true;
+	}
+	bool writeTextFile(const std::string &name, const std::string &text,
+			const TextWriteRequest &request, std::string &error) override {
+		if (!writeTextError.empty()) { error = writeTextError; return false; }
+		auto entry = textStreams.find(name);
+		if (entry == textStreams.end()) { error = "File not open."; return false; }
+		if (entry->second.readOnly) { error = "File is open read-only."; return false; }
+		MockTextStream &stream = entry->second;
+		const long long size = (long long)stream.content.size();
+		long long pos = 0;
+		bool truncate = false;
+		if (request.hasOffset) {
+			if (request.atEnd) pos = size;
+			else pos = request.offset >= 0 ? request.offset : size + request.offset;
+			pos = std::clamp<long long>(pos, 0, size);
+			stream.written = true;
+		} else if (!stream.written) {
+			truncate = true;
+			stream.written = true;
+		} else {
+			pos = std::clamp<long long>((long long)stream.writePos, 0, size);
+		}
+		if (truncate) stream.content.clear();
+		if (size_t(pos) > stream.content.size()) stream.content.resize(size_t(pos), '\0');
+		if (stream.content.size() < size_t(pos) + text.size()) {
+			stream.content.resize(size_t(pos) + text.size());
+		}
+		for (size_t i = 0; i < text.size(); i++) stream.content[size_t(pos) + i] = text[i];
+		stream.writePos = size_t(pos) + text.size();
+		error.clear();
+		return true;
+	}
+	bool closeTextFile(const std::string &name, std::string &error) override {
+		closedTextFile = true;
+		if (!closeTextError.empty()) { error = closeTextError; return false; }
+		auto entry = textStreams.find(name);
+		if (entry == textStreams.end()) { error = "File not open."; return false; }
+		textFiles[name] = entry->second.content;
+		textStreams.erase(entry);
+		error.clear();
+		return true;
+	}
 	void putMenu(const std::string &, const std::string &item, int mode,
 			const std::string &message) override {
 		putMenuItem = item;
@@ -536,6 +830,50 @@ static void testHandlers() {
 	if (!r.ok) fprintf(stderr, "  %s (line %d)\n", r.error.c_str(), r.errorLine);
 	CHECK_EQ(host.msg, "12,4,x");
 
+	/* Handlers can intercept built-in commands; passing runs the built-in. */
+	host.beeps = 0;
+	host.stackScript = "on beep\r  put \"caught\" into msg\r  pass beep\rend beep";
+	host.buttonScript = "on mouseUp\r  beep\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.beeps == 1);
+	CHECK_EQ(host.msg, "caught");
+	host.beeps = 0;
+	host.msg.clear();
+	host.stackScript = "on beep\r  put \"swallowed\" into msg\rend beep";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.beeps == 0);
+	CHECK_EQ(host.msg, "swallowed");
+	host.stackScript =
+		"on set\r"
+		"  if the param of 1 is \"userlevel\" and the param of 3 is \"1\" then\r"
+		"    put \"caught set\" into msg\r"
+		"    exit set\r"
+		"  end if\r"
+		"  pass set\r"
+		"end set";
+	host.buttonScript = "on mouseUp\r  set userlevel to 1\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "caught set");
+	CHECK_EQ(eval(e, "the userLevel"), "5");
+	host.buttonScript = "on mouseUp\r  set userlevel to 3\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK_EQ(eval(e, "the userLevel"), "3");
+	host.stackScript = "on go\r  put \"going\" into msg\r  pass go\rend go";
+	host.current = 0;
+	host.buttonScript = "on mouseUp\r  go next card\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.current == 1);
+	host.forthCalls = 0;
+	r = e.runMessageBox("go recent card");
+	CHECK(r.ok && host.forthCalls == 1);
+	r = e.runMessageBox("go forth");
+	CHECK(r.ok && host.forthCalls == 2);
+	CHECK_EQ(host.msg, "going");
+	host.stackScript.clear();
+	host.current = 0;
+
 	/* if / else if / else blocks */
 	host.buttonScript =
 		"on choose n\r"
@@ -559,6 +897,36 @@ static void testHandlers() {
 	CHECK(host.answerButtons.size() == 2);
 	CHECK_EQ(host.msg, "No");
 
+	/* ask password hashes the reply with HyperCard's Atkinson hash;
+	 * clear returns it directly, and cancel leaves it empty with result Cancel. */
+	host.askPasswordCalls = 0;
+	host.askPasswordCancel = false;
+	host.buttonScript = "on mouseUp\r  ask password \"Enter:\" with \"x\"\r  put it into msg\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.askPasswordCalls == 1);
+	CHECK_EQ(host.askPasswordPrompt, "Enter:");
+	CHECK_EQ(host.askPasswordInitial, "x");
+	CHECK_EQ(host.msg, "1309466871");
+	host.buttonScript = "on mouseUp\r  ask password clear \"Enter:\"\r  put it into msg\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.msg == "Secret");
+	host.askPasswordCancel = true;
+	host.buttonScript = "on mouseUp\r  ask password \"Enter:\"\r  put it into msg\r  put the result into msg\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.msg == "Cancel");
+	host.askPasswordCancel = false;
+
+	/* answer folder and answer program return the chosen path in it. */
+	host.buttonScript = "on mouseUp\r  answer folder \"Pick folder\"\r  put it into msg\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.answerFolderCalls == 1 && host.answerFolderPrompt == "Pick folder");
+	CHECK_EQ(host.msg, ":Vol:Folder");
+	host.buttonScript = "on mouseUp\r  answer program \"Pick app\" of type \"APPL\"\r  put it into msg\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.answerProgramCalls == 1 && host.answerProgramPrompt == "Pick app"
+		&& host.answerProgramType == "APPL");
+	CHECK_EQ(host.msg, ":Apps:App");
+
 	/* go by name and id; a missing card sets the result, not an error */
 	host.buttonScript = "on mouseUp\r  go card \"Three\"\rend mouseUp";
 	host.current = 0;
@@ -569,6 +937,203 @@ static void testHandlers() {
 	r = e.send(host.button(), "mouseUp");
 	CHECK(r.ok);
 	CHECK_EQ(host.msg, "No such card.");
+
+	/* visual effects queue until go, and are discarded without a go. */
+	host.visualEffectCalls = 0;
+	host.visualEffects.clear();
+	host.current = 0;
+	host.buttonScript =
+		"on mouseUp\r"
+		"  visual effect dissolve fast to black\r"
+		"  visual dissolve slowly to white\r"
+		"  go next card\r"
+		"end mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK(host.current == 1);
+	CHECK(host.visualEffectCalls == 1 && host.visualEffects.size() == 2);
+	if (host.visualEffects.size() == 2) {
+		CHECK_EQ(host.visualEffects[0].effect, "dissolve");
+		CHECK_EQ(host.visualEffects[0].speed, "fast");
+		CHECK_EQ(host.visualEffects[0].image, "black");
+		CHECK_EQ(host.visualEffects[1].effect, "dissolve");
+		CHECK_EQ(host.visualEffects[1].speed, "slow");
+		CHECK_EQ(host.visualEffects[1].image, "white");
+	}
+	host.visualEffectCalls = 0;
+	host.buttonScript = "on mouseUp\r  visual effect iris open\r  put \"ok\" into msg\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.visualEffectCalls == 0);
+
+	/* Key-event commands pass their arguments to the host. */
+	host.keyCommandCalls = 0;
+	host.buttonScript =
+		"on mouseUp\r"
+		"  keyDown \"x\"\r"
+		"  commandKeyDown \"P\"\r"
+		"  controlKey 26\r"
+		"  functionKey 3\r"
+		"  arrowKey left\r"
+		"  enterInField\r"
+		"  returnInField\r"
+		"  enterKey\r"
+		"  returnKey\r"
+		"  tabKey\r"
+		"end mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK(host.keyCommandCalls == 10);
+	CHECK(host.lastKeyCommand == "tabkey");
+	host.buttonScript = "on mouseUp\r  commandKeyDown \"P\"\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.lastKeyCommand == "commandkeydown" && host.lastKeyArg == "P");
+	host.buttonScript = "on mouseUp\r  functionKey 3\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.lastKeyCommand == "functionkey" && host.lastKeyArg == "3");
+	host.buttonScript = "on mouseUp\r  arrowKey left\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.lastKeyCommand == "arrowkey" && host.lastKeyArg == "left");
+
+	/* select text/before/after forms compute offsets and select parts. */
+	host.fieldText = "alpha beta\rgamma delta";
+	host.selectRangeCalls = 0;
+	host.stackScript = "on selAll\r  select text of field 1\rend selAll";
+	r = e.send(host.stack(), "selAll");
+	CHECK(r.ok);
+	CHECK(host.selectRangeCalls == 1 && host.selectStart == 0 && host.selectEnd == 22);
+	host.stackScript = "on selBefore\r  select before text of field 1\rend selBefore";
+	r = e.send(host.stack(), "selBefore");
+	CHECK(r.ok);
+	CHECK(host.selectRangeCalls == 2 && host.selectStart == 0 && host.selectEnd == 0);
+	host.stackScript = "on selAfter\r  select after last char of field 1\rend selAfter";
+	r = e.send(host.stack(), "selAfter");
+	CHECK(r.ok);
+	CHECK(host.selectRangeCalls == 3 && host.selectStart == 22 && host.selectEnd == 22);
+	host.stackScript = "on selChunk\r  select char 3 to 7 of field 1\rend selChunk";
+	r = e.send(host.stack(), "selChunk");
+	CHECK(r.ok);
+	CHECK(host.selectRangeCalls == 4 && host.selectStart == 2 && host.selectEnd == 7);
+	host.stackScript = "on selBeforeChar\r  select before char 3 of field 1\rend selBeforeChar";
+	r = e.send(host.stack(), "selBeforeChar");
+	CHECK(r.ok);
+	CHECK(host.selectRangeCalls == 5 && host.selectStart == 2 && host.selectEnd == 2);
+	host.selectPartCalls = 0;
+	host.current = 0;
+	host.stackScript = "on selBtn\r  select button 1\rend selBtn";
+	r = e.send(host.stack(), "selBtn");
+	CHECK(r.ok && host.selectPartCalls == 1 && host.selectedPartObject.kind == ObjectRef::Kind::Button);
+	host.selectPartLineCalls = 0;
+	host.selectedPartObject = {};
+	host.stackScript = "on selPopup\r  select line 3 of button 1\rend selPopup";
+	r = e.send(host.stack(), "selPopup");
+	CHECK(r.ok && host.selectPartLineCalls == 1 && host.selectLineFrom == 3
+		&& host.selectedPartObject.kind == ObjectRef::Kind::Button);
+	host.stackScript.clear();
+
+	/* export/import paint pass the file and copy the host result. */
+	host.exportPaintResult.clear();
+	host.buttonScript = "on mouseUp\r  export paint to file \"out.pntg\"\r  put the result into msg\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.exportPaintCalls == 1 && host.exportPaintFile == "out.pntg");
+	CHECK_EQ(host.msg, "");
+	host.importPaintResult = "Bad data in MacPaint file.";
+	host.buttonScript = "on mouseUp\r  import paint from file \"in.pntg\"\r  put the result into msg\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.importPaintCalls == 1 && host.importPaintFile == "in.pntg");
+	CHECK_EQ(host.msg, "Bad data in MacPaint file.");
+	host.importPaintResult.clear();
+
+	/* dial passes its number and optional modem command string. */
+	host.dialCalls = 0;
+	host.buttonScript = "on mouseUp\r  dial \"555-1212\"\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.dialCalls == 1 && host.dialNumber == "555-1212" && !host.dialModem);
+	host.buttonScript = "on mouseUp\r  dial \"493-996-1010\" with modem \"ATDT\"\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.dialCalls == 2 && host.dialNumber == "493-996-1010"
+		&& host.dialModem && host.dialModemCommands == "ATDT");
+
+	/* debug checkpoint pauses the script through the host debugger; Continue
+	 * resumes, Step pauses on the next statement, and low user levels ignore
+	 * checkpoints. */
+	e.runMessageBox("set the userLevel to 5");
+	host.msg.clear();
+	host.debugBreakCalls = 0;
+	host.debugActions.clear();
+	host.buttonScript = "on mouseUp\r  debug checkpoint\r  put \"after\" into msg\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "after");
+	CHECK(host.debugBreakCalls == 1);
+	CHECK(host.debugReasons.size() == 1 && host.debugReasons[0] == "checkpoint");
+	CHECK(host.debugHandlers.size() == 1 && host.debugHandlers[0] == "mouseup");
+	CHECK(host.debugLines.size() == 1 && host.debugLines[0] == 2);
+	CHECK(!host.debugScripts.empty() && host.debugScripts[0].find("debug checkpoint") != std::string::npos);
+	host.msg.clear();
+	host.debugBreakCalls = 0;
+	host.debugReasons.clear();
+	host.debugLines.clear();
+	host.debugActions = { DebugAction::Step, DebugAction::Continue };
+	host.buttonScript = "on mouseUp\r  debug checkpoint\r  put \"one\" into msg\r  put \"two\" into msg\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "two");
+	CHECK(host.debugBreakCalls == 2);
+	CHECK(host.debugReasons.size() == 2 && host.debugReasons[0] == "checkpoint"
+		&& host.debugReasons[1] == "step");
+	CHECK(host.debugLines.size() == 2 && host.debugLines[0] == 2 && host.debugLines[1] == 3);
+	host.debugBreakCalls = 0;
+	host.debugActions = { DebugAction::Stop };
+	host.buttonScript = "on mouseUp\r  debug checkpoint\r  put \"stopped\" into msg\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(!r.ok && r.error == "The script was stopped.");
+	CHECK(host.debugBreakCalls == 1);
+	host.debugBreakCalls = 0;
+	host.debugActions.clear();
+	host.msg.clear();
+	host.buttonScript = "on mouseUp\r  set the userLevel to 4\r  debug checkpoint\r  put \"low\" into msg\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.debugBreakCalls == 0);
+	CHECK_EQ(host.msg, "low");
+	e.runMessageBox("set the userLevel to 5");
+
+	/* flash takes an optional count, clamped to a sane range. */
+	host.flashCalls = 0;
+	host.buttonScript = "on mouseUp\r  flash 3\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.flashCalls == 1 && host.flashTimes == 3);
+	host.buttonScript = "on mouseUp\r  flash 0\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.flashCalls == 2 && host.flashTimes == 1);
+
+	/* type passes text and the optional commandKey flag. */
+	host.typeCalls = 0;
+	host.buttonScript = "on mouseUp\r  type \"X\" with cmdKey\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK(host.typeCalls == 1 && host.typedText == "X" && host.typedCommandKey);
+	host.buttonScript = "on mouseUp\r  type \"abc\"\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK(host.typeCalls == 2 && host.typedText == "abc" && !host.typedCommandKey);
+
+	/* drag parses points and modifier keys. */
+	host.dragCalls = 0;
+	host.buttonScript = "on mouseUp\r  drag from 10,20 to 30,40 with shiftKey, commandKey\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK(host.dragCalls == 1);
+	CHECK(host.dragFromH == 10 && host.dragFromV == 20);
+	CHECK(host.dragToH == 30 && host.dragToV == 40);
+	CHECK(host.dragShift && !host.dragOption && host.dragCommand);
+
+	/* edit script resolves the object and hands it to the host. */
+	host.editScriptCalls = 0;
+	host.buttonScript = "on mouseUp\r  edit script of me\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok);
+	CHECK(host.editScriptCalls == 1);
+	CHECK(host.editedScriptObject.kind == ObjectRef::Kind::Button);
 
 	/* openCard reaches the new card's script */
 	host.current = 0;
@@ -653,9 +1218,85 @@ static void testHandlers() {
 	CHECK(host.openedStack == "Other");
 	CHECK_EQ(host.msg, "opened");
 
-	host.buttonScript = "on mouseUp\r  print\rend mouseUp";
+	/* delete removes a named button or field through the host. */
+	host.deletePartCalls = 0;
+	host.deletedPart = {};
+	host.deletePartResult.clear();
+	host.stackScript = "on delPart\r  delete button 1\rend delPart";
+	r = e.send(host.stack(), "delPart");
+	CHECK(r.ok && host.deletePartCalls == 1
+		&& host.deletedPart.kind == ObjectRef::Kind::Button
+		&& !host.deletedPart.backgroundPart && host.deletedPart.partId == 1);
+	r = e.runMessageBox("delete bg field \"Notes\"");
+	CHECK(r.ok && host.deletePartCalls == 2
+		&& host.deletedPart.kind == ObjectRef::Kind::Field
+		&& host.deletedPart.backgroundPart && host.deletedPart.partId == 1);
+	host.deletePartResult = "Can't delete that part.";
+	r = e.runMessageBox("delete card field 1");
+	CHECK(!r.ok && r.error == "Can't delete that part.");
+	host.deletePartResult.clear();
+
+	/* Printing commands queue pages and close printing never closes the stack. */
+	host.printBeginCalls = host.printEndCalls = host.closes = 0;
+	host.printCalls.clear();
+	host.fieldText = "alpha beta";
+	host.msg.clear();
+	host.buttonScript =
+		"on mouseUp\r"
+		"  open printing\r"
+		"  print card\r"
+		"  print card from 1,2 to 30,40\r"
+		"  print all cards\r"
+		"  print marked cards\r"
+		"  print 3 cards\r"
+		"  print field 1\r"
+		"  print \"hello\"\r"
+		"  print \"doc\" with \"Teach\"\r"
+		"  put the result into msg\r"
+		"  close printing\r"
+		"end mouseUp";
 	r = e.send(host.button(), "mouseUp");
-	CHECK(!r.ok && r.error.find("can't do") != std::string::npos);
+	CHECK(r.ok);
+	CHECK(host.printBeginCalls == 1 && host.printEndCalls == 1 && host.closes == 0);
+	CHECK(host.printCalls.size() == 7);
+	CHECK(host.printCalls[0] == "card:101" && host.printCalls[1] == "card:101");
+	CHECK(host.printCardRect && host.printCardLeft == 1 && host.printCardTop == 2
+		&& host.printCardRight == 30 && host.printCardBottom == 40);
+	CHECK(host.printCalls[2] == "all" && host.printCalls[3] == "marked");
+	CHECK(host.printCalls[4] == "next:3" && host.printNextCount == 3);
+	CHECK(host.printCalls[5] == "part:1" && host.printPartText == "alpha beta");
+	CHECK(host.printCalls[6] == "text" && host.printTextValue == "hello");
+	CHECK(host.printFile == "doc" && host.printApp == "Teach");
+	CHECK(host.msg == "Couldn't open that application.");
+	host.printBeginResult = "no such report template";
+	host.printCalls.clear();
+	r = e.runMessageBox("open report printing with template \"Labels\"");
+	CHECK(r.ok && host.printReport && host.printTemplate == "Labels");
+	CHECK(e.evaluate("the result").value == "no such report template");
+	host.printBeginResult.clear();
+	r = e.runMessageBox("open printing with dialog");
+	CHECK(r.ok && host.printWithDialog && !host.printReport);
+	r = e.runMessageBox("close printing");
+	CHECK(r.ok && host.closes == 0);
+	host.stackScript = "on doCopy\r  copy template \"Labels\" to stack \"Target\"\rend doCopy";
+	r = e.send(host.stack(), "doCopy");
+	CHECK(r.ok && host.copiedTemplate == "Labels" && host.copiedTarget == "Target");
+	r = e.runMessageBox("set the printMargins to 10,20,30,40");
+	CHECK(r.ok && host.printProps["printmargins"] == "10,20,30,40");
+	r = e.runMessageBox("the printTextSize");
+	CHECK(r.ok && r.value == "10");
+	r = e.runMessageBox("reset printing");
+	CHECK(r.ok && host.printResetCalls == 1);
+	r = e.runMessageBox("run");
+	CHECK(r.ok && r.value.empty());
+	host.msg.clear();
+	host.buttonScript = "on mouseUp\r  request \"the number of cards\" from this program\r  put it into msg\rend mouseUp";
+	r = e.send(host.button(), "mouseUp");
+	CHECK(r.ok && host.msg == "3");
+	r = e.runMessageBox("request appleEvent data");
+	CHECK(r.ok && e.evaluate("the result").value == "No current Apple event");
+	r = e.runMessageBox("reply \"hello\"");
+	CHECK(r.ok && e.evaluate("the result").value == "No current Apple event");
 
 	/* runaway scripts stop */
 	host.buttonScript = "on mouseUp\r  repeat forever\r    add 1 to x\r  end repeat\rend mouseUp";
@@ -1000,6 +1641,227 @@ static void testMouseClickAndPicture() {
 	CHECK(host.pictureDepth == 0);
 }
 
+static void testTextFileStreams() {
+	MockHost host;
+	Engine e(host);
+	host.engine = &e;
+
+	/* Reads advance through the open file; until delimiters are included. */
+	host.textFiles.clear();
+	host.readOnlyTextFiles.clear();
+	host.fileContent = "alpha\tbeta\tgamma\rdelta";
+	host.stackScript =
+		"on readIt\r"
+		"  open file \"CD:Notes\"\r"
+		"  read from file \"CD:Notes\" until tab\r"
+		"  put it into firstPart\r"
+		"  read from file \"CD:Notes\" until tab\r"
+		"  put it into secondPart\r"
+		"  read from file \"CD:Notes\" until return\r"
+		"  put it into thirdPart\r"
+		"  read from file \"CD:Notes\" until eof\r"
+		"  put firstPart & \"|\" & secondPart & \"|\" & thirdPart & \"|\" & it into msg\r"
+		"  close file \"CD:Notes\"\r"
+		"end readIt";
+	Result r = e.send(host.stack(), "readIt");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "alpha\t|beta\t|gamma\r|delta");
+
+	/* at with a positive, zero, or negative offset; the position follows. */
+	host.textFiles.clear();
+	host.readOnlyTextFiles.clear();
+	host.fileContent = "abcdefghij";
+	host.stackScript =
+		"on offsets\r"
+		"  open file \"CD:Data\"\r"
+		"  read from file \"CD:Data\" at 3 for 4\r"
+		"  put it into a\r"
+		"  read from file \"CD:Data\" at -4 for 2\r"
+		"  put it into b\r"
+		"  read from file \"CD:Data\" at 0 until eof\r"
+		"  put it into c\r"
+		"  read from file \"CD:Data\" for 2\r"
+		"  put a & \"|\" & b & \"|\" & c & \"|\" & it into msg\r"
+		"  close file \"CD:Data\"\r"
+		"end offsets";
+	r = e.send(host.stack(), "offsets");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "defg|gh|abcdefghij|");
+
+	host.stackScript =
+		"on sequential\r"
+		"  open file \"CD:Data\"\r"
+		"  read from file \"CD:Data\" at 2 for 3\r"
+		"  put it into a\r"
+		"  read from file \"CD:Data\" for 2\r"
+		"  put it into b\r"
+		"  read from file \"CD:Data\" until \"i;\"\r"
+		"  put a & \"|\" & b & \"|\" & it into msg\r"
+		"  close file \"CD:Data\"\r"
+		"end sequential";
+	r = e.send(host.stack(), "sequential");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "cde|fg|hi");
+
+	/* until constants and a multi-character set stop after the delimiter. */
+	host.textFiles.clear();
+	host.readOnlyTextFiles.clear();
+	host.fileContent = "one,two;three\nfour";
+	host.stackScript =
+		"on stops\r"
+		"  open file \"CD:Data\"\r"
+		"  read from file \"CD:Data\" until comma\r"
+		"  put it into a\r"
+		"  read from file \"CD:Data\" until \";:\"\r"
+		"  put it into b\r"
+		"  read from file \"CD:Data\" until linefeed\r"
+		"  put it into c\r"
+		"  read from file \"CD:Data\" until eof\r"
+		"  put a & \"|\" & b & \"|\" & c & \"|\" & it into msg\r"
+		"  close file \"CD:Data\"\r"
+		"end stops";
+	r = e.send(host.stack(), "stops");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "one,|two;|three\n|four");
+
+	/* for N reads consecutive chunks, and NUL bytes come back as spaces. */
+	host.textFiles.clear();
+	host.readOnlyTextFiles.clear();
+	host.fileContent = std::string("a\0bcdef", 7);
+	host.stackScript =
+		"on chunks\r"
+		"  open file \"CD/Bytes\"\r"
+		"  read from file \"CD/Bytes\" for 2\r"
+		"  put it into a\r"
+		"  read from file \"CD/Bytes\" for 2\r"
+		"  put a & \"|\" & it into msg\r"
+		"  close file \"CD/Bytes\"\r"
+		"end chunks";
+	r = e.send(host.stack(), "chunks");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "a |bc");
+
+	/* Errors go into the result, and opening twice or closing twice fails. */
+	host.textFiles.clear();
+	host.readOnlyTextFiles.clear();
+	host.fileContent = "hello";
+	host.stackScript =
+		"on errs\r"
+		"  read from file \"CD/Notes\" for 2\r"
+		"  put the result into e1\r"
+		"  open file \"CD/Notes\"\r"
+		"  put the result into e2\r"
+		"  open file \"CD/Notes\"\r"
+		"  put the result into e3\r"
+		"  close file \"CD/Notes\"\r"
+		"  put the result into e4\r"
+		"  close file \"CD/Notes\"\r"
+		"  put the result into e5\r"
+		"  put e1 & \"|\" & e2 & \"|\" & e3 & \"|\" & e4 & \"|\" & e5 into msg\r"
+		"end errs";
+	r = e.send(host.stack(), "errs");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "File not open.||File is already open.||File not open.");
+
+	host.openTextError = "Can't create that file.";
+	host.stackScript = "on badOpen\r  open file \"X\"\r  put the result into msg\rend badOpen";
+	r = e.send(host.stack(), "badOpen");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "Can't create that file.");
+	host.openTextError.clear();
+
+	/* write replaces on the first sequential write, then appends. */
+	host.textFiles["CD/Out"] = "old contents";
+	host.stackScript =
+		"on wrote\r"
+		"  open file \"CD/Out\"\r"
+		"  write \"new\" to file \"CD/Out\"\r"
+		"  write \"!\" to file \"CD/Out\"\r"
+		"  put the result into r\r"
+		"  close file \"CD/Out\"\r"
+		"  put r into msg\r"
+		"end wrote";
+	r = e.send(host.stack(), "wrote");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "");
+	CHECK_EQ(host.textFiles["CD/Out"], "new!");
+
+	/* An explicit offset writes in place without replacing the rest. */
+	host.textFiles["CD/Out"] = "0123456789";
+	host.stackScript =
+		"on overwrite\r"
+		"  open file \"CD/Out\"\r"
+		"  write \"AB\" to file \"CD/Out\" at 3\r"
+		"  write \"DE\" to file \"CD/Out\"\r"
+		"  close file \"CD/Out\"\r"
+		"end overwrite";
+	r = e.send(host.stack(), "overwrite");
+	CHECK(r.ok);
+	CHECK_EQ(host.textFiles["CD/Out"], "012ABDE789");
+
+	host.textFiles["CD/Out"] = "0123456789";
+	host.stackScript =
+		"on appendAt\r"
+		"  open file \"CD/Out\"\r"
+		"  write \"AB\" to file \"CD/Out\" at eof\r"
+		"  write \"C\" to file \"CD/Out\"\r"
+		"  close file \"CD/Out\"\r"
+		"end appendAt";
+	r = e.send(host.stack(), "appendAt");
+	CHECK(r.ok);
+	CHECK_EQ(host.textFiles["CD/Out"], "0123456789ABC");
+
+	host.textFiles["CD/Out"] = "0123456789";
+	host.stackScript =
+		"on negativeAt\r"
+		"  open file \"CD/Out\"\r"
+		"  write \"XY\" to file \"CD/Out\" at -3\r"
+		"  close file \"CD/Out\"\r"
+		"end negativeAt";
+	r = e.send(host.stack(), "negativeAt");
+	CHECK(r.ok);
+	CHECK_EQ(host.textFiles["CD/Out"], "0123456XY9");
+
+	/* Writing errors report through the result. */
+	host.stackScript =
+		"on badWrite\r"
+		"  write \"x\" to file \"CD/Missing\"\r"
+		"  put the result into msg\r"
+		"end badWrite";
+	r = e.send(host.stack(), "badWrite");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "File not open.");
+
+	host.textFiles["CD/RO"] = "read only";
+	host.readOnlyTextFiles["CD/RO"] = true;
+	host.stackScript =
+		"on readOnlyWrite\r"
+		"  open file \"CD/RO\"\r"
+		"  write \"x\" to file \"CD/RO\"\r"
+		"  put the result into msg\r"
+		"  close file \"CD/RO\"\r"
+		"end readOnlyWrite";
+	r = e.send(host.stack(), "readOnlyWrite");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "File is open read-only.");
+	host.readOnlyTextFiles.clear();
+	CHECK_EQ(host.textFiles["CD/RO"], "read only");
+
+	host.writeTextError = "Error writing to file.";
+	host.textFiles["CD/Err"] = "old";
+	host.stackScript =
+		"on writeError\r"
+		"  open file \"CD/Err\"\r"
+		"  write \"x\" to file \"CD/Err\"\r"
+		"  put the result into msg\r"
+		"  close file \"CD/Err\"\r"
+		"end writeError";
+	r = e.send(host.stack(), "writeError");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "Error writing to file.");
+	host.writeTextError.clear();
+}
+
 static void testTextWindowVisibleHelper() {
 	MockHost host;
 	Engine e(host);
@@ -1098,6 +1960,146 @@ static void testLibraryStacks() {
 	CHECK_EQ(host.msg, "one two");
 }
 
+static void testConvertCommand() {
+	MockHost host;
+	Engine e(host);
+	host.engine = &e;
+	auto run = [&](const std::string &body) {
+		host.msg.clear();
+		host.fieldText.clear();
+		host.buttonScript = "on mouseUp\r" + body + "\rend mouseUp";
+		Result r = e.send(host.button(), "mouseUp");
+		if (!r.ok) return std::string("ERROR: ") + r.error;
+		return host.msg;
+	};
+
+	/* dateItems to every output format (Oct 17 1989 was a Tuesday). */
+	CHECK_EQ(run("put \"1989,10,17,17,15,15,3\" into d\rconvert d to long date\rput d into msg"),
+		"Tuesday, October 17, 1989");
+	CHECK_EQ(run("put \"1989,10,17,17,15,15,3\" into d\rconvert d to abbreviated date\rput d into msg"),
+		"Tue, Oct 17, 1989");
+	CHECK_EQ(run("put \"1989,10,17,17,15,15,3\" into d\rconvert d to abbrev date\rput d into msg"),
+		"Tue, Oct 17, 1989");
+	CHECK_EQ(run("put \"1989,10,17,17,15,15,3\" into d\rconvert d to abbr date\rput d into msg"),
+		"Tue, Oct 17, 1989");
+	CHECK_EQ(run("put \"1989,10,17,17,15,15,3\" into d\rconvert d to short date\rput d into msg"),
+		"10/17/89");
+	CHECK_EQ(run("put \"1989,10,17,17,15,15,3\" into d\rconvert d to long time\rput d into msg"),
+		"5:15:15 PM");
+	CHECK_EQ(run("put \"1989,10,17,17,15,15,3\" into d\rconvert d to short time\rput d into msg"),
+		"5:15 PM");
+	CHECK_EQ(run("put \"1989,10,17,17,15,15,3\" into d\rconvert d to abbreviated time\rput d into msg"),
+		"5:15 PM");
+	CHECK_EQ(run("put \"1989,10,17,17,15,15,3\" into d\rconvert d to long date and short time\rput d into msg"),
+		"Tuesday, October 17, 1989 5:15 PM");
+	CHECK_EQ(run("put \"1989,10,17,17,15,15,3\" into d\rconvert d to dateItems\rput d into msg"),
+		"1989,10,17,17,15,15,3");
+	CHECK_EQ(run("put \"4/9/93\" into d\rconvert d to long date\rput d into msg"),
+		"Friday, April 9, 1993");
+
+	/* Midnight and noon use 12 AM and 12 PM. */
+	CHECK_EQ(run("convert \"2000,1,1,0,5,0,7\" to long time\rput it into msg"), "12:05:00 AM");
+	CHECK_EQ(run("convert \"2000,1,1,12,5,0,7\" to short time\rput it into msg"), "12:05 PM");
+
+	/* Parsing named, numeric, combined, time-only and partial dateItems. */
+	CHECK_EQ(run("convert \"Friday, April 9, 1993\" to dateItems\rput it into msg"),
+		"1993,4,9,0,0,0,6");
+	CHECK_EQ(run("convert \"Fri, Apr 9, 1993\" to short date\rput it into msg"), "4/9/93");
+	CHECK_EQ(run("convert \"April 9, 1993\" to dateItems\rput it into msg"),
+		"1993,4,9,0,0,0,6");
+	CHECK_EQ(run("convert \"4-9-1993\" to short date\rput it into msg"), "4/9/93");
+	CHECK_EQ(run("convert \"4/9/93 5:15 PM\" to dateItems\rput it into msg"),
+		"1993,4,9,17,15,0,6");
+	CHECK_EQ(run("convert \"4/9/93 5:15:09 PM\" to long time\rput it into msg"), "5:15:09 PM");
+	CHECK_EQ(run("convert \"5:15 PM\" to dateItems\rput it into msg"),
+		"1904,1,1,17,15,0,6");
+	CHECK_EQ(run("convert \"1993,4,9\" to dateItems\rput it into msg"),
+		"1993,4,9,0,0,0,6");
+	CHECK_EQ(run("convert \"1993,4,9\" to long date\rput it into msg"),
+		"Friday, April 9, 1993");
+	CHECK_EQ(run(
+		"put \"1993\" into y\r"
+		"put \"4\" into m\r"
+		"put \"9\" into d\r"
+		"convert (y & \",\" & m & \",\" & d) to seconds\r"
+		"convert it to short date\r"
+		"put it into msg"), "4/9/93");
+	CHECK_EQ(run("convert (the long date) to seconds\rput (it is a number) into msg"), "true");
+
+	/* Explicit source formats. */
+	CHECK_EQ(run("convert \"4/9/93\" from short date to dateItems\rput it into msg"),
+		"1993,4,9,0,0,0,6");
+	CHECK_EQ(run("convert \"4/9/93 5:15 PM\" from date and time to dateItems\rput it into msg"),
+		"1993,4,9,17,15,0,6");
+	CHECK_EQ(run("convert \"Friday, April 9, 1993 5:15:00 PM\" from long date and long time to dateItems\rput it into msg"),
+		"1993,4,9,17,15,0,6");
+	CHECK_EQ(run("convert \"19:05\" from time to long time\rput it into msg"), "7:05:00 PM");
+
+	/* seconds round-trips through the Mac epoch. */
+	CHECK_EQ(run(
+		"put \"1989,10,17,12,15,15,3\" into d\r"
+		"convert d to seconds\r"
+		"put d into s\r"
+		"convert s from seconds to dateItems\r"
+		"put s into msg"),
+		"1989,10,17,12,15,15,3");
+	CHECK_EQ(run(
+		"put \"1989,10,17,12,15,15,3\" into d\r"
+		"convert d to seconds\r"
+		"convert d to dateItems\r"
+		"put d into msg"),
+		"1989,10,17,12,15,15,3");
+
+	/* Literal input goes to It; container input changes the container and
+	 * leaves It alone. A chunk of a container is changed in place. */
+	CHECK_EQ(run("convert \"4/9/93\" to long date\rput it & \"|\" & the result into msg"),
+		"Friday, April 9, 1993|");
+	CHECK_EQ(run(
+		"put \"keep\" into it\r"
+		"put \"4/9/93\" into d\r"
+		"convert d to long date\r"
+		"put it & \"|\" & d into msg"),
+		"keep|Friday, April 9, 1993");
+	CHECK_EQ(run(
+		"put \"a\" & return & \"4/9/93\" into data\r"
+		"convert line 2 of data to long date\r"
+		"put data into msg"),
+		"a\rFriday, April 9, 1993");
+	CHECK_EQ(run(
+		"put \"4/9/93\" into field 1\r"
+		"convert field 1 to long date\r"
+		"put field 1 into msg"),
+		"Friday, April 9, 1993");
+
+	/* Invalid input sets the result and leaves the container alone. */
+	CHECK_EQ(run(
+		"put \"keep\" into d\r"
+		"convert d to dateItems\r"
+		"put d & \"|\" & the result into msg"),
+		"keep|Invalid date");
+	CHECK_EQ(run("convert \"2/30/93\" to seconds\rput the result into msg"), "Invalid date");
+	CHECK_EQ(run("convert \"Wednesday, May 6, 1993\" to dateItems\rput the result into msg"),
+		"Invalid date");
+	CHECK_EQ(run("convert \"1993,4,9,0,0,0,7\" to long date\rput the result into msg"),
+		"Invalid date");
+	CHECK_EQ(run("convert \"4/9/93\" from long date to seconds\rput the result into msg"),
+		"Invalid date");
+	CHECK_EQ(run("convert \"Friday, April 9, 1993\" from short date to seconds\rput the result into msg"),
+		"Invalid date");
+	CHECK_EQ(run(
+		"convert \"bad\" to seconds\r"
+		"convert \"4/9/93\" to short date\r"
+		"put the result into msg"), "");
+
+	/* The message box recognizes convert as a built-in command. */
+	Result r = e.runMessageBox("convert \"4/9/93\" to dateItems");
+	CHECK(r.ok);
+	CHECK_EQ(e.evaluate("the result").value, "");
+	r = e.runMessageBox("convert \"bogus\" to dateItems");
+	CHECK(r.ok);
+	CHECK_EQ(e.evaluate("the result").value, "Invalid date");
+}
+
 int main() {
 	testTokens();
 	testCompile();
@@ -1113,6 +2115,8 @@ int main() {
 	testMouseClickAndPicture();
 	testTextWindowVisibleHelper();
 	testLibraryStacks();
+	testConvertCommand();
+	testTextFileStreams();
 	if (failures) {
 		fprintf(stderr, "%d failure(s)\n", failures);
 		return 1;

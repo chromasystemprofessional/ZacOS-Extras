@@ -1,5 +1,12 @@
 #include "cardrenderer.h"
 
+#include <QByteArray>
+#include <cstdlib>
+
+/* render/ is also linked on its own by the renderer test; the full program
+ * links pictimage.cpp.  Keep the PICT decoder reference optional there. */
+QImage decodePict(const QByteArray &data, QString *error) __attribute__((weak));
+
 #include "hypercardicons.h"
 
 #include <QFontDatabase>
@@ -100,46 +107,133 @@ void drawBevel(QPainter &p, const QRect &r, const QColor &color, int bevel, bool
 /* AddColor drew background colors, then card colors, into a separate buffer;
  * the black-and-white card was ORed over it, so white becomes color and black
  * stays black. */
-void drawColorObjects(QPainter &p, const Stack &stack, const Layer &layer, bool background,
-		const std::vector<ColorObject> &objects) {
-	(void)stack;
-	for (const ColorObject &object : objects) {
-		if (object.hidden) continue;
-		QRect rect;
-		bool field = false;
-		if (object.type == ColorObject::Type::Button || object.type == ColorObject::Type::Field) {
-			const Part *part = nullptr;
-			for (const Part &candidate : layer.parts) {
-				if (candidate.id == object.id) { part = &candidate; break; }
+QImage colorPictureImage(const Stack &stack, const ColorObject &object,
+		const RenderState &state, bool *isResource = nullptr) {
+	const auto resourceImage = [&]() -> QImage {
+		const Resource *res = nullptr;
+		if (!object.picture.empty()) {
+			res = stack.resources.findNamed(fourCC("PICT"), object.picture);
+			if (!res) {
+				char *end = nullptr;
+				const long id = std::strtol(object.picture.c_str(), &end, 10);
+				if (end && *end == 0 && end != object.picture.c_str()) {
+					res = stack.resources.find(fourCC("PICT"), int(id));
+				}
 			}
-			if (!part) continue;
-			rect = toQRect(part->rect);
-			field = object.type == ColorObject::Type::Field;
-		} else if (object.type == ColorObject::Type::Rectangle) {
-			rect = toQRect(object.rect);
-		} else {
-			/* PICT resources are decoded separately; a missing decoder must
-			 * not paint a misleading solid block. */
-			continue;
 		}
-		if (rect.isEmpty()) continue;
-		const QColor color = QColor::fromRgb(colorFrom(object.color));
-		p.fillRect(rect, color);
-		drawBevel(p, rect, color, object.bevel, field);
-		(void)background;
+		if (!res) return {};
+		using DecodeFn = QImage (*)(const QByteArray &, QString *);
+		const DecodeFn decode = &decodePict;
+		if (!decode) return {};
+		return decode(QByteArray(reinterpret_cast<const char *>(res->data.data()),
+			qsizetype(res->data.size())), nullptr);
+	};
+	const auto fileImage = [&]() -> QImage {
+		auto it = state.colorPictures.find(object.picture);
+		if (it != state.colorPictures.end()) return it->second;
+		return {};
+	};
+	if (object.pictureFile) {
+		QImage file = fileImage();
+		if (!file.isNull()) {
+			if (isResource) *isResource = false;
+			return file;
+		}
 	}
+	QImage resource = resourceImage();
+	if (!resource.isNull()) {
+		if (isResource) *isResource = true;
+		return resource;
+	}
+	if (isResource) *isResource = false;
+	return fileImage();
 }
 
-QImage colorOverlay(const Stack &stack, const Card &card, const Background *bg) {
+void drawColorObject(QPainter &p, const Stack &stack, const Layer &layer, bool background,
+		const RenderState &state, const ColorObject &object) {
+	if (object.hidden) return;
+	QRect rect;
+	bool field = false;
+	if (object.type == ColorObject::Type::Button || object.type == ColorObject::Type::Field) {
+		const Part *part = nullptr;
+		for (const Part &candidate : layer.parts) {
+			if (candidate.id == object.id) { part = &candidate; break; }
+		}
+		if (!part) return;
+		rect = toQRect(part->rect);
+		field = object.type == ColorObject::Type::Field;
+	} else if (object.type == ColorObject::Type::Rectangle) {
+		rect = toQRect(object.rect);
+	} else if (object.type == ColorObject::Type::Picture) {
+		QImage image = colorPictureImage(stack, object, state);
+		if (image.isNull()) return;
+		rect = toQRect(object.rect);
+		if (rect.isEmpty()) {
+			rect = QRect(object.rect.left, object.rect.top, image.width(), image.height());
+		}
+		if (rect.isEmpty()) return;
+		if (object.transparent) {
+			QImage masked = image.convertToFormat(QImage::Format_ARGB32);
+			for (int y = 0; y < masked.height(); y++) {
+				QRgb *line = reinterpret_cast<QRgb *>(masked.scanLine(y));
+				for (int x = 0; x < masked.width(); x++) {
+					if ((line[x] & 0xFFFFFF) == 0xFFFFFF) line[x] &= 0x00FFFFFF;
+				}
+			}
+			p.drawImage(rect, masked);
+		} else {
+			p.drawImage(rect, image);
+		}
+		return;
+	} else {
+		return;
+	}
+	if (rect.isEmpty()) return;
+	const QColor color = QColor::fromRgb(colorFrom(object.color));
+	p.fillRect(rect, color);
+	drawBevel(p, rect, color, object.bevel, field);
+	(void)background;
+}
+
+bool isPartColorObject(const ColorObject &object) {
+	return object.type == ColorObject::Type::Button || object.type == ColorObject::Type::Field;
+}
+
+QImage colorOverlay(const Stack &stack, const Card &card, const Background *bg,
+		const RenderState &state) {
 	QImage color(stack.width, stack.height, QImage::Format_RGB32);
 	color.fill(kWhite);
 	QPainter p(&color);
+	std::vector<ColorObject> bgObjects;
+	std::vector<ColorObject> cardObjects;
 	if (bg) {
 		auto it = stack.colorBackgrounds.find(bg->id);
-		if (it != stack.colorBackgrounds.end()) drawColorObjects(p, stack, *bg, true, it->second);
+		if (it != stack.colorBackgrounds.end()) bgObjects = it->second;
 	}
+	bgObjects.insert(bgObjects.end(), state.colorBackgroundPreviews.begin(),
+		state.colorBackgroundPreviews.end());
 	auto it = stack.colorCards.find(card.id);
-	if (it != stack.colorCards.end()) drawColorObjects(p, stack, card, false, it->second);
+	if (it != stack.colorCards.end()) cardObjects = it->second;
+	cardObjects.insert(cardObjects.end(), state.colorCardPreviews.begin(),
+		state.colorCardPreviews.end());
+	const auto drawObjects = [&](const std::vector<ColorObject> &objects, const Layer &layer,
+			bool background, int pass) {
+		for (const ColorObject &object : objects) {
+			const bool part = isPartColorObject(object);
+			if (pass == 0 && part) continue;
+			if (pass == 1 && !part) continue;
+			drawColorObject(p, stack, layer, background, state, object);
+		}
+	};
+	if (state.colorLayered) {
+		if (bg) drawObjects(bgObjects, *bg, true, 0);
+		if (state.colorCardVisible) drawObjects(cardObjects, card, false, 0);
+		if (bg) drawObjects(bgObjects, *bg, true, 1);
+		if (state.colorCardVisible) drawObjects(cardObjects, card, false, 1);
+	} else {
+		if (bg) drawObjects(bgObjects, *bg, true, -1);
+		if (state.colorCardVisible) drawObjects(cardObjects, card, false, -1);
+	}
 	p.end();
 	return color;
 }
@@ -227,6 +321,10 @@ QFont CardRenderer::font(int fontId, int size, int style) const {
 	} else if (auto s = standard.find(fontId); s != standard.end()) {
 		name = s->second;
 	}
+	return fontNamed(name, size, style);
+}
+
+QFont CardRenderer::fontNamed(const std::string &name, int size, int style) const {
 	QString family = fontFamily(name);
 	std::string lowerName = name;
 	for (char &c : lowerName) c = char(std::tolower(uint8_t(c)));
@@ -274,12 +372,16 @@ QImage CardRenderer::render(int cardIndex, const RenderState &state) {
 	}
 	drawLayer(p, card, card, false, state);
 
-	const bool hasColors = (bg && m_stack.colorBackgrounds.count(bg->id)
+	const bool hasBgColors = (bg && m_stack.colorBackgrounds.count(bg->id)
 			&& !m_stack.colorBackgrounds.at(bg->id).empty())
-		|| (m_stack.colorCards.count(card.id) && !m_stack.colorCards.at(card.id).empty());
+		|| !state.colorBackgroundPreviews.empty();
+	const bool hasCardColors = (state.colorCardVisible
+			&& ((m_stack.colorCards.count(card.id) && !m_stack.colorCards.at(card.id).empty())
+				|| !state.colorCardPreviews.empty()));
+	const bool hasColors = hasBgColors || hasCardColors;
 	if (hasColors && state.color) {
 		p.end();
-		image = mergeColor(image, colorOverlay(m_stack, card, bg));
+		image = mergeColor(image, colorOverlay(m_stack, card, bg, state));
 		p.begin(&image);
 	}
 	if (!state.externalOverlay.isNull()) {

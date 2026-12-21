@@ -25,3 +25,8 @@ QImage decodePict(const QByteArray &data, QString *error = nullptr);
 /* Load a picture with Qt's image readers, or decode it natively when it is a
  * PICT. Returns a null image and fills `error` on failure. */
 QImage loadPictureFile(const QString &path, QString *error = nullptr);
+
+/* Encode an opaque image as a version-2 direct-bits PICT. With `fileHeader`
+ * the result has the 512-byte PICT file header; without it, it is a PICT
+ * resource body. Returns an empty QByteArray for an empty/oversized image. */
+QByteArray encodePict(const QImage &image, bool fileHeader = true);

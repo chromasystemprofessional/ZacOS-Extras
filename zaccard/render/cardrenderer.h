@@ -35,6 +35,15 @@ struct RenderState {
 	bool editBackground = false;
 	/* AddColor's overlay is on; "AddColor remove" turns it off. */
 	bool color = true;
+	/* colorCard/colorBackground: whether card-level colors are shown, and
+	 * colorCardLayered's part ordering. */
+	bool colorCardVisible = true;
+	bool colorLayered = false;
+	/* Repeated-tick color picture files loaded by the window host. */
+	std::map<std::string, QImage> colorPictures;
+	/* Temporary overlays from colorButton/colorField/colorRect/colorPict. */
+	std::vector<ColorObject> colorCardPreviews;
+	std::vector<ColorObject> colorBackgroundPreviews;
 	/* A button being clicked (autoHilite): drawn hilited while inside. */
 	int pressedPart = 0;
 	bool pressedOnBackground = false;
@@ -50,6 +59,23 @@ struct RenderState {
 	/* Color/ink layer produced by a 68k XCMD helper (ColorizeHC and
 	 * friends).  White pixels are transparent; card ink stays on top. */
 	QImage externalOverlay;
+	/* HyperCard painting properties. */
+	int pattern = 12;
+	int brush = 8;
+	int lineSize = 1;
+	bool filled = false;
+	bool centered = false;
+	bool grid = false;
+	bool multiple = false;
+	int multiSpace = 1;
+	int polySides = 4;
+	int dragSpeed = 0;
+	/* Paint Text properties. */
+	std::string textFont = "Geneva";
+	int textSize = 12;
+	uint8_t textStyle = 0;
+	Align textAlign = Align::Left;
+	int textHeight = 16;
 };
 
 class CardRenderer {
@@ -81,6 +107,7 @@ public:
 	/* A Macintosh font name → the family ZacOS draws it with. */
 	static QString fontFamily(const std::string &macName);
 	QFont font(int fontId, int size, int styleBits) const;
+	QFont fontNamed(const std::string &macName, int size, int styleBits) const;
 
 private:
 	struct Layout;

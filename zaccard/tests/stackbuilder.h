@@ -152,6 +152,8 @@ struct StackOptions {
 	std::string firstCardScript{};
 	std::string secondCardScript{};
 	std::string secondCardName{};
+	std::vector<PartSpec> extraBackgroundParts{};
+	std::vector<PartSpec> extraFirstCardParts{};
 };
 
 inline Bytes buildStack(const StackOptions &o = {}) {
@@ -208,6 +210,7 @@ inline Bytes buildStack(const StackOptions &o = {}) {
 	bg.name = "Main";
 	bg.parts.push_back({ false, 1, 2, { 50, 20, 100, 300 }, 0x0001, 0, 0, "Title", "" });
 	bg.parts.push_back({ true, 2, 3, { 300, 400, 320, 480 }, 0, 0xA0, 0, "Next", "on mouseUp\r  go next\rend mouseUp" });
+	for (const PartSpec &p : o.extraBackgroundParts) bg.parts.push_back(p);
 	bg.script = "on openCard\rend openCard";
 	W bgBlock;
 	bgBlock.raw(layer(bg));
@@ -222,6 +225,7 @@ inline Bytes buildStack(const StackOptions &o = {}) {
 		? std::string("on mouseUp\r  answer \"Hello from ZacCard!\"\rend mouseUp")
 		: o.firstCardScript;
 	c1.parts.push_back({ true, 1, 3, { 200, 20, 220, 120 }, 0, 0x80, 0, "Hello", "" });
+	for (const PartSpec &p : o.extraFirstCardParts) c1.parts.push_back(p);
 	c1.contents.push_back({ 1, "First card", {} });
 	W c1Block;
 	c1Block.raw(layer(c1));

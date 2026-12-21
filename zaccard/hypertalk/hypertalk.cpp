@@ -284,6 +284,7 @@ struct BlockParser {
 
 Script compile(const std::string &text) {
 	Script script;
+	script.source = text;
 	BlockParser bp;
 	Line current;
 	for (Token &t : tokenize(text)) {
@@ -524,11 +525,13 @@ struct Frame {
 	std::set<std::string> globals;
 	std::vector<std::string> params;
 	std::string handler;
+	std::string scriptText;
 	std::string returnValue;
 	int line = 0;
 	/* "the mouseClick" is true once for a click that happened while this
 	 * handler was running; a click before the handler doesn't count. */
 	unsigned long clickSeen = 0;
+	std::vector<VisualEffect> visualEffects;
 };
 
 struct Cursor {
@@ -578,6 +581,25 @@ struct Container {
 	std::vector<ChunkSpec> chunks; /* outermost last */
 };
 
+uint32_t askPasswordHash(const std::string &password) {
+	const std::string data = lower(password);
+	if (data.empty()) return 0x42696C6Cu; /* 'Bill' */
+	uint32_t hash = 0;
+	uint32_t seed = uint32_t(uint8_t(data[0]) + data.size());
+	for (char raw : data) {
+		const uint8_t byte = uint8_t(raw);
+		for (int mask = 0x80; mask != 0; mask >>= 1) {
+			uint64_t next = uint64_t(seed) * 0x41A7u;
+			while (next >= 0x80000000u) {
+				next = (next & 0x7FFFFFFFu) + (next >> 31);
+			}
+			seed = next == 0x7FFFFFFFu ? 0u : uint32_t(next);
+			if (byte & mask) hash += seed;
+		}
+	}
+	return hash;
+}
+
 std::mt19937 &rng() {
 	static std::mt19937 r(unsigned(time(nullptr)));
 	return r;
@@ -608,29 +630,440 @@ bool chunkTypeWord(const std::string &w, ChunkType &type, bool plural) {
 	return false;
 }
 
+/* ---- dates and times for convert ---- */
+
+enum class DateStyle { Auto, Short, Long, Abbr };
+enum class TimeStyle { Auto, Short, Long };
+
+struct DateTimeValue {
+	int year = 1904, month = 1, day = 1;
+	int hour = 0, minute = 0, second = 0;
+};
+
+struct FormatSpec {
+	bool hasDate = false, hasTime = false;
+	bool seconds = false, dateItems = false;
+	DateStyle dateStyle = DateStyle::Short;
+	TimeStyle timeStyle = TimeStyle::Short;
+	/* Bare `from date` accepts any of HyperCard's textual date forms. */
+	bool dateAutoInput = false;
+};
+
+constexpr double kMacEpochOffset = 2082844800.0; /* Jan 1 1904 to Jan 1 1970 */
+
+bool isLeapYear(int year) {
+	return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+}
+
+int daysInMonth(int year, int month) {
+	static const int days[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+	if (month < 1 || month > 12) return 0;
+	return month == 2 && isLeapYear(year) ? 29 : days[month - 1];
+}
+
+/* 0 = Sunday ... 6 = Saturday; works for every Gregorian year. */
+int weekdayOf(const DateTimeValue &v) {
+	static const int shift[] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
+	int y = v.year;
+	if (v.month < 3) y--;
+	const int w = (y + y / 4 - y / 100 + y / 400 + shift[v.month - 1] + v.day) % 7;
+	return w < 0 ? w + 7 : w;
+}
+
+bool validDateTime(const DateTimeValue &v, bool textFormat) {
+	if (v.year < (textFormat ? 1000 : 1) || v.year > 9999) return false;
+	if (v.month < 1 || v.month > 12) return false;
+	if (v.day < 1 || v.day > daysInMonth(v.year, v.month)) return false;
+	if (v.hour < 0 || v.hour > 23) return false;
+	if (v.minute < 0 || v.minute > 59) return false;
+	if (v.second < 0 || v.second > 59) return false;
+	return true;
+}
+
+std::string trimWhitespace(std::string s) {
+	size_t a = 0, b = s.size();
+	while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) a++;
+	while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r'
+			|| s[b - 1] == '\n')) b--;
+	return s.substr(a, b - a);
+}
+
+bool parseDigits(const std::string &s, int &out) {
+	if (s.empty() || s.size() > 9) return false;
+	long value = 0;
+	for (char c : s) {
+		if (c < '0' || c > '9') return false;
+		value = value * 10 + (c - '0');
+	}
+	out = int(value);
+	return true;
+}
+
+int expandTwoDigitYear(int year) {
+	/* Macintosh dates run 1904-2040, so 00-40 are 2000-2040 and 41-99
+	 * stay in the 1900s. */
+	return year <= 40 ? 2000 + year : 1900 + year;
+}
+
+const char *const kMonthNames[] = { "January", "February", "March", "April", "May", "June",
+	"July", "August", "September", "October", "November", "December" };
+const char *const kMonthAbbr[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+	"Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+const char *const kWeekdayNames[] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday",
+	"Friday", "Saturday" };
+const char *const kWeekdayAbbr[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+
+int monthFromName(const std::string &word) {
+	const std::string w = lower(word);
+	for (int i = 0; i < 12; i++) {
+		if (w == lower(kMonthNames[i]) || w == lower(kMonthAbbr[i]))
+			return i + 1;
+	}
+	if (w == "sept") return 9;
+	return 0;
+}
+
+int weekdayFromName(const std::string &word) {
+	const std::string w = lower(word);
+	for (int i = 0; i < 7; i++) {
+		if (w == lower(kWeekdayNames[i]) || w == lower(kWeekdayAbbr[i]))
+			return i;
+	}
+	if (w == "tues") return 2;
+	if (w == "thur" || w == "thurs") return 4;
+	return -1;
+}
+
+/* [weekday,] monthName day[,] year, with abbreviations accepted. */
+bool parseNamedDate(const std::string &raw, DateTimeValue &out) {
+	std::string spaced;
+	for (char c : raw) {
+		if (c == ',' || c == ' ' || c == '\t') {
+			if (!spaced.empty() && spaced.back() != ' ') spaced += ' ';
+		} else {
+			spaced += c;
+		}
+	}
+	spaced = trimWhitespace(spaced);
+	std::vector<std::string> tokens;
+	size_t start = 0;
+	for (size_t i = 0; i <= spaced.size(); i++) {
+		if (i == spaced.size() || spaced[i] == ' ') {
+			if (i > start) tokens.push_back(spaced.substr(start, i - start));
+			start = i + 1;
+		}
+	}
+	if (tokens.size() < 3 || tokens.size() > 4) return false;
+	size_t at = 0;
+	int expectedWeekday = -1;
+	if (tokens.size() == 4) {
+		expectedWeekday = weekdayFromName(tokens[0]);
+		if (expectedWeekday < 0) return false;
+		at = 1;
+	}
+	const int month = monthFromName(tokens[at]);
+	if (!month) return false;
+	int day = 0, yearNumber = 0;
+	if (!parseDigits(tokens[at + 1], day)) return false;
+	if (!parseDigits(tokens[at + 2], yearNumber)) return false;
+	const size_t yearDigits = tokens[at + 2].size();
+	if (yearDigits != 2 && yearDigits != 4) return false;
+	const int year = yearDigits == 2 ? expandTwoDigitYear(yearNumber) : yearNumber;
+	DateTimeValue v;
+	v.year = year;
+	v.month = month;
+	v.day = day;
+	if (!validDateTime(v, true)) return false;
+	if (expectedWeekday >= 0 && weekdayOf(v) != expectedWeekday) return false;
+	out = v;
+	return true;
+}
+
+/* month/day/year or month-day-year. */
+bool parseNumericDate(const std::string &raw, DateTimeValue &out) {
+	const std::string s = trimWhitespace(raw);
+	char sep = 0;
+	if (s.find('/') != std::string::npos) sep = '/';
+	else if (s.find('-') != std::string::npos) sep = '-';
+	else return false;
+	std::vector<std::string> parts;
+	size_t start = 0;
+	for (size_t i = 0; i <= s.size(); i++) {
+		if (i == s.size() || s[i] == sep) {
+			parts.push_back(trimWhitespace(s.substr(start, i - start)));
+			start = i + 1;
+		}
+	}
+	if (parts.size() != 3) return false;
+	int month = 0, day = 0, yearNumber = 0;
+	if (!parseDigits(parts[0], month) || !parseDigits(parts[1], day)
+			|| !parseDigits(parts[2], yearNumber)) return false;
+	if (parts[0].size() > 2 || parts[1].size() > 2) return false;
+	const size_t yearDigits = parts[2].size();
+	if (yearDigits != 2 && yearDigits != 4) return false;
+	DateTimeValue v;
+	v.year = yearDigits == 2 ? expandTwoDigitYear(yearNumber) : yearNumber;
+	v.month = month;
+	v.day = day;
+	if (!validDateTime(v, true)) return false;
+	out = v;
+	return true;
+}
+
+/* hour:minute[:second] [am|pm] (a.m./p.m. accepted too). */
+bool parseTimeText(const std::string &raw, DateTimeValue &out) {
+	std::string s = trimWhitespace(raw);
+	std::string l = lower(s);
+	int ampm = -1;
+	auto stripSuffix = [&](const char *suffix) {
+		const size_t n = std::strlen(suffix);
+		if (l.size() < n || l.compare(l.size() - n, n, suffix) != 0) return false;
+		s.resize(s.size() - n);
+		return true;
+	};
+	if (stripSuffix("a.m.")) ampm = 0;
+	else if (stripSuffix("p.m.")) ampm = 1;
+	else if (stripSuffix("am")) ampm = 0;
+	else if (stripSuffix("pm")) ampm = 1;
+	s = trimWhitespace(s);
+	if (s.empty()) return false;
+	std::vector<std::string> parts;
+	size_t start = 0;
+	for (size_t i = 0; i <= s.size(); i++) {
+		if (i == s.size() || s[i] == ':') {
+			parts.push_back(trimWhitespace(s.substr(start, i - start)));
+			start = i + 1;
+		}
+	}
+	if (parts.size() != 2 && parts.size() != 3) return false;
+	int hour = 0, minute = 0, second = 0;
+	if (!parseDigits(parts[0], hour) || !parseDigits(parts[1], minute)) return false;
+	if (parts.size() == 3 && !parseDigits(parts[2], second)) return false;
+	if (minute > 59 || second > 59) return false;
+	if (ampm >= 0) {
+		if (hour < 1 || hour > 12) return false;
+		if (ampm == 0) hour = hour == 12 ? 0 : hour;
+		else hour = hour == 12 ? 12 : hour + 12;
+	} else if (hour < 0 || hour > 23) {
+		return false;
+	}
+	DateTimeValue v; /* time alone belongs to Jan 1, 1904 */
+	v.hour = hour;
+	v.minute = minute;
+	v.second = second;
+	out = v;
+	return true;
+}
+
+/* year,month,day[,hour,minute,second[,dayOfWeek]]; 1 = Sunday. */
+bool parseDateItems(const std::string &raw, DateTimeValue &out) {
+	std::vector<std::string> parts;
+	size_t start = 0;
+	for (size_t i = 0; i <= raw.size(); i++) {
+		if (i == raw.size() || raw[i] == ',') {
+			parts.push_back(trimWhitespace(raw.substr(start, i - start)));
+			start = i + 1;
+		}
+	}
+	if (parts.size() < 3 || parts.size() > 7) return false;
+	std::vector<int> values;
+	for (const std::string &part : parts) {
+		double number = 0;
+		if (!toNumber(part, number) || !std::isfinite(number) || number != std::floor(number)
+				|| number < 0 || number > 100000) return false;
+		values.push_back(int(number));
+	}
+	DateTimeValue v;
+	v.year = values[0];
+	v.month = values[1];
+	v.day = values[2];
+	if (values.size() > 3) v.hour = values[3];
+	if (values.size() > 4) v.minute = values[4];
+	if (values.size() > 5) v.second = values[5];
+	if (!validDateTime(v, false)) return false;
+	if (values.size() == 7) {
+		if (values[6] < 1 || values[6] > 7) return false;
+		if (values[6] != weekdayOf(v) + 1) return false;
+	}
+	out = v;
+	return true;
+}
+
+bool fromUnixSeconds(long long seconds, DateTimeValue &out) {
+	time_t t = time_t(seconds);
+	struct tm tm;
+	if (!localtime_r(&t, &tm)) return false;
+	DateTimeValue v;
+	v.year = tm.tm_year + 1900;
+	v.month = tm.tm_mon + 1;
+	v.day = tm.tm_mday;
+	v.hour = tm.tm_hour;
+	v.minute = tm.tm_min;
+	v.second = tm.tm_sec;
+	if (!validDateTime(v, false)) return false;
+	out = v;
+	return true;
+}
+
+bool toUnixSeconds(const DateTimeValue &v, long long &out) {
+	struct tm tm = {};
+	tm.tm_year = v.year - 1900;
+	tm.tm_mon = v.month - 1;
+	tm.tm_mday = v.day;
+	tm.tm_hour = v.hour;
+	tm.tm_min = v.minute;
+	tm.tm_sec = v.second;
+	tm.tm_isdst = -1;
+	const time_t t = mktime(&tm);
+	struct tm checkTM = {};
+	if (!localtime_r(&t, &checkTM)) return false;
+	if (checkTM.tm_year != v.year - 1900 || checkTM.tm_mon != v.month - 1
+			|| checkTM.tm_mday != v.day || checkTM.tm_hour != v.hour
+			|| checkTM.tm_min != v.minute || checkTM.tm_sec != v.second) return false;
+	out = (long long)t;
+	return true;
+}
+
+bool parseSeconds(const std::string &raw, DateTimeValue &out) {
+	double n = 0;
+	if (!toNumber(raw, n) || !std::isfinite(n) || n < -1e12 || n > 1e12) return false;
+	const double unixSeconds = std::floor(n) - kMacEpochOffset;
+	if (unixSeconds < -6.3e10 || unixSeconds > 2.6e11) return false;
+	return fromUnixSeconds((long long)unixSeconds, out);
+}
+
+bool parseDateByStyle(const std::string &text, const FormatSpec &spec, DateTimeValue &out) {
+	if (spec.dateAutoInput) return parseNamedDate(text, out) || parseNumericDate(text, out);
+	if (spec.dateStyle == DateStyle::Short) return parseNumericDate(text, out);
+	return parseNamedDate(text, out);
+}
+
+bool parseCombinedText(const std::string &raw, const FormatSpec &spec, DateTimeValue &out) {
+	for (size_t i = 0; i < raw.size(); i++) {
+		if (raw[i] != ' ' && raw[i] != '\t') continue;
+		const std::string left = trimWhitespace(raw.substr(0, i));
+		std::string right = trimWhitespace(raw.substr(i + 1));
+		if (left.empty() || right.empty()) continue;
+		if (right[0] == ',') right = trimWhitespace(right.substr(1));
+		DateTimeValue date, time;
+		if (!parseDateByStyle(left, spec, date)) continue;
+		if (!parseTimeText(right, time)) continue;
+		date.hour = time.hour;
+		date.minute = time.minute;
+		date.second = time.second;
+		out = date;
+		return true;
+	}
+	return false;
+}
+
+bool parseAutoDateTime(const std::string &raw, DateTimeValue &out) {
+	const std::string s = trimWhitespace(raw);
+	if (s.empty()) return false;
+	if (s.find(',') != std::string::npos && parseDateItems(s, out)) return true;
+	FormatSpec combined;
+	combined.hasDate = combined.hasTime = true;
+	combined.dateAutoInput = true;
+	if (parseCombinedText(s, combined, out)) return true;
+	if (parseNamedDate(s, out) || parseNumericDate(s, out)) return true;
+	if (parseTimeText(s, out)) return true;
+	return parseSeconds(s, out);
+}
+
+bool parseSourceDateTime(const std::string &text, const FormatSpec &fmt, DateTimeValue &out) {
+	if (fmt.seconds) return parseSeconds(text, out);
+	if (fmt.dateItems) return parseDateItems(text, out);
+	if (fmt.hasDate && fmt.hasTime) return parseCombinedText(text, fmt, out);
+	if (fmt.hasDate) return parseDateByStyle(text, fmt, out);
+	if (fmt.hasTime) return parseTimeText(text, out);
+	return false;
+}
+
+std::string formatShortDateValue(const DateTimeValue &v) {
+	char buf[32];
+	snprintf(buf, sizeof buf, "%d/%d/%02d", v.month, v.day, v.year % 100);
+	return buf;
+}
+
+std::string formatDateValue(const DateTimeValue &v, DateStyle style) {
+	const int wd = weekdayOf(v);
+	if (style == DateStyle::Long) {
+		return std::string(kWeekdayNames[wd]) + ", " + kMonthNames[v.month - 1] + " "
+			+ std::to_string(v.day) + ", " + std::to_string(v.year);
+	}
+	if (style == DateStyle::Abbr) {
+		return std::string(kWeekdayAbbr[wd]) + ", " + kMonthAbbr[v.month - 1] + " "
+			+ std::to_string(v.day) + ", " + std::to_string(v.year);
+	}
+	return formatShortDateValue(v);
+}
+
+std::string formatTimeValue(const DateTimeValue &v, TimeStyle style) {
+	const int hour = v.hour % 12 == 0 ? 12 : v.hour % 12;
+	char buf[32];
+	if (style == TimeStyle::Long) {
+		snprintf(buf, sizeof buf, "%d:%02d:%02d %s", hour, v.minute, v.second,
+			v.hour < 12 ? "AM" : "PM");
+	} else {
+		snprintf(buf, sizeof buf, "%d:%02d %s", hour, v.minute, v.hour < 12 ? "AM" : "PM");
+	}
+	return buf;
+}
+
+std::string formatDateItemsValue(const DateTimeValue &v) {
+	return std::to_string(v.year) + "," + std::to_string(v.month) + ","
+		+ std::to_string(v.day) + "," + std::to_string(v.hour) + ","
+		+ std::to_string(v.minute) + "," + std::to_string(v.second) + ","
+		+ std::to_string(weekdayOf(v) + 1);
+}
+
+bool formatDateTime(const DateTimeValue &v, const FormatSpec &fmt, std::string &out) {
+	if (fmt.seconds) {
+		long long unixSeconds = 0;
+		if (!toUnixSeconds(v, unixSeconds)) return false;
+		out = formatNumber(double(unixSeconds) + kMacEpochOffset);
+		return true;
+	}
+	if (fmt.dateItems) {
+		out = formatDateItemsValue(v);
+		return true;
+	}
+	if (!fmt.hasDate && !fmt.hasTime) return false;
+	out.clear();
+	if (fmt.hasDate) out += formatDateValue(v, fmt.dateStyle);
+	if (fmt.hasTime) {
+		if (!out.empty()) out += " ";
+		out += formatTimeValue(v, fmt.timeStyle);
+	}
+	return true;
+}
+
 /* Commands HyperCard had that ZacCard doesn't do yet: an honest error,
  * not "Can't understand". */
 const std::set<std::string> kUnsupportedCommands = {
-	"print", "create", "delete", "edit",
-	"drag", "type", "select", "dial", "play", "flash",
-	"palette", "convert", "export", "import", "debug", "start",
-	"stop", "enterinfield", "returninfield", "tabkey", "arrowkey", "enterkey", "returnkey",
-	"functionkey", "commandkeydown", "controlkey", "write", "request", "reply",
+	"create", "delete",
+	"select", "play",
+	"start",
+	"stop",
 };
 
 const std::set<std::string> kBuiltinCommands = {
 	"put", "get", "go", "answer", "ask", "beep", "add", "subtract", "multiply", "divide",
 	"visual", "wait", "show", "hide", "set", "send", "push", "pop", "lock", "unlock", "do",
-	"global", "exit", "pass", "return", "next", "save", "mark", "unmark",
+	"global", "exit", "pass", "return", "next", "save", "mark", "unmark", "edit", "debug",
 	"help", "reset", "close", "sort", "find", "choose", "create", "delete", "domenu",
-	"enable", "disable", "click", "picture", "open", "read",
+	"enable", "disable", "click", "drag", "type", "flash", "dial", "picture", "open", "read", "write", "convert",
+	"keydown", "commandkeydown", "controlkey", "functionkey", "arrowkey",
+	"enterinfield", "returninfield", "enterkey", "returnkey", "tabkey",
+	"export", "import", "palette",
+	"print", "copy", "run", "request", "reply",
 	"addcolor", "addcolorpalette", "addcolormode", "addcolorclose",
 	"opencolortools",
 };
 
 const std::set<std::string> kOneArgFunctions = {
 	"length", "abs", "sqrt", "round", "trunc", "random", "chartonum", "numtochar", "value",
-	"sin", "cos", "tan", "atan", "exp", "exp1", "exp2", "ln", "ln1", "log2",
+	"sin", "cos", "tan", "atan", "exp", "exp1", "exp2", "ln", "ln1", "log2", "param",
 };
 
 const std::set<std::string> kQuietGlobals = {
@@ -659,6 +1092,7 @@ const std::map<std::string, std::string> &wordConstants() {
 struct Engine::Impl {
 	Engine &e;
 	Host &host;
+	std::set<std::string> intercepting;
 
 	explicit Impl(Engine &engine) : e(engine), host(engine.m_host) {}
 
@@ -699,6 +1133,11 @@ struct Engine::Impl {
 		int guard = 0;
 		ObjectRef lastStack;
 		ObjectRef first = object;
+		const bool trace = host.tracingMessages();
+		auto finish = [&](bool handled) {
+			if (trace) host.traceMessage(first, message, args, function, handled);
+			return handled;
+		};
 		while (object.valid() && guard++ < 16) {
 			if (object.kind == ObjectRef::Kind::Stack) lastStack = object;
 			if (auto script = scriptFor(object)) {
@@ -712,10 +1151,11 @@ struct Engine::Impl {
 					frame.target = target;
 					frame.params = args;
 					frame.handler = message;
+					frame.scriptText = script->source;
 					const Flow flow = run(*handler, frame);
 					if (flow != Flow::Pass) {
 						value = frame.returnValue;
-						return true;
+						return finish(true);
 					}
 				}
 			}
@@ -741,10 +1181,11 @@ struct Engine::Impl {
 					frame.target = target;
 					frame.params = args;
 					frame.handler = message;
+					frame.scriptText = script->source;
 					const Flow flow = run(*handler, frame);
 					if (flow != Flow::Pass) {
 						value = frame.returnValue;
-						return true;
+						return finish(true);
 					}
 				}
 			}
@@ -771,16 +1212,47 @@ struct Engine::Impl {
 						frame.target = target;
 						frame.params = args;
 						frame.handler = message;
+						frame.scriptText = slot.second->source;
 						const Flow flow = run(*handler, frame);
 						if (flow != Flow::Pass) {
 							value = frame.returnValue;
-							return true;
+							return finish(true);
 						}
 					}
 				}
 			}
 		}
-		return false;
+		return finish(false);
+	}
+
+	void applyDebugAction(DebugAction action, int depth) {
+		switch (action) {
+		case DebugAction::Continue:
+			e.m_debugStepping = false;
+			e.m_debugTrace = false;
+			break;
+		case DebugAction::Step:
+			e.m_debugStepping = true;
+			e.m_debugTrace = false;
+			e.m_debugStepDepth = depth;
+			break;
+		case DebugAction::Trace:
+			e.m_debugStepping = true;
+			e.m_debugTrace = true;
+			e.m_debugStepDepth = depth;
+			break;
+		case DebugAction::Stop:
+			e.m_debugStepping = false;
+			e.m_debugTrace = false;
+			fail("The script was stopped.");
+		}
+	}
+
+	void debugPause(Frame &frame, const std::string &reason) {
+		if (e.m_userLevel < 5) return;
+		const DebugAction action = host.debugBreak(frame.me, frame.handler,
+			frame.line, frame.scriptText, reason);
+		applyDebugAction(action, e.m_depth);
 	}
 
 	Flow run(const Handler &handler, Frame &frame) {
@@ -790,7 +1262,10 @@ struct Engine::Impl {
 		}
 		frame.clickSeen = host.mouseClickCount();
 		for (size_t i = 0; i < handler.params.size(); i++) {
-			frame.locals[handler.params[i]] = i < frame.params.size() ? frame.params[i] : std::string();
+			const std::string &param = handler.params[i];
+			const std::string value = i < frame.params.size() ? frame.params[i] : std::string();
+			frame.locals[param] = value;
+			if (host.tracingVariables()) host.traceVariable(param, value, false);
 		}
 		Flow flow = Flow::Normal;
 		try {
@@ -828,6 +1303,10 @@ struct Engine::Impl {
 
 	Flow statement(const Stmt &stmt, Frame &frame) {
 		frame.line = stmt.line;
+		if (e.m_debugStepping && e.m_userLevel >= 5
+				&& (e.m_debugTrace || e.m_depth <= e.m_debugStepDepth)) {
+			debugPause(frame, "step");
+		}
 		step();
 		if (stmt.kind == Stmt::If) {
 			Cursor c{ stmt.tokens };
@@ -922,16 +1401,20 @@ struct Engine::Impl {
 	}
 
 	void setVariable(Frame &frame, const std::string &name, const std::string &value) {
+		const bool global = frame.globals.count(name) != 0;
 		*variable(frame, name, true) = value;
+		if (host.tracingVariables()) host.traceVariable(name, value, global);
 	}
 
 	bool isMessageBox(Cursor &c) {
-		if (c.isAny({ "msg", "message" })) {
+		if (c.isAny({ "msg", "message" })
+				&& !(c.is("message") && c.is("watcher", 1))) {
 			c.pos++;
 			c.accept("box") || c.accept("window");
 			return true;
 		}
-		if (c.is("the") && c.isAny({ "msg", "message" }, 1)) {
+		if (c.is("the") && c.isAny({ "msg", "message" }, 1)
+				&& !(c.is("message", 1) && c.is("watcher", 2))) {
 			c.pos += 2;
 			c.accept("box") || c.accept("window");
 			return true;
@@ -1107,6 +1590,7 @@ struct Engine::Impl {
 			if (w == "button" || w == "btn") { type = ObjectSpec::Type::Button; return true; }
 			if (w == "field" || w == "fld") { type = ObjectSpec::Type::Field; return true; }
 			if (w == "stack") { type = ObjectSpec::Type::Stack; return true; }
+			if (w == "family") { type = ObjectSpec::Type::Family; return true; }
 			return false;
 		};
 		c.accept("the");
@@ -1126,7 +1610,8 @@ struct Engine::Impl {
 		if (spec.type == ObjectSpec::Type::Card || spec.type == ObjectSpec::Type::Background) {
 			ObjectSpec::Type partType;
 			if (c.peek() && typeWord(c.peek()->lower, partType)
-					&& (partType == ObjectSpec::Type::Button || partType == ObjectSpec::Type::Field)) {
+					&& (partType == ObjectSpec::Type::Button || partType == ObjectSpec::Type::Field
+						|| partType == ObjectSpec::Type::Family)) {
 				spec.layer = spec.type == ObjectSpec::Type::Card ? ObjectSpec::Layer::Card
 					: ObjectSpec::Layer::Background;
 				spec.type = partType;
@@ -1226,7 +1711,7 @@ struct Engine::Impl {
 			return false;
 		}
 		if (!host.resolve(spec, out)) {
-			static const char *names[] = { "button", "field", "card", "background", "stack" };
+			static const char *names[] = { "button", "field", "card", "background", "stack", "family" };
 			fail(std::string("No such ") + names[int(spec.type)] + ".");
 		}
 		return true;
@@ -1580,6 +2065,38 @@ struct Engine::Impl {
 			}
 		}
 		if (c.peek(1) && c.peek(1)->kind == Token::Op && c.peek(1)->text == "(") {
+			if (w == "selectedline" || w == "selectedlines" || w == "selectedtext"
+					|| w == "selectedchunk" || w == "selectedfield") {
+				const size_t start = c.pos;
+				c.pos += 2;
+				const std::string prop = w == "selectedlines" ? "selectedline" : w;
+				if (c.accept(")")) return globalProperty(prop, "", f);
+				ObjectRef ref;
+				if (objectReference(c, f, ref, false) && c.accept(")")) {
+					std::string value;
+					if (host.property(ref, prop, value)) return value;
+				}
+				c.pos = start;
+			}
+			if (w == "selectedbutton") {
+				/* selectedButton(card family 1) / (background family 2)
+				 * names a family object; the numeric form defaults to a
+				 * card family. */
+				const size_t start = c.pos;
+				c.pos += 2;
+				if (!c.accept(")")) {
+					ObjectRef family;
+					if (objectReference(c, f, family, false)
+							&& family.kind == ObjectRef::Kind::Family && c.accept(")")) {
+						std::string value;
+						if (!host.property(family, "selectedButton", value)) {
+							fail("ZacCard can't get the selectedButton of that family yet.");
+						}
+						return value;
+					}
+				}
+				c.pos = start;
+			}
 			c.pos += 2;
 			std::vector<std::string> args;
 			if (!c.accept(")")) {
@@ -1773,6 +2290,7 @@ struct Engine::Impl {
 		if (prop == "ticks") return formatNumber(std::floor(double(clock()) / CLOCKS_PER_SEC * 60));
 		if (prop == "seconds" || prop == "secs") return formatNumber(double(time(nullptr)) + 2082844800.0);
 		if (prop == "result") return e.m_result;
+		if (prop == "destination") return host.destination();
 		if (prop == "target") return objectName(f.target);
 		if (prop == "paramcount") return std::to_string(f.params.size());
 		if (prop == "params") {
@@ -1830,6 +2348,14 @@ struct Engine::Impl {
 		if (prop == "commandkey" || prop == "optionkey" || prop == "shiftkey") {
 			return host.modifierDown(prop) ? "down" : "up";
 		}
+		if (prop == "debugger") return e.m_debugger;
+		if (prop == "messagewatcher") return e.m_messageWatcher;
+		if (prop == "variablewatcher") return e.m_variableWatcher;
+		if (prop == "tracedelay") return std::to_string(e.m_traceDelay);
+		std::string printed;
+		if (host.printProperty(prop, printed)) return printed;
+		std::string painted;
+		if (host.paintProperty(prop, painted)) return painted;
 		if (kQuietGlobals.count(prop)) return "false"; /* not changed here */
 		fail("Can't understand " + quoted("the " + prop) + ".");
 	}
@@ -1853,6 +2379,8 @@ struct Engine::Impl {
 			return values;
 		};
 		if (name == "mouseclick") return boolean(mouseClick(f));
+		if (name == "selectedbutton") return host.selectedButton(int(num(0)), false);
+		if (name == "destination") return host.destination();
 		if (name == "fontexists") return boolean(host.fontExists(arg(0), arg(1)));
 		if (name == "resources") return {}; /* names come from the XCMD list */
 		if (name == "length") return std::to_string(arg(0).size());
@@ -1969,6 +2497,39 @@ struct Engine::Impl {
 		return args;
 	}
 
+	bool parseVisualSpec(Cursor &c, Frame &f, VisualEffect &effect) {
+		(void)f;
+		c.accept("effect");
+		std::vector<std::string> words;
+		while (!c.atEnd()) {
+			if (c.is("to") || c.isAny({ "fast", "slow", "slowly", "very" })) break;
+			const Token &t = c.take();
+			if (t.kind != Token::Word && t.kind != Token::String) return false;
+			words.push_back(lower(t.text));
+		}
+		if (words.empty()) return false;
+		for (const std::string &word : words) {
+			effect.effect += (effect.effect.empty() ? "" : " ") + word;
+		}
+		if (c.accept("very")) {
+			if (c.accept("fast")) effect.speed = "very fast";
+			else if (c.accept("slow") || c.accept("slowly")) effect.speed = "very slow";
+			else return false;
+		} else if (c.accept("fast")) {
+			effect.speed = "fast";
+		} else if (c.accept("slow") || c.accept("slowly")) {
+			effect.speed = "slow";
+		}
+		if (c.accept("to")) {
+			if (c.atEnd()) return false;
+			const Token &t = c.take();
+			if (t.kind != Token::Word && t.kind != Token::String) return false;
+			effect.image = lower(t.text);
+			if (effect.image == "grey") effect.image = "gray";
+		}
+		return true;
+	}
+
 	Flow command(Cursor &c, Frame &f) {
 		const Token &first = c.take();
 		if (first.kind != Token::Word) {
@@ -2005,6 +2566,36 @@ struct Engine::Impl {
 		}
 		if (name == "next" && c.accept("repeat")) {
 			return Flow::NextRepeat;
+		}
+		/* HyperCard sends command statements up the message path as
+		 * messages; a handler can intercept the command and either stop it
+		 * or `pass` it on to HyperCard's built-in action. */
+		static const std::set<std::string> kNotIntercepted = {
+			"send", "do", "domenu",
+		};
+		const bool interceptable = (kBuiltinCommands.count(name) || kUnsupportedCommands.count(name))
+			&& !kNotIntercepted.count(name) && !intercepting.count(name);
+		if (interceptable) {
+			std::vector<std::string> rawArgs;
+			for (size_t i = c.pos; i < c.t.size(); i++) {
+				const Token &token = c.t[i];
+				if (token.kind == Token::Newline) continue;
+				rawArgs.push_back(token.text);
+			}
+			std::string value;
+			intercepting.insert(name);
+			bool handled = false;
+			try {
+				handled = dispatch(f.me, name, rawArgs, false, f.target, value);
+			} catch (...) {
+				intercepting.erase(name);
+				throw;
+			}
+			intercepting.erase(name);
+			if (handled) {
+				e.m_result = value;
+				return Flow::Normal;
+			}
 		}
 		if (name == "put") {
 			const std::string value = expression(c, f);
@@ -2047,8 +2638,28 @@ struct Engine::Impl {
 				e.m_result = chosen ? "" : "Cancel";
 				return Flow::Normal;
 			}
-			if (c.isAny({ "folder", "program" })) {
-				fail("ZacCard can't do \"answer " + c.peek()->text + "\" yet.");
+			if (c.accept("folder")) {
+				const std::string prompt = c.atEnd() ? std::string() : expression(c, f);
+				endOfCommand(c, name);
+				std::string path;
+				const bool chosen = host.answerFolder(prompt, path);
+				setVariable(f, "it", chosen ? path : std::string());
+				e.m_result = chosen ? "" : "Cancel";
+				return Flow::Normal;
+			}
+			if (c.accept("program")) {
+				const std::string prompt = c.atEnd() ? std::string() : expression(c, f);
+				std::string processType;
+				if (c.accept("of")) {
+					c.accept("type");
+					processType = expression(c, f);
+				}
+				endOfCommand(c, name);
+				std::string path;
+				const bool chosen = host.answerProgram(prompt, processType, path);
+				setVariable(f, "it", chosen ? path : std::string());
+				e.m_result = chosen ? "" : "Cancel";
+				return Flow::Normal;
 			}
 			const std::string prompt = expression(c, f);
 			std::vector<std::string> buttons;
@@ -2074,8 +2685,21 @@ struct Engine::Impl {
 				e.m_result = chosen ? "" : "Cancel";
 				return Flow::Normal;
 			}
-			if (c.is("password")) {
-				fail("ZacCard can't do \"ask password\" yet.");
+			if (c.accept("password")) {
+				const bool clear = c.accept("clear");
+				const std::string prompt = c.atEnd() ? std::string() : expression(c, f);
+				std::string initial;
+				if (c.accept("with")) initial = expression(c, f);
+				endOfCommand(c, name);
+				std::string reply;
+				const bool ok = host.askPassword(prompt, initial, reply);
+				if (ok) {
+					setVariable(f, "it", clear ? reply : std::to_string(askPasswordHash(reply)));
+				} else {
+					setVariable(f, "it", "");
+				}
+				e.m_result = ok ? "" : "Cancel";
+				return Flow::Normal;
 			}
 			const std::string prompt = expression(c, f);
 			std::string initial;
@@ -2094,6 +2718,33 @@ struct Engine::Impl {
 			return Flow::Normal;
 		}
 		if (name == "open") {
+			if (c.accept("printing")) {
+				bool withDialog = false;
+				if (c.accept("with")) {
+					if (!c.accept("dialog")) fail("Expected dialog after \"with\" in open printing.");
+					withDialog = true;
+				}
+				endOfCommand(c, name);
+				e.m_result = host.beginPrinting(false, withDialog, {});
+				return Flow::Normal;
+			}
+			if (c.accept("report")) {
+				c.expect("printing", "Expected printing after report.");
+				bool withDialog = false;
+				std::string templateName;
+				if (c.accept("with")) {
+					if (c.accept("dialog")) {
+						withDialog = true;
+					} else if (c.accept("template")) {
+						templateName = expression(c, f);
+					} else {
+						fail("Expected dialog or template after \"with\" in open report printing.");
+					}
+				}
+				endOfCommand(c, name);
+				e.m_result = host.beginPrinting(true, withDialog, templateName);
+				return Flow::Normal;
+			}
 			bool fileOnly = false, stackOnly = false;
 			if (c.accept("file")) fileOnly = true;
 			else if (c.accept("stack")) stackOnly = true;
@@ -2102,7 +2753,9 @@ struct Engine::Impl {
 			if (c.accept("with")) withApp = expression(c, f);
 			endOfCommand(c, name);
 			if (fileOnly) {
-				e.m_result = host.openTextFile(target) ? "" : "File not found.";
+				std::string error;
+				e.m_result = host.openTextFile(target, error) ? ""
+					: (error.empty() ? std::string("Can't open that file.") : error);
 			} else {
 				e.m_result = host.openDocument(target, withApp, stackOnly);
 			}
@@ -2112,10 +2765,29 @@ struct Engine::Impl {
 			c.accept("from");
 			c.accept("file");
 			const std::string path = expression(c, f);
-			int count = 0;
-			if (c.accept("for")) count = int(number(expression(c, f)));
+			TextReadRequest request;
+			if (c.accept("at")) {
+				request.hasStart = true;
+				double n = number(expression(c, f));
+				request.start = std::isfinite(n)
+					? (long long)std::clamp(n, -1e12, 1e12) : 0;
+			}
+			if (c.accept("for")) {
+				request.hasCount = true;
+				double n = number(expression(c, f));
+				request.count = std::isfinite(n) && n > 0
+					? (long long)std::min(n, 1e12) : 0;
+			} else if (c.accept("until")) {
+				request.hasUntil = true;
+				if (!c.accept("eof") && !c.accept("end")) {
+					request.until = expression(c, f);
+				}
+			}
 			endOfCommand(c, name);
-			setVariable(f, "it", host.readTextFile(path, count));
+			std::string data, error;
+			const bool ok = host.readTextFile(path, request, data, error);
+			setVariable(f, "it", data);
+			e.m_result = ok ? "" : (error.empty() ? std::string("Can't read from file.") : error);
 			return Flow::Normal;
 		}
 		if (name == "play") {
@@ -2134,6 +2806,106 @@ struct Engine::Impl {
 			}
 			c.pos = c.t.size();
 			host.playSound(sound);
+			return Flow::Normal;
+		}
+		if (name == "export" || name == "import") {
+			const bool exporting = name == "export";
+			c.expect("paint", "Can't understand arguments of command " + name + ".");
+			c.expect(exporting ? "to" : "from",
+				"Can't understand arguments of command " + name + ".");
+			c.expect("file", "Can't understand arguments of command " + name + ".");
+			const std::string path = expression(c, f);
+			endOfCommand(c, name);
+			e.m_result = exporting ? host.exportPaint(path) : host.importPaint(path);
+			return Flow::Normal;
+		}
+		if (name == "dial") {
+			const std::string number = expression(c, f);
+			bool modem = false;
+			std::string modemCommands;
+			if (c.accept("with")) {
+				if (!c.accept("modem")) fail("Expected modem after \"with\" in dial.");
+				modem = true;
+				if (!c.atEnd()) modemCommands = expression(c, f);
+			}
+			endOfCommand(c, name);
+			host.dial(number, modem, modemCommands);
+			e.m_result = "";
+			return Flow::Normal;
+		}
+		if (name == "keydown" || name == "commandkeydown" || name == "controlkey"
+				|| name == "functionkey" || name == "arrowkey" || name == "enterinfield"
+				|| name == "returninfield" || name == "enterkey" || name == "returnkey"
+				|| name == "tabkey") {
+			std::string arg;
+			if (name == "keydown" || name == "commandkeydown" || name == "arrowkey") {
+				arg = expression(c, f);
+			} else if (name == "controlkey" || name == "functionkey") {
+				arg = formatNumber(number(expression(c, f)));
+			}
+			endOfCommand(c, name);
+			host.keyCommand(name, arg);
+			e.m_result = "";
+			return Flow::Normal;
+		}
+		if (name == "flash") {
+			double count = 1;
+			if (!c.atEnd()) count = number(expression(c, f));
+			endOfCommand(c, name);
+			host.flash(int(std::clamp(count, 1.0, 20.0)));
+			e.m_result = "";
+			return Flow::Normal;
+		}
+		if (name == "type") {
+			const std::string text = expression(c, f);
+			bool commandKey = false;
+			if (c.accept("with")) {
+				if (c.accept("commandkey") || c.accept("cmdkey")) commandKey = true;
+				else fail("Expected commandKey after \"with\" in type.");
+			}
+			endOfCommand(c, name);
+			host.typeText(text, commandKey);
+			e.m_result = "";
+			return Flow::Normal;
+		}
+		if (name == "drag") {
+			c.expect("from", "Can't understand arguments of command drag.");
+			auto pointText = [&]() {
+				std::string value = expression(c, f);
+				while (c.accept(",")) value += "," + expression(c, f);
+				return value;
+			};
+			auto parsePoint = [&](const std::string &text, int &h, int &v) {
+				const size_t comma = text.find(',');
+				if (comma == std::string::npos) return false;
+				double x = 0, y = 0;
+				if (!toNumber(text.substr(0, comma), x) || !toNumber(text.substr(comma + 1), y)) {
+					return false;
+				}
+				h = int(x);
+				v = int(y);
+				return true;
+			};
+			const std::string fromPoint = pointText();
+			c.expect("to", "Can't understand arguments of command drag.");
+			const std::string toPoint = pointText();
+			bool shift = false, option = false, command = false;
+			if (c.accept("with")) {
+				do {
+					if (c.accept("shiftkey")) shift = true;
+					else if (c.accept("optionkey")) option = true;
+					else if (c.accept("commandkey") || c.accept("cmdkey")) command = true;
+					else fail("Can't understand " + quoted(c.atEnd() ? "with" : c.peek()->text)
+						+ " after \"with\" in drag.");
+				} while (c.accept(","));
+			}
+			endOfCommand(c, name);
+			int fromH = 0, fromV = 0, toH = 0, toV = 0;
+			if (!parsePoint(fromPoint, fromH, fromV) || !parsePoint(toPoint, toH, toV)) {
+				fail("Expected a point (two numbers separated by a comma) in drag.");
+			}
+			host.drag(fromH, fromV, toH, toV, shift, option, command);
+			e.m_result = "";
 			return Flow::Normal;
 		}
 		if (name == "click") {
@@ -2275,10 +3047,18 @@ struct Engine::Impl {
 			return Flow::Normal;
 		}
 		if (name == "reset") {
+			if (c.accept("paint")) host.resetPaintProperties();
+			else if (c.accept("printing")) host.resetPrintProperties();
 			c.pos = c.t.size(); /* menus have nothing to reset */
+			e.m_result = "";
 			return Flow::Normal;
 		}
 		if (name == "close") {
+			if (c.accept("printing")) {
+				endOfCommand(c, name);
+				e.m_result = host.endPrinting();
+				return Flow::Normal;
+			}
 			if (c.accept("window")) {
 				const std::string window = expression(c, f);
 				endOfCommand(c, name);
@@ -2288,7 +3068,9 @@ struct Engine::Impl {
 			if (c.accept("file")) {
 				const std::string path = expression(c, f);
 				endOfCommand(c, name);
-				host.closeTextFile(path);
+				std::string error;
+				e.m_result = host.closeTextFile(path, error) ? ""
+					: (error.empty() ? std::string("File not open.") : error);
 				return Flow::Normal;
 			}
 			c.pos = c.t.size();
@@ -2344,7 +3126,184 @@ struct Engine::Impl {
 					store(k, f, chunkPut(text, spec.type, from, to, "", 0, delimiter()), 0);
 					return Flow::Normal;
 				}
+				/* `delete [card|background] button|field ...`: remove the
+				 * part from the current card or background. */
+				ObjectRef part;
+				if (objectReference(c, f, part, false)
+						&& (part.kind == ObjectRef::Kind::Button
+							|| part.kind == ObjectRef::Kind::Field)) {
+					endOfCommand(c, name);
+					std::string error;
+					if (!host.deletePart(part, error)) {
+						fail(error.empty() ? "ZacCard can't delete that part." : error);
+					}
+					e.m_result = "";
+					return Flow::Normal;
+				}
 			}
+		}
+		if (name == "print") {
+			if (c.atEnd()) fail("Expected what to print.");
+			if (c.accept("all")) {
+				c.expect("cards", "Expected cards after \"print all\".");
+				endOfCommand(c, name);
+				host.printAllCards();
+				e.m_result = "";
+				return Flow::Normal;
+			}
+			if (c.accept("marked")) {
+				c.expect("cards", "Expected cards after \"print marked\".");
+				endOfCommand(c, name);
+				host.printMarkedCards();
+				e.m_result = "";
+				return Flow::Normal;
+			}
+			auto parsePoint = [&](int &x, int &y) {
+				std::string text = expression(c, f);
+				while (c.accept(",")) text += "," + expression(c, f);
+				std::vector<double> values;
+				size_t start = 0;
+				for (size_t i = 0; i <= text.size(); i++) {
+					if (i != text.size() && text[i] != ',') continue;
+					double n = 0;
+					if (!toNumber(text.substr(start, i - start), n)) fail("Expected a point here.");
+					values.push_back(n);
+					start = i + 1;
+				}
+				if (values.size() < 2) fail("Expected a point here.");
+				x = int(values[0]);
+				y = int(values[1]);
+			};
+			const size_t startPos = c.pos;
+			static const std::set<std::string> kObjectWords = {
+				"card", "cd", "this", "background", "bkgnd", "bg", "button", "btn",
+				"field", "fld", "first", "second", "third", "fourth", "fifth", "sixth",
+				"seventh", "eighth", "ninth", "tenth", "last", "next", "prev", "previous",
+				"middle", "mid", "any",
+			};
+			const bool startsObject = c.peek() && c.peek()->kind == Token::Word
+				&& kObjectWords.count(c.peek()->lower);
+			if (startsObject) {
+				ObjectRef ref;
+				bool got = false;
+				try {
+					got = objectReference(c, f, ref, false);
+				} catch (const ScriptError &err) {
+					if (err.message.rfind("No such", 0) == 0) {
+						e.m_result = err.message;
+						c.pos = c.t.size();
+						return Flow::Normal;
+					}
+					throw;
+				}
+				if (got && (ref.kind == ObjectRef::Kind::Field || ref.kind == ObjectRef::Kind::Button)
+						&& c.atEnd()) {
+					host.printPart(ref);
+					e.m_result = "";
+					return Flow::Normal;
+				}
+				if (got && ref.kind == ObjectRef::Kind::Card) {
+					bool hasRect = false;
+					int left = 0, top = 0, right = 0, bottom = 0;
+					if (c.accept("from")) {
+						int x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+						parsePoint(x1, y1);
+						c.expect("to", "Expected \"to\" after print rectangle start.");
+						parsePoint(x2, y2);
+						hasRect = true;
+						left = std::min(x1, x2);
+						top = std::min(y1, y2);
+						right = std::max(x1, x2);
+						bottom = std::max(y1, y2);
+					}
+					endOfCommand(c, name);
+					host.printCard(ref, hasRect, left, top, right, bottom);
+					e.m_result = "";
+					return Flow::Normal;
+				}
+				c.pos = startPos;
+			}
+			const std::string value = expression(c, f);
+			if (c.accept("with")) {
+				const std::string app = expression(c, f);
+				endOfCommand(c, name);
+				e.m_result = host.printFileWithApp(value, app);
+				return Flow::Normal;
+			}
+			if (c.accept("cards")) {
+				const int count = int(number(value));
+				endOfCommand(c, name);
+				host.printNextCards(count);
+				e.m_result = "";
+				return Flow::Normal;
+			}
+			endOfCommand(c, name);
+			host.printText(value);
+			e.m_result = "";
+			return Flow::Normal;
+		}
+		if (name == "copy") {
+			if (!c.accept("template")) fail("Expected template after copy.");
+			const std::string templ = expression(c, f);
+			c.expect("to", "Expected \"to stack\" in copy template.");
+			c.accept("the");
+			c.accept("stack");
+			const std::string target = expression(c, f);
+			endOfCommand(c, name);
+			e.m_result = host.copyTemplate(templ, target);
+			return Flow::Normal;
+		}
+		if (name == "run") {
+			c.pos = c.t.size();
+			e.m_result = "";
+			return Flow::Normal;
+		}
+		if (name == "request") {
+			if (c.accept("appleevent")) {
+				c.pos = c.t.size();
+				setVariable(f, "it", "");
+				e.m_result = "No current Apple event";
+				return Flow::Normal;
+			}
+			const std::string expr = expression(c, f);
+			bool local = false;
+			std::string program;
+			if (c.accept("from") || c.accept("of")) {
+				if (c.accept("this")) {
+					c.expect("program", "Expected program after this in request.");
+					local = true;
+				} else if (c.accept("program")) {
+					program = expression(c, f);
+					const std::string l = lower(program);
+					local = l == "hypercard" || l == "zaccard" || l == "zaccard 9";
+				} else {
+					fail("Expected program after of/from in request.");
+				}
+			} else {
+				local = true;
+			}
+			endOfCommand(c, name);
+			if (local) {
+				setVariable(f, "it", evaluateText(expr, f));
+				e.m_result = "";
+			} else {
+				setVariable(f, "it", "");
+				e.m_result = "Couldn't find that program.";
+			}
+			return Flow::Normal;
+		}
+		if (name == "reply") {
+			c.accept("error");
+			if (!c.atEnd()) {
+				(void)expression(c, f);
+				if (c.accept("with")) {
+					c.accept("keyword");
+					(void)expression(c, f);
+				}
+			}
+			c.pos = c.t.size();
+			e.m_result = "No current Apple event";
+			return Flow::Normal;
 		}
 		if (name == "domenu") {
 			/* `doMenu menuItem[, menuName]` is both a command and a message:
@@ -2402,9 +3361,27 @@ struct Engine::Impl {
 			store(k, f, formatNumber(name == "multiply" ? base * amount : base / amount), 0);
 			return Flow::Normal;
 		}
-		if (name == "visual" || name == "lock" || name == "unlock") {
-			/* Visual effects and screen locking change nothing a viewer
-			 * relies on; ZacCard goes to the next card at once. */
+		if (name == "visual") {
+			VisualEffect effect;
+			if (!parseVisualSpec(c, f, effect)) {
+				fail("Can't understand arguments of command visual.");
+			}
+			endOfCommand(c, name);
+			f.visualEffects.push_back(effect);
+			return Flow::Normal;
+		}
+		if (name == "unlock") {
+			if (c.accept("screen") && c.accept("with")) {
+				VisualEffect effect;
+				if (!parseVisualSpec(c, f, effect)) {
+					fail("Can't understand arguments of command unlock.");
+				}
+				f.visualEffects.push_back(effect);
+			}
+			c.pos = c.t.size();
+			return Flow::Normal;
+		}
+		if (name == "lock") {
 			c.pos = c.t.size();
 			return Flow::Normal;
 		}
@@ -2417,35 +3394,98 @@ struct Engine::Impl {
 		if (name == "select") {
 			if (c.accept("empty")) {
 				endOfCommand(c, name);
+				if (e.m_selectionPart.valid() && host.preserveSelectionOnEmpty(e.m_selectionPart)) {
+					return Flow::Normal;
+				}
 				e.m_selectionPart = ObjectRef();
 				e.m_selectionText.clear();
 				e.m_selectionChunk.clear();
+				e.m_selectionLine = 0;
 				host.selectionChanged(ObjectRef(), 0, 0);
+				host.selectFieldRange(ObjectRef(), 0, 0);
+				return Flow::Normal;
+			}
+			const bool before = c.accept("before");
+			const bool after = !before && c.accept("after");
+			bool textOnly = false;
+			if ((before || after) && c.is("text") && c.is("of", 1)) {
+				c.pos += 2;
+				textOnly = true;
+			} else if (!before && !after && c.is("text") && c.is("of", 1)) {
+				c.pos += 2;
+				textOnly = true;
+			}
+			Container k = container(c, f);
+			endOfCommand(c, name);
+			if (k.kind != Container::Part) return Flow::Normal;
+			if (!textOnly && !before && !after && k.chunks.empty()) {
+				/* select [button | field] selects the object itself. */
+				e.m_selectionPart = ObjectRef();
+				e.m_selectionText.clear();
+				e.m_selectionChunk.clear();
+				e.m_selectionLine = 0;
+				host.selectionChanged(ObjectRef(), 0, 0);
+				host.selectPart(k.part);
 				return Flow::Normal;
 			}
 			/* "select char 1 to 25 of line 3 of card field id 6": the
 			 * Select command records a text selection; the selectedLine,
 			 * selectedText, selectedChunk and selectedField functions read
 			 * it (handbook pages 740-752). */
-			Container k = container(c, f);
-			endOfCommand(c, name);
-			if (k.kind != Container::Part) return Flow::Normal;
 			const std::string whole = containerBase(k, f);
-			int line = 1, lineTo = 1;
-			for (const ChunkSpec &spec : k.chunks) {
-				if (spec.type == ChunkType::Line) {
-					resolveChunk(spec, whole, line, lineTo);
-					break;
+			size_t startOffset = 0, endOffset = whole.size();
+			if (!textOnly && !k.chunks.empty()) {
+				std::string current = whole;
+				size_t absolute = 0;
+				bool valid = true;
+				for (const ChunkSpec &spec : k.chunks) {
+					int from = 1, to = 1;
+					resolveChunk(spec, current, from, to);
+					const std::vector<std::pair<size_t, size_t>> ranges =
+						chunkRanges(current, spec.type, delimiter());
+					if (from < 1 || size_t(from) > ranges.size()) { valid = false; break; }
+					if (to < from) to = from;
+					if (size_t(to) > ranges.size()) to = int(ranges.size());
+					const size_t localStart = ranges[size_t(from - 1)].first;
+					const size_t localEnd = ranges[size_t(to - 1)].second;
+					startOffset = absolute + localStart;
+					endOffset = absolute + localEnd;
+					absolute = startOffset;
+					current = current.substr(localStart, localEnd - localStart);
 				}
+				if (!valid) { startOffset = 0; endOffset = 0; }
+			}
+			if (before || after) {
+				const size_t point = before ? startOffset : endOffset;
+				startOffset = endOffset = point;
+			}
+			const auto lineAt = [&](size_t offset) {
+				int line = 1;
+				for (size_t i = 0; i < offset && i < whole.size(); i++) {
+					if (whole[i] == '\r') line++;
+				}
+				return line;
+			};
+			const int line = lineAt(startOffset);
+			const int lineTo = endOffset > startOffset ? lineAt(endOffset - 1) : line;
+			if (k.part.kind == ObjectRef::Kind::Button) {
+				/* select line N of popup button: choose one menu item; it does
+				 * not become a field text selection. */
+				if (!k.chunks.empty() && !textOnly && !before && !after) {
+					host.selectPartLine(k.part, line, lineTo);
+				}
+				return Flow::Normal;
 			}
 			e.m_selectionPart = k.part;
 			e.m_selectionLine = line;
-			e.m_selectionText = containerValue(k, f);
+			e.m_selectionText = (before || after) ? std::string()
+				: (textOnly ? whole : whole.substr(startOffset, endOffset - startOffset));
 			const std::string fieldExpr = std::string(k.part.backgroundPart ? "bkgnd field" : "card field")
 				+ " id " + std::to_string(k.part.partId);
 			e.m_selectionChunk = std::string("line ") + std::to_string(line)
 				+ (lineTo > line ? " to " + std::to_string(lineTo) : "") + " of " + fieldExpr;
 			host.selectionChanged(e.m_selectionPart, line, lineTo);
+			host.selectFieldRange(k.part, int(startOffset), int(endOffset));
 			return Flow::Normal;
 		}
 		if ((name == "start" || name == "stop") && c.accept("using")) {
@@ -2486,6 +3526,52 @@ struct Engine::Impl {
 			waitCommand(c, f);
 			return Flow::Normal;
 		}
+		if (name == "debug") {
+			if (!c.accept("checkpoint")) {
+				fail("Can't understand arguments of command debug.");
+			}
+			endOfCommand(c, name);
+			debugPause(f, "checkpoint");
+			e.m_result = "";
+			return Flow::Normal;
+		}
+		if (name == "edit") {
+			c.accept("the");
+			c.expect("script", "Can't understand arguments of command edit.");
+			c.expect("of", "Can't understand arguments of command edit.");
+			ObjectRef ref;
+			objectReference(c, f, ref, true);
+			endOfCommand(c, name);
+			host.editScript(ref);
+			e.m_result = "";
+			return Flow::Normal;
+		}
+		if (name == "write") {
+			const std::string text = expression(c, f);
+			c.expect("to", "Can't understand arguments of command write.");
+			c.expect("file", "Can't understand arguments of command write.");
+			const std::string path = expression(c, f);
+			TextWriteRequest request;
+			if (c.accept("at")) {
+				request.hasOffset = true;
+				if (c.accept("eof") || c.accept("end")) {
+					request.atEnd = true;
+				} else {
+					double n = number(expression(c, f));
+					request.offset = std::isfinite(n)
+						? (long long)std::clamp(n, -1e12, 1e12) : 0;
+				}
+			}
+			endOfCommand(c, name);
+			std::string error;
+			const bool ok = host.writeTextFile(path, text, request, error);
+			e.m_result = ok ? "" : (error.empty() ? std::string("Error writing to file.") : error);
+			return Flow::Normal;
+		}
+		if (name == "convert") {
+			convertCommand(c, f);
+			return Flow::Normal;
+		}
 		if (name == "show" || name == "hide") {
 			const bool show = name == "show";
 			if (isMessageBox(c)) {
@@ -2498,6 +3584,14 @@ struct Engine::Impl {
 				endOfCommand(c, show ? "show" : "hide");
 				if (show) host.showWindow(name);
 				else host.hideWindow(name);
+				return Flow::Normal;
+			}
+			if ((c.is("message") || c.is("variable")) && c.is("watcher", 1)) {
+				const bool message = c.peek()->lower == "message";
+				c.pos += 2;
+				endOfCommand(c, show ? "show" : "hide");
+				if (show) host.showWindow(message ? "Message Watcher" : "Variable Watcher");
+				else host.hideWindow(message ? "Message Watcher" : "Variable Watcher");
 				return Flow::Normal;
 			}
 			if (c.isAny({ "menubar", "titlebar", "groups", "all", "tool", "pattern", "picture", "pict" })
@@ -2586,6 +3680,10 @@ struct Engine::Impl {
 		}
 		if (name == "do") {
 			const std::string text = expression(c, f);
+			if (c.accept("as")) {
+				if (c.atEnd()) fail("Expected a scripting language after \"as\".");
+				(void)c.take();
+			}
 			endOfCommand(c, name);
 			const Script script = compile("on do\r" + text + "\rend do");
 			if (!script.error.empty()) fail(script.error);
@@ -2612,10 +3710,23 @@ struct Engine::Impl {
 		 * NewPalette windows. */
 		if (name == "palette") {
 			const std::string which = expression(c, f);
-			endOfCommand(c, name);
-			if (!host.showPowerPalette(which)) {
-				fail("ZacCard can't do the \"palette\" command yet.");
+			int x = 0, y = 0;
+			bool hasPoint = false;
+			if (c.accept(",") && !c.atEnd()) {
+				const std::string point = expression(c, f);
+				const size_t comma = point.find(',');
+				double px = 0, py = 0;
+				if (comma != std::string::npos
+						&& toNumber(point.substr(0, comma), px)
+						&& toNumber(point.substr(comma + 1), py)) {
+					x = int(px);
+					y = int(py);
+					hasPoint = true;
+				}
 			}
+			endOfCommand(c, name);
+			(void)host.showPalette(which, x, y, hasPoint);
+			e.m_result = "";
 			return Flow::Normal;
 		}
 		/* Color Tools' non-AddColor helpers.  There is no separate 32-bit
@@ -2657,6 +3768,7 @@ struct Engine::Impl {
 				: name.substr(8);
 			std::vector<std::string> args;
 			if (c.accept(",")) args = handlerArguments(c, f);
+			else if (!plain && !c.atEnd()) args = handlerArguments(c, f);
 			endOfCommand(c, name);
 			e.m_result = host.addColor(selector, args);
 			return Flow::Normal;
@@ -2744,10 +3856,157 @@ struct Engine::Impl {
 		}
 	}
 
+	/* `${first} [and second]` date/time formats after from or to. */
+	void mergeFormatSpec(FormatSpec &spec, const FormatSpec &part) {
+		if (part.seconds || part.dateItems) {
+			if (spec.hasDate || spec.hasTime || spec.seconds || spec.dateItems) {
+				fail("Can't combine those date and time formats.");
+			}
+			spec.seconds = part.seconds;
+			spec.dateItems = part.dateItems;
+			return;
+		}
+		if (part.hasDate) {
+			if (spec.hasDate || spec.seconds || spec.dateItems) {
+				fail("Can't combine those date and time formats.");
+			}
+			spec.hasDate = true;
+			spec.dateStyle = part.dateStyle;
+			spec.dateAutoInput = part.dateAutoInput;
+		}
+		if (part.hasTime) {
+			if (spec.hasTime || spec.seconds || spec.dateItems) {
+				fail("Can't combine those date and time formats.");
+			}
+			spec.hasTime = true;
+			spec.timeStyle = part.timeStyle;
+		}
+	}
+
+	FormatSpec parseOneFormat(Cursor &c, bool forInput) {
+		FormatSpec spec;
+		std::string adjective;
+		if (c.isAny({ "long", "short", "abbr", "abbrev", "abbreviated" })) {
+			adjective = c.take().lower;
+		}
+		const Token *next = c.peek();
+		if (!next) fail("Expected a date or time format here.");
+		if (next->kind == Token::String) {
+			if (!adjective.empty()) {
+				fail("Expected a date or time after " + quoted(adjective) + ".");
+			}
+			const std::string text = next->text;
+			c.pos++;
+			Cursor sub{ tokenize(text) };
+			if (sub.atEnd()) fail("Expected a date or time format here.");
+			FormatSpec inner = parseFormat(sub, forInput);
+			if (!sub.atEnd()) {
+				fail("Can't understand " + quoted(sub.peek()->text) + " in a date format.");
+			}
+			return inner;
+		}
+		const Token &word = c.take();
+		if (word.kind != Token::Word) fail("Expected a date or time format here.");
+		const std::string type = word.lower;
+		if (type == "date" || type == "time") {
+			if (adjective.empty()) {
+				if (type == "date") {
+					spec.hasDate = true;
+					spec.dateStyle = DateStyle::Short;
+					if (forInput) spec.dateAutoInput = true;
+				} else {
+					spec.hasTime = true;
+					spec.timeStyle = TimeStyle::Short;
+				}
+				return spec;
+			}
+			if (adjective != "long" && adjective != "short" && adjective != "abbr"
+					&& adjective != "abbrev" && adjective != "abbreviated") {
+				fail("Unknown date or time format " + quoted(adjective + " " + type) + ".");
+			}
+			if (type == "date") {
+				spec.hasDate = true;
+				spec.dateStyle = adjective == "long" ? DateStyle::Long
+					: adjective == "short" ? DateStyle::Short : DateStyle::Abbr;
+			} else {
+				spec.hasTime = true;
+				spec.timeStyle = adjective == "long" ? TimeStyle::Long : TimeStyle::Short;
+			}
+			return spec;
+		}
+		if (!adjective.empty()) {
+			fail("Unknown date or time format " + quoted(adjective + " " + word.text) + ".");
+		}
+		if (type == "dateitems") {
+			spec.dateItems = true;
+			return spec;
+		}
+		if (type == "seconds" || type == "secs") {
+			spec.seconds = true;
+			return spec;
+		}
+		fail("Unknown date or time format " + quoted(word.text) + ".");
+	}
+
+	FormatSpec parseFormat(Cursor &c, bool forInput) {
+		FormatSpec spec;
+		mergeFormatSpec(spec, parseOneFormat(c, forInput));
+		while (c.accept("and")) {
+			mergeFormatSpec(spec, parseOneFormat(c, forInput));
+		}
+		return spec;
+	}
+
+	void convertCommand(Cursor &c, Frame &f) {
+		const size_t start = c.pos;
+		Container target;
+		bool intoContainer = false;
+		try {
+			Container trial = container(c, f);
+			if (c.is("from") || c.is("to")) {
+				target = trial;
+				intoContainer = true;
+			} else {
+				c.pos = start;
+			}
+		} catch (const ScriptError &) {
+			c.pos = start;
+		}
+		const std::string input = intoContainer ? containerValue(target, f) : expression(c, f);
+		FormatSpec from;
+		bool hasFrom = false;
+		if (c.accept("from")) {
+			from = parseFormat(c, true);
+			hasFrom = true;
+		}
+		c.expect("to", "Can't understand arguments of command convert.");
+		const FormatSpec to = parseFormat(c, false);
+		endOfCommand(c, "convert");
+		DateTimeValue value;
+		const bool parsed = hasFrom ? parseSourceDateTime(input, from, value)
+			: parseAutoDateTime(input, value);
+		if (!parsed) {
+			e.m_result = "Invalid date";
+			return;
+		}
+		std::string output;
+		if (!formatDateTime(value, to, output)) {
+			e.m_result = "Invalid date";
+			return;
+		}
+		if (intoContainer) store(target, f, output, 0);
+		else setVariable(f, "it", output);
+		e.m_result = "";
+	}
+
 	void goCommand(Cursor &c, Frame &f) {
 		c.accept("to");
 		if (c.accept("back")) {
 			endOfCommand(c, "go");
+			if (!f.visualEffects.empty()) {
+				host.setVisualEffects(f.visualEffects);
+				f.visualEffects.clear();
+			}
 			host.goBack();
 			return;
 		}
@@ -2762,7 +4021,16 @@ struct Engine::Impl {
 			return;
 		}
 		if (c.isAny({ "forth", "recent" })) {
-			fail("ZacCard can't go " + c.peek()->text + " yet.");
+			c.pos++;
+			c.accept("card");
+			endOfCommand(c, "go");
+			if (!f.visualEffects.empty()) {
+				host.setVisualEffects(f.visualEffects);
+				f.visualEffects.clear();
+			}
+			host.goForth();
+			e.m_result = "";
+			return;
 		}
 		ObjectRef card;
 		bool found;
@@ -2851,6 +4119,10 @@ struct Engine::Impl {
 			return;
 		}
 		e.m_result = "";
+		if (!f.visualEffects.empty()) {
+			host.setVisualEffects(f.visualEffects);
+			f.visualEffects.clear();
+		}
 		host.goTo(card);
 	}
 
@@ -2985,6 +4257,26 @@ struct Engine::Impl {
 			if (prop == "blindtyping") { e.m_blindTyping = truth(full); return; }
 			if (prop == "powerkeys") { e.m_powerKeys = truth(full); return; }
 			if (prop == "textarrows") { e.m_textArrows = truth(full); return; }
+			static const std::set<std::string> kPrintProperties = {
+				"printmargins", "printtextalign", "printtextfont", "printtextheight",
+				"printtextsize", "printtextstyle",
+			};
+			if (kPrintProperties.count(prop)) {
+				std::string error;
+				if (!host.setPrintProperty(prop, full, error)) {
+					fail(error.empty() ? "ZacCard can't set the " + prop + " yet." : error);
+				}
+				return;
+			}
+			if (host.setPaintProperty(prop, full)) return;
+			if (prop == "debugger") { e.m_debugger = full.empty() ? "ScriptEditor" : full; return; }
+			if (prop == "messagewatcher") { e.m_messageWatcher = full; return; }
+			if (prop == "variablewatcher") { e.m_variableWatcher = full; return; }
+			if (prop == "tracedelay") {
+				double n = 0;
+				if (toNumber(full, n)) e.m_traceDelay = std::max(0, int(n));
+				return;
+			}
 			if (kQuietGlobals.count(prop)) return;
 			fail("ZacCard can't set the " + prop + " yet.");
 		}
@@ -3019,6 +4311,8 @@ Result Engine::send(const ObjectRef &target, const std::string &message,
 	Impl impl(*this);
 	if (m_depth == 0) {
 		m_steps = 0;
+		m_debugStepping = false;
+		m_debugTrace = false;
 	}
 	try {
 		result.handled = impl.dispatch(target, lower(message), args, false, target, result.value);
@@ -3033,11 +4327,16 @@ Result Engine::send(const ObjectRef &target, const std::string &message,
 Result Engine::sendTextMessage(const std::string &message) {
 	Result result;
 	Impl impl(*this);
-	if (m_depth == 0) m_steps = 0;
+	if (m_depth == 0) {
+		m_steps = 0;
+		m_debugStepping = false;
+		m_debugTrace = false;
+	}
 	Frame frame;
 	frame.clickSeen = m_host.mouseClickCount();
 	frame.me = frame.target = m_host.thisCard();
 	frame.handler = "msg";
+	frame.scriptText = message;
 	try {
 		impl.sendText(message, frame.me, frame);
 		result.handled = true;
@@ -3054,6 +4353,8 @@ Result Engine::runMessageBox(const std::string &line) {
 	Result result;
 	Impl impl(*this);
 	m_steps = 0;
+	m_debugStepping = false;
+	m_debugTrace = false;
 	const std::vector<Token> tokens = tokenize(line);
 	std::vector<Token> statement;
 	for (const Token &t : tokens) {
@@ -3066,6 +4367,7 @@ Result Engine::runMessageBox(const std::string &line) {
 	frame.clickSeen = m_host.mouseClickCount();
 	frame.me = frame.target = m_host.thisCard();
 	frame.handler = "msg";
+	frame.scriptText = line;
 	try {
 		const Token &first = statement[0];
 		bool isCommand = first.kind == Token::Word
@@ -3118,6 +4420,8 @@ Result Engine::evaluate(const std::string &expression) {
 	Result result;
 	Impl impl(*this);
 	m_steps = 0;
+	m_debugStepping = false;
+	m_debugTrace = false;
 	Frame frame;
 	frame.clickSeen = m_host.mouseClickCount();
 	frame.me = frame.target = m_host.thisCard();

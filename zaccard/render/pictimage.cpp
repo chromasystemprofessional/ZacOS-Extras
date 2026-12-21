@@ -857,6 +857,14 @@ bool handleOpcode(Reader &r, int opcode, bool v2, PictState &st, QImage &image, 
 		drew = true;
 		return true;
 	}
+	case 0x002C: case 0x002D: case 0x002E:
+	case 0x002F: case 0x0024: case 0x0025: case 0x0026: case 0x0027: {
+		/* fontName, lineJustify, glyphState and reserved opcodes: a
+		 * word data length followed by that many bytes. */
+		const int length = r.u16();
+		if (!r.ok) return false;
+		return r.skip(length);
+	}
 	case 0x0030: case 0x0031: case 0x0032: case 0x0033: case 0x0034:
 	case 0x0035: case 0x0036: case 0x0037:
 	case 0x0040: case 0x0041: case 0x0042: case 0x0043: case 0x0044:
@@ -978,14 +986,76 @@ bool handleOpcode(Reader &r, int opcode, bool v2, PictState &st, QImage &image, 
 		const int size = r.u16();
 		return r.skip(size);
 	}
+	case 0x0092: case 0x0093: case 0x0094: case 0x0095:
+	case 0x0096: case 0x0097: case 0x009C: case 0x009D:
+	case 0x009E: case 0x009F: case 0x00A2: case 0x00A3:
+	case 0x00A4: case 0x00A5: case 0x00A6: case 0x00A7:
+	case 0x00A8: case 0x00A9: case 0x00AA: case 0x00AB:
+	case 0x00AC: case 0x00AD: case 0x00AE: case 0x00AF: {
+		const int length = r.u16();
+		if (!r.ok) return false;
+		return r.skip(length);
+	}
+	case 0x8200: { // CompressedQuickTime
+		const quint32 dataSize = r.u32();
+		if (!r.ok || qint64(dataSize) > r.left()) return false;
+		const int start = r.position();
+		Reader sub(r.raw(), start, start + int(dataSize));
+		r.skip(dataSize);
+		sub.skip(2 + 36); /* version, 3x3 matrix */
+		const quint32 matteSize = sub.u32();
+		sub.skip(8); /* matte rect */
+		sub.skip(2); /* transfer mode */
+		const PictRect srcRect = sub.rect();
+		sub.skip(4); /* preferred accuracy */
+		const quint32 maskSize = sub.u32();
+		if (!sub.ok) return true;
+		if (matteSize) sub.skip(matteSize);
+		if (maskSize) sub.skip(maskSize);
+		const quint32 idscSize = sub.u32();
+		const QByteArray codec = sub.bytes(4);
+		if (!sub.ok || idscSize < 86 || !sub.skip(qint64(idscSize) - 8)) return true;
+		const QByteArray imageData = sub.bytes(sub.left());
+		if (imageData.isEmpty()) return true;
+		/* Qt's image readers understand JPEG, PNG and the other common
+		 * QuickTime still-image codecs embedded in a PICT. */
+		const QImage decoded = QImage::fromData(imageData);
+		if (!decoded.isNull()) {
+			const PictRect targetRect = srcRect.valid() ? srcRect : st.frame;
+			const PictRect mapped = mapRect(targetRect, st.frame);
+			QPainter p(&image);
+			p.setRenderHint(QPainter::SmoothPixmapTransform, false);
+			p.drawImage(QRect(mapped.left, mapped.top, mapped.width(), mapped.height()), decoded);
+			drew = true;
+		}
+		(void)codec;
+		return true;
+	}
 	case 0x00FF: // OpEndPic
 		return true;
 	default:
 		break;
 	}
+	if (opcode >= 0x00B0 && opcode <= 0x00CF) {
+		return true; /* reserved, no data */
+	}
+	if (opcode >= 0x00D0 && opcode <= 0x00FE) {
+		const quint32 length = r.u32();
+		if (!r.ok) return false;
+		return r.skip(length);
+	}
 	if (opcode >= 0x0100 && opcode <= 0x7FFF) {
 		// Appendix A: opcode $nnXX carries 2 * nn bytes of data.
 		return r.skip(2 * (opcode >> 8));
+	}
+	if (opcode >= 0x8000 && opcode <= 0x80FF) {
+		return true; /* reserved, no data */
+	}
+	if ((opcode >= 0x8100 && opcode <= 0x81FF)
+			|| opcode == 0x8201 || opcode == 0xFFFF) {
+		const quint32 length = r.u32();
+		if (!r.ok) return false;
+		return r.skip(length);
 	}
 	return r.fail(QString("unsupported PICT opcode 0x%1").arg(opcode, 4, 16, QChar('0')));
 }
@@ -1202,6 +1272,116 @@ QImage decodePict(const QByteArray &data, QString *error) {
 		return fail("PICT has no drawable image");
 	}
 	return image;
+}
+
+namespace {
+QByteArray packBitsRow(const QByteArray &row) {
+	QByteArray out;
+	out.reserve(row.size());
+	int i = 0;
+	while (i < row.size()) {
+		int run = 1;
+		while (i + run < row.size() && row.at(i + run) == row.at(i) && run < 128) run++;
+		if (run >= 3) {
+			out.append(char(1 - run));
+			out.append(row.at(i));
+			i += run;
+			continue;
+		}
+		const int start = i;
+		i += run;
+		while (i < row.size() && i - start < 128) {
+			int nextRun = 1;
+			while (i + nextRun < row.size() && row.at(i + nextRun) == row.at(i) && nextRun < 128) nextRun++;
+			if (nextRun >= 3) break;
+			if (i - start + nextRun > 128) break;
+			i += nextRun;
+		}
+		const int length = i - start;
+		out.append(char(length - 1));
+		out.append(row.constData() + start, length);
+	}
+	return out;
+}
+}
+
+QByteArray encodePict(const QImage &source, bool fileHeader) {
+	if (source.isNull() || source.width() <= 0 || source.height() <= 0) return {};
+	const int width = source.width(), height = source.height();
+	if (width > MAX_SIDE || height > MAX_SIDE || qint64(width) * height > MAX_PIXELS) {
+		return {};
+	}
+	const int rowBytes = width * 4;
+	if (rowBytes > 0x3FFF) return {};
+	QByteArray body;
+	body.reserve(120 + rowBytes * height);
+	auto put16 = [&body](quint16 value) {
+		body.append(char(value >> 8));
+		body.append(char(value));
+	};
+	auto put32 = [&body](quint32 value) {
+		body.append(char(value >> 24));
+		body.append(char(value >> 16));
+		body.append(char(value >> 8));
+		body.append(char(value));
+	};
+	auto putRect = [&put16](int top, int left, int bottom, int right) {
+		put16(quint16(qint16(top)));
+		put16(quint16(qint16(left)));
+		put16(quint16(qint16(bottom)));
+		put16(quint16(qint16(right)));
+	};
+	put16(0); /* picSize (ignored) */
+	putRect(0, 0, height, width);
+	put16(0x0011);
+	put16(0x02FF);
+	put16(0x0C00);
+	body.append(24, '\0');
+	put16(0x009A); /* DirectBitsRect */
+	put32(0); /* baseAddr */
+	put16(quint16(0x8000 | rowBytes));
+	putRect(0, 0, height, width);
+	put16(0); /* pmVersion */
+	put16(4); /* packType: component-packed PackBits rows */
+	put32(0); /* packSize */
+	put32(0); /* hRes */
+	put32(0); /* vRes */
+	put16(0); /* pixelType */
+	put16(32); /* pixelSize (24-bit data in 32-bit pixels) */
+	put16(3); /* components */
+	put16(8); /* componentSize */
+	put32(0); /* planeBytes */
+	put32(0); /* pmTable */
+	put32(0); /* pmReserved */
+	putRect(0, 0, height, width); /* srcRect */
+	putRect(0, 0, height, width); /* dstRect */
+	put16(0); /* mode: srcCopy */
+	const QImage rgb = source.format() == QImage::Format_RGB32
+		? source : source.convertToFormat(QImage::Format_RGB32);
+	for (int y = 0; y < height; y++) {
+		const QRgb *line = reinterpret_cast<const QRgb *>(rgb.constScanLine(y));
+		QByteArray planes;
+		planes.reserve(width * 3);
+		for (int channel = 0; channel < 3; channel++) {
+			for (int x = 0; x < width; x++) {
+				const QRgb pixel = line[x];
+				planes.append(char(channel == 0 ? qRed(pixel)
+					: channel == 1 ? qGreen(pixel) : qBlue(pixel)));
+			}
+		}
+		const QByteArray packed = packBitsRow(planes);
+		if (rowBytes > 250) put16(quint16(packed.size()));
+		else body.append(char(packed.size()));
+		body.append(packed);
+	}
+	if (body.size() & 1) body.append('\0');
+	put16(0x00FF);
+	if (fileHeader) {
+		QByteArray file(512, '\0');
+		file.append(body);
+		return file;
+	}
+	return body;
 }
 
 QImage loadPictureFile(const QString &path, QString *error) {

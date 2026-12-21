@@ -5,13 +5,19 @@
 
 #include "cardrenderer.h"
 
+#include <QByteArray>
 #include <QElapsedTimer>
 #include <QImage>
 #include <QTimer>
 #include <QWidget>
+#include <vector>
 
 class ZacCardWindow;
 class QTextEdit;
+
+namespace zaccard::hypertalk {
+struct VisualEffect;
+}
 
 class CardView : public QWidget {
 public:
@@ -25,6 +31,18 @@ public:
 	bool applyTextStyle(const zaccard::Part &style);
 	bool editingField() const { return m_editor != nullptr; }
 	void commitFieldEdit() { finishFieldEdit(true); }
+	bool beginFieldEditAt(QPoint pos);
+	void typeIntoEditor(const std::string &text);
+	/* Paint Text tool: click sets the insertion point, type adds text. */
+	bool paintTextActive() const { return m_paintTextActive; }
+	void typePaintText(const std::string &text);
+	void commitPaintText();
+	void selectFieldRange(bool background, int partId, int start, int end);
+	void tabFieldEdit();
+	void flash(int times);
+	bool importMacPaint(const QByteArray &data, QString &error);
+	void playVisualEffects(const std::vector<zaccard::hypertalk::VisualEffect> &effects,
+		const QImage &from, const QImage &to);
 	void closeFieldEditor(bool background, int partId);
 	bool hasPixelSelection() const { return m_hasSelection; }
 	/* The pixel clipboard is shared by every stack window. */
@@ -62,15 +80,19 @@ private:
 	/* Authoring, while a paint tool is chosen. */
 	bool paintPress(QPoint pos, zaccard::Tool tool);
 	void paintMove(QPoint pos);
-	void paintRelease();
+	void paintRelease(QPoint pos = QPoint(-1, -1));
 	zaccard::Layer &editLayer();
 	zaccard::MaskedBitmap *paintBitmap();
 	void plot(int x, int y, bool erase);
+	void stampPixel(zaccard::MaskedBitmap *bitmap, int x, int y, bool erase);
+	bool patternBit(int x, int y) const;
+	void fillPolygonPattern(const std::vector<QPoint> &points, bool erase);
 	void line(int x0, int y0, int x1, int y1, bool erase);
 	void shape(int x0, int y0, int x1, int y1, zaccard::Tool tool, bool erase);
 	void bucket(int x, int y, bool erase);
 	void spray(int x, int y, bool erase);
-	void paintText(int x, int y);
+	void redrawPaintText();
+	void cancelPaintText();
 	void polygonPress(QPoint pos);
 	void finishPolygon();
 	void regularPolygon(QPoint pos);
@@ -84,7 +106,7 @@ private:
 	void updateCursor(QPoint pos);
 
 	/* Field text, edited in place while the Browse tool is chosen. */
-	void beginFieldEdit(const zaccard::Part &part, bool background);
+	void beginFieldEdit(const zaccard::Part &part, bool background, bool selectAll = true);
 	void finishFieldEdit(bool commit);
 	std::vector<zaccard::StyleRun> editorRuns() const;
 	QTextEdit *m_editor = nullptr;
@@ -94,6 +116,9 @@ private:
 
 	ZacCardWindow *m_window;
 	QImage m_image;
+	QImage m_transitionImage;
+	bool m_transitionActive = false;
+	bool m_flashInverted = false;
 	bool m_xcmdClick = false;
 	std::string m_xcmdWindow;
 	std::string m_xcmdFocusWindow;
@@ -109,6 +134,10 @@ private:
 	bool m_paintErase = false;
 	zaccard::MaskedBitmap m_snapshot;
 	QPoint m_paintStart, m_paintLast;
+	QPoint m_multiLast, m_shapeLast;
+	bool m_shapeMoved = false;
+	bool m_paintTextActive = false;
+	std::string m_paintText;
 	zaccard::Tool m_paintTool = zaccard::Tool::Pencil;
 
 	bool m_creatingPart = false;

@@ -7,6 +7,7 @@
 #include "resources.h"
 #include "snd.h"
 #include "stack.h"
+#include "stackwriter.h"
 #include "stackbuilder.h"
 
 #include <cstdio>
@@ -208,6 +209,60 @@ static void testResources() {
 	Bytes truncated = buildResourceFork();
 	truncated.resize(truncated.size() - 20);
 	CHECK(!bad.parse(truncated, error));
+	/* A fork with the four-byte "\x01src" marker inserted after every
+	 * 64K of the original stream still yields intact resources. */
+	{
+		Bytes big(70000);
+		for (size_t i = 0; i < big.size(); i++) big[i] = uint8_t(i * 7 + 3);
+		W data;
+		data.u32(uint32_t(big.size()));
+		data.raw(big);
+		W map;
+		map.pad(16 + 4 + 2 + 2);
+		map.u16(28);
+		map.u16(28 + 2 + 8 + 12);
+		map.u16(0);
+		map.u32(fourCC("DATA")); map.u16(0); map.u16(2 + 8);
+		map.u16(77); map.u16(0xFFFF); map.u8(0); map.u8(0); map.u16(0); map.u32(0);
+		W fork;
+		fork.u32(256);
+		fork.u32(uint32_t(256 + data.size()));
+		fork.u32(uint32_t(data.size()));
+		fork.u32(uint32_t(map.size()));
+		fork.pad(256 - 16);
+		fork.raw(data.b);
+		fork.raw(map.b);
+		Bytes damaged(fork.b.begin(), fork.b.begin() + 0x10000);
+		const char marker[] = { '\x01', 's', 'r', 'c' };
+		damaged.insert(damaged.end(), marker, marker + 4);
+		damaged.insert(damaged.end(), fork.b.begin() + 0x10000, fork.b.end());
+		ResourceFork marked;
+		CHECK(marked.parse(damaged, error));
+		const Resource *res = marked.find(fourCC("DATA"), 77);
+		CHECK(res && res->data == big);
+	}
+
+	/* A shifted map (eight extra data bytes without updated header
+	 * lengths) is recovered by its header copy. */
+	{
+		const Bytes base = buildResourceFork();
+		const size_t declaredMap = 256 + 132;
+		Bytes map(base.begin() + ptrdiff_t(declaredMap), base.end());
+		for (size_t i = 0; i < 16; i++) map[i] = base[i];
+		W data;
+		data.raw(Bytes(base.begin() + 256, base.begin() + ptrdiff_t(declaredMap)));
+		for (char c : std::string("2.4.1")) data.u8(uint8_t(c));
+		data.u8('\r'); data.u8('\n');
+		Bytes shifted;
+		for (size_t i = 0; i < 16; i++) shifted.push_back(base[i]);
+		shifted.resize(256, 0);
+		shifted.insert(shifted.end(), data.b.begin(), data.b.end());
+		shifted.insert(shifted.end(), map.begin(), map.end());
+		ResourceFork recovered;
+		CHECK(recovered.parse(shifted, error));
+		const Resource *again = recovered.find(fourCC("ICON"), 128);
+		CHECK(again && again->name == "Box" && again->data.size() == 128);
+	}
 }
 
 static uint16_t crc16(const uint8_t *data, size_t length) {
@@ -338,8 +393,42 @@ static void testDamage() {
 	CHECK(!parse(Bytes(4096, 0), error));
 	CHECK(!looksLikeStack(Bytes(100, 0)));
 	CHECK(!parse(Bytes(), error));
-	/* Private Access is refused, not guessed at */
+	/* Private Access needs a password and is never guessed at. */
 	CHECK(!parse(buildStack({ true }), error) && error.find("Private Access") != std::string::npos);
+	{
+		auto stack = parseStack(std::make_shared<const Bytes>(buildStack()), error);
+		CHECK(stack != nullptr);
+		if (stack) {
+			setStackPassword(*stack, "Secret", true);
+			CHECK(stack->hasPassword && stack->privateAccess);
+			const Bytes locked = writeStack(*stack, error);
+			CHECK(!locked.empty());
+			CHECK(stackNeedsPassword(locked));
+			auto noPassword = parseStack(std::make_shared<const Bytes>(locked), error);
+			CHECK(!noPassword && error.find("password") != std::string::npos);
+			const std::string wrong = "wrong";
+			auto badPassword = parseStack(std::make_shared<const Bytes>(locked), error, &wrong);
+			CHECK(!badPassword && error.find("password") != std::string::npos);
+			const std::string right = "secret"; /* passwords ignore case */
+			auto opened = parseStack(std::make_shared<const Bytes>(locked), error, &right);
+			CHECK(opened != nullptr && opened->privateAccess && opened->hasPassword);
+			if (opened) {
+				CHECK(opened->cards.size() == stack->cards.size());
+				CHECK(opened->cards[0].name == stack->cards[0].name);
+			}
+			setStackPassword(*stack, "Secret", false);
+			const Bytes passwordOnly = writeStack(*stack, error);
+			CHECK(stackNeedsPassword(passwordOnly));
+			auto noPassword2 = parseStack(std::make_shared<const Bytes>(passwordOnly), error);
+			CHECK(!noPassword2 && error.find("password") != std::string::npos);
+			auto opened2 = parseStack(std::make_shared<const Bytes>(passwordOnly), error, &right);
+			CHECK(opened2 != nullptr && opened2->hasPassword && !opened2->privateAccess);
+			setStackPassword(*stack, "", false);
+			const Bytes open = writeStack(*stack, error);
+			CHECK(!stackNeedsPassword(open));
+			CHECK(parseStack(std::make_shared<const Bytes>(open), error) != nullptr);
+		}
+	}
 
 	/* every truncation either fails cleanly or yields a usable stack */
 	const Bytes good = buildStack();
