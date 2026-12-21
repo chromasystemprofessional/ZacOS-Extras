@@ -138,6 +138,11 @@ public:
 	virtual bool goForth() { return false; }
 	/* "the number of cards", "the number of bg fields", ... */
 	virtual int count(ObjectSpec::Type type, ObjectSpec::Layer layer) = 0;
+	/* "the number of cards in bg \"details\"" (a named or ID background). */
+	virtual int countCardsInBackground(const ObjectRef &background) {
+		(void)background;
+		return 0;
+	}
 	/* selectedButton(family): the highlighted button in a card or
 	 * background family, as an object descriptor, or empty. */
 	virtual std::string selectedButton(int family, bool background) {
@@ -203,6 +208,12 @@ public:
 	virtual std::string stacksInUse() { return {}; }
 	virtual std::vector<ObjectRef> usedStacks() { return {}; }
 	virtual bool hasMenu(const std::string &name) { (void)name; return false; }
+	virtual int menuItemCount(const std::string &name) { (void)name; return 0; }
+	virtual bool hasMenuItem(const std::string &menu, const std::string &item) {
+		(void)menu; (void)item;
+		return false;
+	}
+	virtual std::string menuItems(const std::string &name) { (void)name; return {}; }
 	virtual bool hasWindow(const std::string &name) { (void)name; return false; }
 	/* "the script of stack "Home"" while another stack is in front. */
 	virtual std::string stackScript(const std::string &name) { (void)name; return {}; }
@@ -292,6 +303,15 @@ public:
 	virtual void setMenuItem(const std::string &menu, const std::string &item,
 		const std::string &property, const std::string &value) {
 		(void)menu; (void)item; (void)property; (void)value;
+	}
+	virtual void deleteMenuItem(const std::string &menu, const std::string &item) {
+		(void)menu; (void)item;
+	}
+	/* "the checkmark/menumsg/enabled/commandchar of menuItem ... of menu ...". */
+	virtual bool menuItemProperty(const std::string &menu, const std::string &item,
+		const std::string &property, std::string &value) {
+		(void)menu; (void)item; (void)property; (void)value;
+		return false;
 	}
 	/* `edit script of object`: open the object's script editor. */
 	virtual void editScript(const ObjectRef &object) { (void)object; }
@@ -565,8 +585,11 @@ public:
 	/* Evaluate an expression with no handler around it (for tests). */
 	Result evaluate(const std::string &expression);
 
-	/* lockMessages: system messages (openCard and the rest) aren't sent. */
-	bool messagesLocked() const { return m_lockMessages; }
+	/* lockMessages: system messages (openCard and the rest) aren't sent.
+	 * HyperCard's lockMessages property is application-wide, so it also
+	 * covers a card in another open stack reached while locked. */
+	static bool messagesLocked();
+	static void setMessagesLocked(bool locked);
 	/* The current handler's `it` variable while an external runs; XCMDs
 	 * ask HyperCard to evaluate expressions such as "item 1 of It". */
 	const std::string &externalIt() const { return m_externalIt; }
@@ -583,7 +606,6 @@ private:
 	std::string m_result;
 	std::string m_itemDelimiter = ",";
 	std::string m_externalIt;
-	bool m_lockMessages = false;
 	/* HyperCard's user settings, read by the Home stack's Preferences card
 	 * (handbook pages 484-492).  They are per-stack in ZacCard. */
 	int m_userLevel = 5;
@@ -619,5 +641,10 @@ std::string chunkGet(const std::string &text, ChunkType type, int from, int to, 
 /* mode: 0 into, 1 after, 2 before. */
 std::string chunkPut(const std::string &text, ChunkType type, int from, int to,
 	const std::string &value, int mode, char itemDelimiter = ',');
+/* Delete a chunk as HyperCard does: words/items/lines take one adjacent
+ * delimiter with them ("delete word 1" of `stack "path"` leaves `"path"`,
+ * and deleting a last item leaves no trailing delimiter). */
+std::string chunkDelete(const std::string &text, ChunkType type, int from, int to,
+	char itemDelimiter = ',');
 
 } // namespace zaccard::hypertalk

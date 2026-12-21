@@ -149,6 +149,12 @@ struct MockHost : Host {
 	bool startUsingResult = true;
 	std::string lastStarted, lastStopped;
 	bool lastStartThisStack = false;
+	int bgCards = 5;
+	std::string menuNamesValue = "File,Edit,Go";
+	int menuItemCountValue = 3;
+	std::string menuItemsValue;
+	std::map<std::string, std::string> menuValues;
+	bool mouseIsDown = false;
 
 	ObjectRef button() { return { ObjectRef::Kind::Button, false, cards[size_t(current)].id, 1 }; }
 	ObjectRef card(int i) { return { ObjectRef::Kind::Card, false, cards[size_t(i)].id, 0 }; }
@@ -275,7 +281,7 @@ struct MockHost : Host {
 				if (c.id != o.layerId) continue;
 				if (name == "name") value = "card \"" + c.name + "\"";
 				else if (name == "short name") value = c.name;
-				else if (name == "id") value = std::to_string(c.id);
+				else if (name == "id" || name == "short id") value = std::to_string(c.id);
 				else return false;
 				return true;
 			}
@@ -285,6 +291,10 @@ struct MockHost : Host {
 		if (o.kind == ObjectRef::Kind::Field && name == "scroll") { value = "26"; return true; }
 		if (o.kind == ObjectRef::Kind::Stack && name == "short name") { value = "Test"; return true; }
 		if (o.kind == ObjectRef::Kind::Stack && name == "name") { value = "stack \"Test\""; return true; }
+		if (o.kind == ObjectRef::Kind::Stack && name == "long name") {
+			value = "stack \":home:Desktop:Book\"";
+			return true;
+		}
 		if (o.kind == ObjectRef::Kind::Background && name == "name") { value = "bkgnd id 1"; return true; }
 		return false;
 	}
@@ -327,6 +337,29 @@ struct MockHost : Host {
 		if (t == ObjectSpec::Type::Field) return 1;
 		return current == 0 ? 1 : 0;
 	}
+	int countCardsInBackground(const ObjectRef &) override { return bgCards; }
+	std::string menuNames() override { return menuNamesValue; }
+	int menuItemCount(const std::string &) override { return menuItemCountValue; }
+	std::string menuItems(const std::string &) override { return menuItemsValue; }
+	bool hasMenuItem(const std::string &menu, const std::string &item) override {
+		const std::string prefix = menu + "|" + item + "|";
+		for (const auto &entry : menuValues) {
+			if (entry.first.rfind(prefix, 0) == 0) return true;
+		}
+		return false;
+	}
+	bool menuItemProperty(const std::string &menu, const std::string &item,
+			const std::string &property, std::string &value) override {
+		auto it = menuValues.find(menu + "|" + item + "|" + property);
+		if (it == menuValues.end()) return false;
+		value = it->second;
+		return true;
+	}
+	void setMenuItem(const std::string &menu, const std::string &item,
+			const std::string &property, const std::string &value) override {
+		menuValues[menu + "|" + item + "|" + property] = value;
+	}
+	bool mouseDown() override { return mouseIsDown; }
 	std::string answer(const std::string &p, const std::vector<std::string> &b) override {
 		lastAnswer = p;
 		answerButtons = b;
@@ -721,6 +754,16 @@ static void testChunks() {
 	CHECK_EQ(chunkPut("", ChunkType::Item, 3, 3, "X", 0), ",,X");
 	CHECK_EQ(chunkPut("one two", ChunkType::Word, 1, 1, "zero ", 2), "zero one two");
 	CHECK_EQ(chunkPut("one two", ChunkType::Word, 2, 2, "!", 1), "one two!");
+	CHECK_EQ(chunkDelete("one two three", ChunkType::Word, 2, 2), "one three");
+	CHECK_EQ(chunkDelete("one two three", ChunkType::Word, 3, 3), "one two");
+	CHECK_EQ(chunkDelete("stack \":home:Desktop:Book\"", ChunkType::Word, 1, 1),
+		"\":home:Desktop:Book\"");
+	CHECK_EQ(chunkDelete("a,b,c", ChunkType::Item, 1, 1), "b,c");
+	CHECK_EQ(chunkDelete("a,b,c", ChunkType::Item, 2, 2), "a,c");
+	CHECK_EQ(chunkDelete("a,b,c", ChunkType::Item, 3, 3), "a,b");
+	CHECK_EQ(chunkDelete("a\rb\rc", ChunkType::Line, 2, 2), "a\rc");
+	CHECK_EQ(chunkDelete("a\rb\rc", ChunkType::Line, 3, 3), "a\rb");
+	CHECK_EQ(chunkPut("a,b,c", ChunkType::Item, 2, 2, "", 0), "a,,c");
 }
 
 static void testExpressions() {
@@ -1960,6 +2003,94 @@ static void testLibraryStacks() {
 	CHECK_EQ(host.msg, "one two");
 }
 
+static void testExpandedBooksLanguage() {
+	MockHost host;
+	Engine e(host);
+	host.engine = &e;
+
+	/* getStackPath's word/char/item deletes leave no quote or colon behind. */
+	host.stackScript =
+		"on pathTest\r"
+		"  get long name of this stack\r"
+		"  delete word 1 of it\r"
+		"  delete char 1 of it\r"
+		"  delete last char of it\r"
+		"  set itemdelimiter to \":\"\r"
+		"  delete last item of it\r"
+		"  set itemdelimiter to \",\"\r"
+		"  put it & \":\" into msg\r"
+		"end pathTest\r"
+		"on sortItems\r"
+		"  put \"3,1,2\" into x\r"
+		"  sort items of x numeric\r"
+		"  put x into msg\r"
+		"end sortItems\r"
+		"on sortLines\r"
+		"  put \"a\" & return & \"b\" into x\r"
+		"  sort x descending\r"
+		"  put x into msg\r"
+		"end sortLines\r"
+		"on idTest\r"
+		"  put short id of this cd into msg\r"
+		"end idTest\r"
+		"on windowVar\r"
+		"  put \"window W1\" into what\r"
+		"  set visible of what to true\r"
+		"end windowVar\r"
+		"on putMenuItems\r"
+		"  put menu \"Books\" into msg\r"
+		"end putMenuItems";
+	Result r = e.send(host.stack(), "pathTest");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, ":home:Desktop:");
+	r = e.send(host.stack(), "sortItems");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "1,2,3");
+	r = e.send(host.stack(), "sortLines");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "b\ra");
+	r = e.send(host.stack(), "idTest");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "101");
+	r = e.send(host.stack(), "windowVar");
+	CHECK(r.ok);
+	CHECK_EQ(host.shownWindow, "W1");
+	CHECK_EQ(eval(e, "the short id of this card"), "101");
+	CHECK_EQ(eval(e, "number of cards in bg \"details\""), "5");
+	CHECK_EQ(eval(e, "number of menus"), "3");
+	CHECK_EQ(eval(e, "number of menuitems in menu \"Books\""), "3");
+	host.menuItemsValue = "Tool Palette\r-\rLarge Print";
+	r = e.send(host.stack(), "putMenuItems");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "Tool Palette\r-\rLarge Print");
+
+	host.menuValues["books|Tool Palette|checkmark"] = "true";
+	host.menuValues["books|Tool Palette|enabled"] = "true";
+	CHECK_EQ(eval(e, "checkmark of menuitem \"Tool Palette\" of menu \"books\""), "true");
+	CHECK_EQ(eval(e, "the checkmark of menuitem \"Tool Palette\" of menu \"books\""), "true");
+	CHECK_EQ(eval(e, "there is a menuitem \"Tool Palette\" of menu \"books\""), "true");
+	CHECK_EQ(eval(e, "there is no menuitem \"Large Print\" of menu \"books\""), "true");
+	CHECK_EQ(eval(e, "enabled of menuitem \"Tool Palette\" of menu \"books\""), "true");
+
+	host.windowProps["rect"] = "1,2,3,4";
+	CHECK_EQ(eval(e, "rect of window \"W1\""), "1,2,3,4");
+	CHECK_EQ(eval(e, "mouse()"), "up");
+	host.mouseIsDown = true;
+	CHECK_EQ(eval(e, "mouse()"), "down");
+	host.mouseIsDown = false;
+	CHECK(!eval(e, "heapspace()").empty());
+	CHECK_EQ(eval(e, "cd fld \"Notes\" in cd 1"), "alpha beta");
+
+	/* lockMessages is HyperCard's application-wide property. */
+	Engine other(host);
+	r = e.runMessageBox("set lockmessages to true");
+	CHECK(r.ok);
+	CHECK(Engine::messagesLocked());
+	CHECK_EQ(other.evaluate("the lockmessages").value, "true");
+	e.runMessageBox("set lockmessages to false");
+	CHECK(!Engine::messagesLocked());
+}
+
 static void testConvertCommand() {
 	MockHost host;
 	Engine e(host);
@@ -2115,6 +2246,7 @@ int main() {
 	testMouseClickAndPicture();
 	testTextWindowVisibleHelper();
 	testLibraryStacks();
+	testExpandedBooksLanguage();
 	testConvertCommand();
 	testTextFileStreams();
 	if (failures) {

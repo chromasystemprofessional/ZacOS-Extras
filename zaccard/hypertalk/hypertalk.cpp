@@ -494,6 +494,36 @@ std::string chunkPut(const std::string &text, ChunkType type, int from, int to,
 	return base.substr(0, start) + value + base.substr(end);
 }
 
+std::string chunkDelete(const std::string &text, ChunkType type, int from, int to,
+		char delimiter) {
+	const auto ranges = chunkRanges(text, type, delimiter);
+	const int count = int(ranges.size());
+	if (count <= 0 || from < 1 || from > count) {
+		return text;
+	}
+	if (to < from) to = from;
+	if (to > count) to = count;
+	size_t start = ranges[size_t(from - 1)].first;
+	size_t end = ranges[size_t(to - 1)].second;
+	if (type == ChunkType::Char) {
+		return text.substr(0, start) + text.substr(end);
+	}
+	const auto separator = [&](char c) {
+		if (type == ChunkType::Item) return c == delimiter;
+		if (type == ChunkType::Line) return c == '\r' || c == '\n';
+		return isWordSpace(c);
+	};
+	/* Removing a chunk also removes the delimiter that joined it to its
+	 * neighbour, so getStackPath's delete word/delete last item leaves the
+	 * path without a stray leading quote or trailing colon. */
+	if (end < text.size() && separator(text[end])) {
+		end++;
+	} else if (start > 0 && separator(text[start - 1])) {
+		start--;
+	}
+	return text.substr(0, start) + text.substr(end);
+}
+
 std::string ObjectRef::key() const {
 	return std::to_string(stackWindow) + ":" + std::to_string(int(kind))
 		+ (backgroundPart ? "b" : "c") + std::to_string(layerId) + ":"
@@ -1484,7 +1514,8 @@ struct Engine::Impl {
 			if (!c.atEnd()) out.menu = expression(c, frame);
 			if (c.accept("with")) {
 				/* "with menuMsgs messages": the compact form Home uses. */
-				c.accept("menumsgs");
+				c.accept("menumsgs") || c.accept("menumessages")
+					|| c.accept("menumsg") || c.accept("menumessage");
 				if (!c.atEnd()) out.menuMessages = expression(c, frame);
 				while (!c.atEnd()) c.take();
 			}
@@ -1652,8 +1683,9 @@ struct Engine::Impl {
 			}
 		}
 		/* An owner may be a card, background or stack ("this" and "the"
-		 * included); the host checks that the combination is sensible. */
-		if (c.is("of") && c.peek(1)) {
+		 * included); the host checks that the combination is sensible.
+		 * HyperCard also writes "go cd id t in stack BName". */
+		if ((c.is("of") || c.is("in")) && c.peek(1)) {
 			const std::string w = c.peek(1)->lower;
 			ObjectSpec::Type ownerType;
 			bool startsOwner = w == "this" || w == "the" || w == "me" || w == "target"
@@ -1926,6 +1958,14 @@ struct Engine::Impl {
 				const std::string name = c.atEnd() ? std::string() : expression(c, f);
 				return boolean(host.hasMenu(name) != negate);
 			}
+			if (c.accept("menuitem")) {
+				const std::string item = expression(c, f);
+				c.expect("of", "Expected \"of\" after menuItem.");
+				c.accept("the");
+				c.accept("menu");
+				const std::string menu = expression(c, f);
+				return boolean(host.hasMenuItem(menu, item) != negate);
+			}
 			if (c.accept("window")) {
 				const std::string name = c.atEnd() ? std::string() : expression(c, f);
 				return boolean(host.hasWindow(name) != negate);
@@ -1977,11 +2017,19 @@ struct Engine::Impl {
 		if (w == "the" && c.peek(1)) {
 			return theExpression(c, f);
 		}
+		/* "put menu \"Books\" into hadBooks": the menu's items, one per line. */
+		if (w == "menu" && c.peek(1) && (c.peek(1)->kind == Token::String
+				|| c.peek(1)->kind == Token::Word)) {
+			c.pos++;
+			const std::string menu = expression(c, f);
+			return host.menuItems(menu);
+		}
 		/* HyperCard lets a script drop "the": "short name of this cd",
 		 * "visible of bg fld ...". */
-		if ((w == "short" || w == "long" || w == "abbr" || w == "abbreviated") &&
-				c.is("name", 1) && c.is("of", 2)) {
-			const std::string prop = (w == "abbreviated" ? "abbr" : w) + std::string(" name");
+		if ((w == "short" || w == "long" || w == "abbr" || w == "abbreviated")
+				&& (c.is("name", 1) || c.is("id", 1)) && c.is("of", 2)) {
+			const std::string modifier = w == "abbreviated" ? "abbr" : w;
+			const std::string prop = modifier + " " + c.peek(1)->lower;
 			c.pos += 3;
 			ObjectRef ref;
 			objectReference(c, f, ref, true);
@@ -1991,9 +2039,25 @@ struct Engine::Impl {
 			}
 			return value;
 		}
+		/* "return checkmark of menuitem what of menu \"books\"": HyperCard
+		 * lets menu item properties drop the leading "the". */
+		if (c.isAny({ "checkmark", "enabled", "menumsg", "menumessage", "commandchar",
+				"cmdchar", "name" }) && c.is("of", 1)) {
+			const size_t start = c.pos;
+			const std::string prop = w;
+			c.pos += 2;
+			std::string item, menu, value;
+			if (menuItemBody(c, f, item, menu)
+					&& host.menuItemProperty(menu, item, prop, value)) {
+				return value;
+			}
+			c.pos = start;
+		}
 		/* "width of cd window": Home's drag handler keeps the new button
 		 * inside the card window. */
-		if ((w == "width" || w == "height" || w == "loc" || w == "location") && c.is("of", 1)) {
+		if ((w == "width" || w == "height" || w == "loc" || w == "location"
+				|| w == "left" || w == "top" || w == "right" || w == "bottom")
+				&& c.is("of", 1)) {
 			size_t at = 2;
 			if (c.is("the", at)) at++;
 			if (c.isAny({ "cd", "card" }, int(at)) && c.is("window", int(at) + 1)) {
@@ -2003,10 +2067,40 @@ struct Engine::Impl {
 				ObjectSpec spec;
 				spec.type = ObjectSpec::Type::Stack;
 				if (!host.resolve(spec, stack)) fail("No such stack.");
-				std::string value;
-				if (!host.property(stack, w, value)) fail("ZacCard can't get the " + w + " of the window.");
-				return value;
+				if (w == "width" || w == "height") {
+					std::string value;
+					if (!host.property(stack, w, value)) fail("ZacCard can't get the " + w + " of the window.");
+					return value;
+				}
+				const std::string location = host.windowLocation();
+				const size_t comma = location.find(',');
+				double px = 0, py = 0;
+				if (comma == std::string::npos || !toNumber(location.substr(0, comma), px)
+						|| !toNumber(location.substr(comma + 1), py)) {
+					fail("ZacCard can't get the " + w + " of the window.");
+				}
+				std::string widthText, heightText;
+				double width = 0, height = 0;
+				host.property(stack, "width", widthText);
+				host.property(stack, "height", heightText);
+				toNumber(widthText, width);
+				toNumber(heightText, height);
+				if (w == "left") return std::to_string(int(px));
+				if (w == "top") return std::to_string(int(py));
+				if (w == "right") return std::to_string(int(px) + int(width));
+				return std::to_string(int(py) + int(height));
 			}
+		}
+		if (c.is("of", 1) && c.is("window", 2)
+				&& (w == "rect" || w == "rectangle" || w == "loc" || w == "location"
+					|| w == "visible" || w == "scroll" || w == "scale" || w == "zoom"
+					|| w == "dithering" || w == "globalrect" || w == "globalloc")) {
+			c.pos += 3;
+			const std::string window = concatenation(c, f);
+			if (w == "visible") return boolean(host.windowVisible(window));
+			std::string value;
+			if (host.windowProperty(window, w, value)) return value;
+			fail("ZacCard can't get the " + w + " of that window yet.");
 		}
 		if (w == "visible" && c.is("of", 1) && c.is("window", 2)) {
 			c.pos += 3;
@@ -2027,6 +2121,7 @@ struct Engine::Impl {
 					|| c.peek(2)->lower == "fields" || c.peek(2)->lower == "flds"
 					|| c.peek(2)->lower == "backgrounds" || c.peek(2)->lower == "bkgnds"
 					|| c.peek(2)->lower == "bgs" || c.peek(2)->lower == "this"
+					|| c.peek(2)->lower == "menus" || c.peek(2)->lower == "menuitems"
 					|| c.peek(2)->lower == "chars" || c.peek(2)->lower == "characters"
 					|| c.peek(2)->lower == "words" || c.peek(2)->lower == "items"
 					|| c.peek(2)->lower == "lines")) {
@@ -2170,6 +2265,17 @@ struct Engine::Impl {
 				const std::string name = factor(c, f);
 				return host.stackScript(name);
 			}
+			{
+				const size_t start = c.pos;
+				std::string item, menu, value;
+				if (menuItemBody(c, f, item, menu)) {
+					if (!host.menuItemProperty(menu, item, prop, value)) {
+						fail("No such menuItem " + quoted(item) + " of menu " + quoted(menu) + ".");
+					}
+					return value;
+				}
+				c.pos = start;
+			}
 			ObjectRef ref;
 			objectReference(c, f, ref, true);
 			std::string value;
@@ -2223,10 +2329,22 @@ struct Engine::Impl {
 		}
 		if (w == "cards" || w == "cds") {
 			if (c.accept("in") || c.accept("of")) {
-				c.accept("this");
-				if (c.isAny({ "background", "bkgnd", "bg" })) {
-					c.pos++;
-					return std::to_string(host.count(ObjectSpec::Type::Card, ObjectSpec::Layer::Background));
+				if (c.accept("this")) {
+					if (c.isAny({ "background", "bkgnd", "bg" })) {
+						c.pos++;
+						return std::to_string(host.count(ObjectSpec::Type::Card, ObjectSpec::Layer::Background));
+					}
+					c.accept("stack");
+					return std::to_string(host.count(ObjectSpec::Type::Card, ObjectSpec::Layer::Unspecified));
+				}
+				if (!c.is("stack")) {
+					const size_t start = c.pos;
+					ObjectRef background;
+					if (objectReference(c, f, background, false)
+							&& background.kind == ObjectRef::Kind::Background) {
+						return std::to_string(host.countCardsInBackground(background));
+					}
+					c.pos = start;
 				}
 				c.accept("stack");
 			}
@@ -2238,6 +2356,19 @@ struct Engine::Impl {
 				c.accept("stack");
 			}
 			return std::to_string(host.count(ObjectSpec::Type::Background, ObjectSpec::Layer::Unspecified));
+		}
+		if (w == "menus") {
+			const std::string menus = host.menuNames();
+			return std::to_string(menus.empty() ? 0
+				: std::count(menus.begin(), menus.end(), ',') + 1);
+		}
+		if (w == "menuitems") {
+			if (c.accept("in") || c.accept("of")) {
+				c.accept("the");
+				c.accept("menu");
+				return std::to_string(host.menuItemCount(expression(c, f)));
+			}
+			return "0";
 		}
 		fail("ZacCard can't count " + quoted(w) + " yet.");
 	}
@@ -2308,7 +2439,7 @@ struct Engine::Impl {
 		if (prop == "windows") return host.openWindows();
 		if (prop == "stacks") return host.openStacks();
 		if (prop == "stacksinuse") return host.stacksInUse();
-		if (prop == "lockmessages") return boolean(e.m_lockMessages);
+		if (prop == "lockmessages") return boolean(messagesLocked());
 		if (prop == "lockscreen") return "false";
 		if (prop == "mouse") return host.mouseDown() ? "down" : "up";
 		if (prop == "mouseclick") return boolean(mouseClick(f));
@@ -2379,6 +2510,8 @@ struct Engine::Impl {
 			return values;
 		};
 		if (name == "mouseclick") return boolean(mouseClick(f));
+		if (name == "mouse") return host.mouseDown() ? "down" : "up";
+		if (name == "heapspace" || name == "stackspace") return std::to_string(16 * 1024 * 1024);
 		if (name == "selectedbutton") return host.selectedButton(int(num(0)), false);
 		if (name == "destination") return host.destination();
 		if (name == "fontexists") return boolean(host.fontExists(arg(0), arg(1)));
@@ -2994,15 +3127,62 @@ struct Engine::Impl {
 			return Flow::Normal;
 		}
 		if (name == "sort") {
-			c.accept("cards") || c.accept("card") || c.accept("cds") || c.accept("cd");
-			int backgroundId = 0;
-			if (c.accept("of") || c.accept("in")) {
-				c.accept("this");
-				if (c.accept("background") || c.accept("bkgnd") || c.accept("bg")) {
-					ObjectRef bg = host.parent(host.thisCard());
-					backgroundId = bg.layerId;
+			if (c.isAny({ "cards", "card", "cds", "cd" })) {
+				c.accept("cards") || c.accept("card") || c.accept("cds") || c.accept("cd");
+				int backgroundId = 0;
+				if (c.accept("of") || c.accept("in")) {
+					c.accept("this");
+					if (c.accept("background") || c.accept("bkgnd") || c.accept("bg")) {
+						ObjectRef bg = host.parent(host.thisCard());
+						backgroundId = bg.layerId;
+					}
 				}
+				bool ascending = true;
+				bool numeric = false;
+				while (c.isAny({ "ascending", "descending", "text", "numeric", "international", "datetime" })) {
+					const std::string w = c.take().lower;
+					if (w == "descending") ascending = false;
+					else if (w == "numeric") numeric = true;
+				}
+				std::string field;
+				if (c.accept("by")) {
+					if (c.accept("background") || c.accept("bkgnd") || c.accept("bg")
+							|| c.accept("card") || c.accept("cd")) {
+						c.accept("field") || c.accept("fld");
+					} else {
+						c.accept("field") || c.accept("fld");
+					}
+					field = expression(c, f);
+				}
+				while (c.isAny({ "ascending", "descending", "text", "numeric", "international", "datetime" })) {
+					const std::string w = c.take().lower;
+					if (w == "descending") ascending = false;
+					else if (w == "numeric") numeric = true;
+				}
+				endOfCommand(c, name);
+				host.sortCards(field, ascending, numeric, backgroundId);
+				return Flow::Normal;
 			}
+			/* "sort books", "sort items of cs numeric", "sort lines of list":
+			 * sort a container's lines (the default) or another chunk type. */
+			ChunkType chunk = ChunkType::Line;
+			if (c.isAny({ "lines", "line" })) {
+				c.take();
+				c.expect("of", "Expected \"of\" after sort lines.");
+			} else if (c.isAny({ "items", "item" })) {
+				chunk = ChunkType::Item;
+				c.take();
+				c.expect("of", "Expected \"of\" after sort items.");
+			} else if (c.isAny({ "words", "word" })) {
+				chunk = ChunkType::Word;
+				c.take();
+				c.expect("of", "Expected \"of\" after sort words.");
+			} else if (c.isAny({ "chars", "char", "characters", "character" })) {
+				chunk = ChunkType::Char;
+				c.take();
+				c.expect("of", "Expected \"of\" after sort characters.");
+			}
+			const Container target = container(c, f);
 			bool ascending = true;
 			bool numeric = false;
 			while (c.isAny({ "ascending", "descending", "text", "numeric", "international", "datetime" })) {
@@ -3010,23 +3190,53 @@ struct Engine::Impl {
 				if (w == "descending") ascending = false;
 				else if (w == "numeric") numeric = true;
 			}
-			std::string field;
-			if (c.accept("by")) {
-				if (c.accept("background") || c.accept("bkgnd") || c.accept("bg")
-						|| c.accept("card") || c.accept("cd")) {
-					c.accept("field") || c.accept("fld");
-				} else {
-					c.accept("field") || c.accept("fld");
-				}
-				field = expression(c, f);
-			}
-			while (c.isAny({ "ascending", "descending", "text", "numeric", "international", "datetime" })) {
-				const std::string w = c.take().lower;
-				if (w == "descending") ascending = false;
-				else if (w == "numeric") numeric = true;
-			}
 			endOfCommand(c, name);
-			host.sortCards(field, ascending, numeric, backgroundId);
+			const std::string text = containerValue(target, f);
+			if (text.empty()) return Flow::Normal;
+			const char sep = chunk == ChunkType::Item ? delimiter() : '\r';
+			std::vector<std::string> parts;
+			if (chunk == ChunkType::Char) {
+				for (char ch : text) parts.emplace_back(1, ch);
+			} else if (chunk == ChunkType::Word) {
+				const auto ranges = chunkRanges(text, chunk, delimiter());
+				for (const auto &range : ranges) parts.push_back(text.substr(range.first, range.second - range.first));
+			} else {
+				const bool trailing = text.back() == sep;
+				size_t start = 0;
+				for (size_t i = 0; i <= text.size(); i++) {
+					if (i != text.size() && text[i] != sep) continue;
+					if (i == text.size() && start == text.size() && trailing) break;
+					parts.push_back(text.substr(start, i - start));
+					start = i + 1;
+				}
+			}
+			const auto less = [&](const std::string &a, const std::string &b) {
+				if (numeric) {
+					double x = 0, y = 0;
+					const bool nx = toNumber(a, x), ny = toNumber(b, y);
+					if (nx && ny) return ascending ? x < y : x > y;
+					if (nx != ny) return nx;
+				}
+				const int order = lower(a).compare(lower(b));
+				return ascending ? order < 0 : order > 0;
+			};
+			std::stable_sort(parts.begin(), parts.end(), less);
+			std::string sorted;
+			if (chunk == ChunkType::Word) {
+				for (const std::string &part : parts) {
+					if (!sorted.empty()) sorted += ' ';
+					sorted += part;
+				}
+			} else if (chunk == ChunkType::Char) {
+				for (const std::string &part : parts) sorted += part;
+			} else {
+				for (size_t i = 0; i < parts.size(); i++) {
+					if (i) sorted += sep;
+					sorted += parts[i];
+				}
+				if (!text.empty() && text.back() == sep) sorted += sep;
+			}
+			store(target, f, sorted, 0);
 			return Flow::Normal;
 		}
 		if (name == "save") {
@@ -3103,6 +3313,16 @@ struct Engine::Impl {
 				return Flow::Normal;
 			}
 			if (name == "delete") {
+				if (c.accept("menuitem")) {
+					const std::string item = expression(c, f);
+					if (!c.accept("of")) c.accept("from");
+					c.accept("the");
+					c.accept("menu");
+					const std::string menu = expression(c, f);
+					endOfCommand(c, name);
+					host.deleteMenuItem(menu, item);
+					return Flow::Normal;
+				}
 				/* "delete last char of theText": the handbook's
 				 * Delete command, page 420. */
 				ChunkSpec spec;
@@ -3123,7 +3343,7 @@ struct Engine::Impl {
 					if (count <= 0 || from < 1 || from > count) return Flow::Normal;
 					if (to > count) to = count;
 					if (to < from) to = from;
-					store(k, f, chunkPut(text, spec.type, from, to, "", 0, delimiter()), 0);
+					store(k, f, chunkDelete(text, spec.type, from, to, delimiter()), 0);
 					return Flow::Normal;
 				}
 				/* `delete [card|background] button|field ...`: remove the
@@ -4218,24 +4438,45 @@ struct Engine::Impl {
 			host.showMessageBox(truth(value));
 			return;
 		}
-		if (c.is("of") && c.is("window", 1)) {
-			c.pos += 2;
-			const std::string window = expression(c, f);
-			c.expect("to", "Can't understand arguments of command set.");
-			const std::string value = expression(c, f);
-			std::string full = value;
-			while (c.accept(",")) full += "," + expression(c, f);
-			endOfCommand(c, "set");
-			if (prop == "visible") {
-				if (truth(full)) host.showWindow(window);
-				else host.hideWindow(window);
+		if (c.is("of")) {
+			const size_t beforeOf = c.pos;
+			c.pos++;
+			std::string window;
+			bool isWindow = false;
+			if (c.accept("window")) {
+				window = c.atEnd() ? std::string() : expression(c, f);
+				isWindow = true;
+			} else if (c.peek() && c.peek()->kind == Token::Word) {
+				const std::string *held = variable(f, c.peek()->lower, false);
+				if (held && held->rfind("window ", 0) == 0) {
+					Cursor inner{ tokenize(*held) };
+					if (inner.accept("window") && !inner.atEnd()) {
+						window = expression(inner, f);
+						if (inner.atEnd()) {
+							isWindow = true;
+							c.pos++;
+						}
+					}
+				}
+			}
+			if (isWindow) {
+				c.expect("to", "Can't understand arguments of command set.");
+				const std::string value = expression(c, f);
+				std::string full = value;
+				while (c.accept(",")) full += "," + expression(c, f);
+				endOfCommand(c, "set");
+				if (prop == "visible") {
+					if (truth(full)) host.showWindow(window);
+					else host.hideWindow(window);
+					return;
+				}
+				std::string error;
+				if (!host.setWindowProperty(window, prop, full, error)) {
+					fail(error.empty() ? "No such window." : error);
+				}
 				return;
 			}
-			std::string error;
-			if (!host.setWindowProperty(window, prop, full, error)) {
-				fail(error.empty() ? "No such window." : error);
-			}
-			return;
+			c.pos = beforeOf;
 		}
 		ObjectRef ref;
 		const bool ofObject = c.accept("of");
@@ -4247,7 +4488,7 @@ struct Engine::Impl {
 		while (c.accept(",")) full += "," + expression(c, f);
 		endOfCommand(c, "set");
 		if (!ofObject) {
-			if (prop == "lockmessages") { e.m_lockMessages = truth(full); return; }
+			if (prop == "lockmessages") { setMessagesLocked(truth(full)); return; }
 			if (prop == "itemdelimiter") { e.m_itemDelimiter = full.empty() ? "," : full.substr(0, 1); return; }
 			if (prop == "userlevel") {
 				double n = 0;
@@ -4288,6 +4529,16 @@ struct Engine::Impl {
 };
 
 /* ---- Engine ---- */
+
+static bool s_lockMessages = false;
+
+bool Engine::messagesLocked() {
+	return s_lockMessages;
+}
+
+void Engine::setMessagesLocked(bool locked) {
+	s_lockMessages = locked;
+}
 
 Engine::Engine(Host &host) : m_host(host) {}
 Engine::~Engine() = default;

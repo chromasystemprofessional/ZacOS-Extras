@@ -183,6 +183,18 @@ QStringList menuMessageList(const std::string &messages) {
 	return text.split(',', Qt::KeepEmptyParts);
 }
 
+/* HyperCard's "put items into menu" takes one item per line, while compact
+ * forms use commas; match whichever the script supplied. */
+QStringList menuItemList(const std::string &items) {
+	QString text = toQString(items);
+	if (text.contains('\r') || text.contains('\n')) {
+		text.replace("\r\n", "\n");
+		text.replace('\r', '\n');
+		return text.split('\n', Qt::KeepEmptyParts);
+	}
+	return text.split(',', Qt::KeepEmptyParts);
+}
+
 /* HyperTalk window rectangles are left,top,right,bottom. */
 bool parsePictureRect(const std::string &text, QRect &out) {
 	std::vector<int> v;
@@ -341,6 +353,8 @@ QString hostDestinationPath(const QString &name) {
 } // namespace
 
 static std::string xcmdVolumeRoot(const QString &path);
+static QAction *findMenuItemAction(QMenuBar *bar, const std::string &menuName,
+	const std::string &item);
 
 bool ZacCardWindow::scriptsEnabled = true;
 
@@ -546,6 +560,14 @@ ZacCardWindow::ZacCardWindow(const QString &path, std::unique_ptr<Stack> stack, 
 }
 
 ZacCardWindow::~ZacCardWindow() {
+	/* Palette widgets are QObject children and are deleted by QWidget after
+	 * this object's members; disconnect their destroyed callbacks first so
+	 * they don't look in m_customPalettes after it is gone. */
+	for (auto &entry : m_customPalettes) {
+		if (entry.second.widget) {
+			QObject::disconnect(entry.second.widget, nullptr, this, nullptr);
+		}
+	}
 	closeAllPictureWindows();
 	s_windows.erase(std::remove(s_windows.begin(), s_windows.end(), this), s_windows.end());
 	s_inUse.erase(std::remove(s_inUse.begin(), s_inUse.end(), this), s_inUse.end());
@@ -3071,7 +3093,10 @@ bool ZacCardWindow::property(const ObjectRef &o, const std::string &rawName, std
 		if (name == "name" || name == "abbr name") value = named;
 		else if (name == "short name") value = c.name.empty() ? "card id " + std::to_string(c.id) : c.name;
 		else if (name == "long name") value = named + " of stack " + quote(macPath(m_path));
-		else if (name == "id") value = std::to_string(c.id);
+		else if (name == "id" || name == "short id") value = std::to_string(c.id);
+		else if (name == "abbr id" || name == "abbreviated id") value = "card id " + std::to_string(c.id);
+		else if (name == "long id") value = "card id " + std::to_string(c.id)
+			+ " of stack " + quote(macPath(m_path));
 		else if (name == "number") value = std::to_string(i + 1);
 		else if (name == "marked") value = c.marked ? "true" : "false";
 		else if (name == "script") value = c.script;
@@ -3089,7 +3114,10 @@ bool ZacCardWindow::property(const ObjectRef &o, const std::string &rawName, std
 		if (name == "name" || name == "abbr name") value = named;
 		else if (name == "short name") value = bg->name.empty() ? named : bg->name;
 		else if (name == "long name") value = named + " of stack " + quote(macPath(m_path));
-		else if (name == "id") value = std::to_string(bg->id);
+		else if (name == "id" || name == "short id") value = std::to_string(bg->id);
+		else if (name == "abbr id" || name == "abbreviated id") value = "bkgnd id " + std::to_string(bg->id);
+		else if (name == "long id") value = "bkgnd id " + std::to_string(bg->id)
+			+ " of stack " + quote(macPath(m_path));
 		else if (name == "number") {
 			for (size_t i = 0; i < m_stack->backgrounds.size(); i++) {
 				if (m_stack->backgrounds[i].id == bg->id) value = std::to_string(i + 1);
@@ -3111,7 +3139,10 @@ bool ZacCardWindow::property(const ObjectRef &o, const std::string &rawName, std
 		if (name == "name" || name == "abbr name") value = named;
 		else if (name == "short name") value = p->name.empty() ? named : p->name;
 		else if (name == "long name") value = named + " of card id " + std::to_string(context.id) + " of stack " + quote(macPath(m_path));
-		else if (name == "id") value = std::to_string(p->id);
+		else if (name == "id" || name == "short id") value = std::to_string(p->id);
+		else if (name == "abbr id" || name == "abbreviated id") value = kind + " id " + std::to_string(p->id);
+		else if (name == "long id") value = kind + " id " + std::to_string(p->id)
+			+ " of card id " + std::to_string(context.id) + " of stack " + quote(macPath(m_path));
 		else if (name == "number") {
 			int n = 0;
 			for (const Part &q : layer->parts) {
@@ -3333,6 +3364,7 @@ bool ZacCardWindow::setProperty(const ObjectRef &o, const std::string &rawName, 
 		bool b = false;
 		if (!parseBool(value, b)) { error = "Expected true or false here."; return false; }
 		if (name == "showpict") { bg->showPict = b; touch(); refresh(); return true; }
+		if (name == "dontsearch") { bg->dontSearch = b; touch(); refresh(); return true; }
 		error = "ZacCard can't set the " + rawName + " of a background yet.";
 		return false;
 	}
@@ -3706,7 +3738,7 @@ void ZacCardWindow::setMenu(const std::string &name, const std::string &items,
 	}
 	if (!m_stackMenu) return;
 	m_stackMenu->clear();
-	const QStringList itemList = toQString(items).split(',', Qt::KeepEmptyParts);
+	const QStringList itemList = menuItemList(items);
 	const QStringList messageList = menuMessageList(messages);
 	for (int i = 0; i < itemList.size(); i++) {
 		const QString item = itemList[i].trimmed();
@@ -3727,7 +3759,7 @@ void ZacCardWindow::putMenu(const std::string &name, const std::string &items, i
 		createMenu(name);
 	}
 	if (!m_stackMenu) return;
-	const QStringList itemList = toQString(items).split(',', Qt::KeepEmptyParts);
+	const QStringList itemList = menuItemList(items);
 	const QStringList messageList = menuMessageList(messages);
 	for (int i = 0; i < itemList.size(); i++) {
 		const QString item = itemList[i].trimmed();
@@ -3999,6 +4031,36 @@ bool ZacCardWindow::hasMenu(const std::string &name) {
 	return false;
 }
 
+int ZacCardWindow::menuItemCount(const std::string &name) {
+	const QString wanted = toQString(name);
+	for (QAction *top : menuBar()->actions()) {
+		if (!top->menu() || top->text().compare(wanted, Qt::CaseInsensitive) != 0) continue;
+		int count = 0;
+		for (QAction *action : top->menu()->actions()) {
+			if (!action->isSeparator()) count++;
+		}
+		return count;
+	}
+	return 0;
+}
+
+bool ZacCardWindow::hasMenuItem(const std::string &menu, const std::string &item) {
+	return findMenuItemAction(menuBar(), menu, item) != nullptr;
+}
+
+std::string ZacCardWindow::menuItems(const std::string &name) {
+	const QString wanted = toQString(name);
+	for (QAction *top : menuBar()->actions()) {
+		if (!top->menu() || top->text().compare(wanted, Qt::CaseInsensitive) != 0) continue;
+		QStringList items;
+		for (QAction *action : top->menu()->actions()) {
+			items << (action->isSeparator() ? QStringLiteral("-") : action->text());
+		}
+		return fromQString(items.join('\r'));
+	}
+	return {};
+}
+
 bool ZacCardWindow::hasWindow(const std::string &name) {
 	const QString wanted = toQString(name);
 	if (findPictureWindow(name)) return true;
@@ -4045,49 +4107,98 @@ bool ZacCardWindow::fontExists(const std::string &name, const std::string &size)
 	return QFontDatabase::hasFamily(CardRenderer::fontFamily(name));
 }
 
-void ZacCardWindow::setMenuItem(const std::string &menuName, const std::string &item,
-		const std::string &property, const std::string &value) {
-	for (QAction *top : menuBar()->actions()) {
-		if (!top->menu() || top->text().compare(toQString(menuName), Qt::CaseInsensitive) != 0) continue;
-		QAction *action = nullptr;
+static QAction *findMenuItemAction(QMenuBar *bar, const std::string &menuName,
+		const std::string &item) {
+	const QString wantedMenu = toQString(menuName);
+	double number = 0;
+	const bool numeric = toNumber(item, number) && number >= 1 && number <= 100000
+		&& number == std::floor(number);
+	for (QAction *top : bar->actions()) {
+		if (!top->menu() || top->text().compare(wantedMenu, Qt::CaseInsensitive) != 0) continue;
 		if (item == "__last__" || item == "__first__" || item == "__middle__") {
 			std::vector<QAction *> items;
 			for (QAction *candidate : top->menu()->actions()) {
 				if (!candidate->isSeparator()) items.push_back(candidate);
 			}
-			if (items.empty()) return;
-			if (item == "__last__") action = items.back();
-			else if (item == "__first__") action = items.front();
-			else action = items[items.size() / 2];
-		} else {
-			for (QAction *candidate : top->menu()->actions()) {
-				if (!candidate->isSeparator()
-						&& candidate->text().compare(toQString(item), Qt::CaseInsensitive) == 0) {
-					action = candidate;
-					break;
-				}
+			if (items.empty()) return nullptr;
+			if (item == "__last__") return items.back();
+			if (item == "__first__") return items.front();
+			return items[items.size() / 2];
+		}
+		const QString wantedItem = toQString(item);
+		int seen = 0;
+		for (QAction *candidate : top->menu()->actions()) {
+			if (candidate->isSeparator()) continue;
+			if (numeric) {
+				if (++seen == int(number)) return candidate;
+			} else if (candidate->text().compare(wantedItem, Qt::CaseInsensitive) == 0) {
+				return candidate;
 			}
 		}
+		return nullptr;
+	}
+	return nullptr;
+}
+
+void ZacCardWindow::setMenuItem(const std::string &menuName, const std::string &item,
+		const std::string &property, const std::string &value) {
+	QAction *action = findMenuItemAction(menuBar(), menuName, item);
+	if (!action) return;
+	const bool on = lowerAscii(value) == "true";
+	if (property == "checkmark") {
+		action->setCheckable(true);
+		action->setChecked(on);
+	} else if (property == "enabled") {
+		action->setEnabled(on);
+	} else if (property == "name") {
+		action->setText(toQString(value));
+	} else if (property == "menumessage" || property == "message" || property == "menumsg") {
+		armMenuItem(action, value);
+	} else if (property == "cmdchar" || property == "commandchar") {
+		const QString key = value.empty() ? QString() : toQString(value.substr(0, 1));
+		action->setProperty("hcCommandChar", key);
+		if (key.isEmpty()) action->setShortcut(QKeySequence());
+		else action->setShortcut(QKeySequence(QString("Ctrl+") + key));
+	}
+}
+
+void ZacCardWindow::deleteMenuItem(const std::string &menuName, const std::string &item) {
+	const QString wantedMenu = toQString(menuName);
+	for (QAction *top : menuBar()->actions()) {
+		if (!top->menu() || top->text().compare(wantedMenu, Qt::CaseInsensitive) != 0) continue;
+		QAction *action = findMenuItemAction(menuBar(), menuName, item);
 		if (!action) return;
-		const bool on = lowerAscii(value) == "true";
-		if (property == "checkmark") {
-			action->setCheckable(true);
-			action->setChecked(on);
-		} else if (property == "enabled") {
-			action->setEnabled(on);
-		} else if (property == "name") {
-			action->setText(toQString(value));
-		} else if (property == "menumessage" || property == "message") {
-			armMenuItem(action, value);
-		} else if (property == "cmdchar" || property == "commandchar") {
-			if (value.empty()) {
-				action->setShortcut(QKeySequence());
-			} else {
-				action->setShortcut(QKeySequence(QString("Ctrl+") + toQString(value.substr(0, 1))));
-			}
-		}
+		top->menu()->removeAction(action);
+		action->deleteLater();
 		return;
 	}
+}
+
+bool ZacCardWindow::menuItemProperty(const std::string &menuName, const std::string &item,
+		const std::string &property, std::string &value) {
+	const std::string prop = lowerAscii(property);
+	QAction *action = findMenuItemAction(menuBar(), menuName, item);
+	if (!action) {
+		/* Old library stacks query the Books menu from openBackground before
+		 * the stack creates it; HyperCard reported the item as off. */
+		if (prop == "checkmark") value = "false";
+		else if (prop == "enabled") value = "true";
+		else value.clear();
+		return prop == "checkmark" || prop == "enabled" || prop == "name"
+			|| prop == "menumsg" || prop == "menumessage" || prop == "message"
+			|| prop == "cmdchar" || prop == "commandchar";
+	}
+	if (prop == "checkmark") value = action->isChecked() ? "true" : "false";
+	else if (prop == "enabled") value = action->isEnabled() ? "true" : "false";
+	else if (prop == "name") value = fromQString(action->text());
+	else if (prop == "menumsg" || prop == "menumessage" || prop == "message") {
+		value = fromQString(action->property("hcMessage").toString());
+	} else if (prop == "cmdchar" || prop == "commandchar") {
+		value = fromQString(action->property("hcCommandChar").toString());
+	} else {
+		return false;
+	}
+	return true;
 }
 
 bool ZacCardWindow::answerFile(const std::string &prompt, const std::string &filter,
@@ -5736,6 +5847,7 @@ void ZacCardWindow::closeCustomPalette(const std::string &key) {
 	CustomPalette &palette = it->second;
 	if (auto *widget = static_cast<CustomPaletteWidget *>(palette.widget.data())) {
 		palette.hilitedButton = widget->hilitedButton();
+		QObject::disconnect(widget, nullptr, this, nullptr);
 		palette.widget = nullptr;
 		widget->hide();
 		widget->deleteLater();
@@ -6539,6 +6651,41 @@ bool ZacCardWindow::external(const std::string &name, const std::vector<std::str
 	const Resource *resource = nullptr;
 	ZacCardWindow *owner = findExternalOwner(this, name, function, resource);
 	if (!resource || !owner) return false;
+	/* The Expanded Books CSTR readers run through the 68k helper by
+	 * default, but its string transport turns MacRoman bytes into UTF-8
+	 * replacement characters. Read the resource directly so scripts keep
+	 * their MacRoman not-equal signs and quotes. */
+	if (function && (lowerAscii(name) == "getstr" || lowerAscii(name) == "get1str")) {
+		const std::string wanted = args.empty() ? std::string() : args[0];
+		const auto find = [&](ZacCardWindow *w) -> const Resource * {
+			if (!w) return nullptr;
+			return w->m_stack->resources.findNamed(fourCC("CSTR"), wanted);
+		};
+		const Resource *found = nullptr;
+		if (lowerAscii(name) == "get1str") {
+			found = find(s_active.data());
+			if (!found) found = find(this);
+			for (ZacCardWindow *w : s_windows) {
+				if (!found && w != s_active.data() && w != this) found = find(w);
+			}
+			if (!found) found = find(owner);
+		} else {
+			found = find(owner);
+			if (!found) found = find(this);
+			if (!found) found = find(s_active.data());
+			for (ZacCardWindow *w : s_windows) {
+				if (!found && w != s_active.data() && w != this) found = find(w);
+			}
+		}
+		value.clear();
+		error.clear();
+		if (found) {
+			value.assign(reinterpret_cast<const char *>(found->data.data()), found->data.size());
+			const size_t nul = value.find('\0');
+			if (nul != std::string::npos) value.resize(nul);
+		}
+		return true;
+	}
 	/* Farallon's HyperSound FPlay XCMD installs a `.SndDriver` DRVR and
 	 * talks to it through Device Manager Control/Status calls.  ZacCard
 	 * decodes `snd ` resources natively for the play command, so handle the
@@ -8630,6 +8777,22 @@ int ZacCardWindow::count(ObjectSpec::Type type, ObjectSpec::Layer layer) {
 	default:
 		return 0;
 	}
+}
+
+int ZacCardWindow::countCardsInBackground(const ObjectRef &background) {
+	if (!background.valid() || background.kind != ObjectRef::Kind::Background) return 0;
+	if (background.stackWindow != 0 && background.stackWindow != m_windowId) {
+		for (ZacCardWindow *w : s_windows) {
+			if (w->m_windowId != background.stackWindow) continue;
+			ObjectRef local = background;
+			local.stackWindow = 0;
+			return w->countCardsInBackground(local);
+		}
+		return 0;
+	}
+	const int id = background.layerId;
+	return int(std::count_if(m_stack->cards.begin(), m_stack->cards.end(),
+		[id](const Card &c) { return c.backgroundId == id; }));
 }
 
 std::string ZacCardWindow::answer(const std::string &prompt, const std::vector<std::string> &buttons) {
