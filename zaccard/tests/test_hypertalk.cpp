@@ -69,6 +69,11 @@ struct MockHost : Host {
 	bool windowVisibleResult = true;
 	std::string windowsList;
 	std::string windowVisibleQuery;
+	std::string chunkReadProperty, chunkSetProperty, chunkValue = "plain", chunkSetValue;
+	int chunkReadStart = -1, chunkReadEnd = -1, chunkSetStart = -1, chunkSetEnd = -1;
+	std::string currentTool = "Browse Tool", chosenTool;
+	int chooseToolCalls = 0;
+	std::string fieldScrollSet;
 	int editScriptCalls = 0;
 	ObjectRef editedScriptObject;
 	int dragCalls = 0;
@@ -300,8 +305,32 @@ struct MockHost : Host {
 	}
 	bool setProperty(const ObjectRef &o, const std::string &name, const std::string &value, std::string &error) override {
 		if (o.kind == ObjectRef::Kind::Button && name == "visible") { buttonVisible = value == "true"; return true; }
+		if (o.kind == ObjectRef::Kind::Field && name == "scroll") { fieldScrollSet = value; return true; }
 		error = "Can't set that.";
 		return false;
+	}
+	bool chunkProperty(const ObjectRef &field, int start, int end,
+			const std::string &property, std::string &value) override {
+		if (field.kind != ObjectRef::Kind::Field) return false;
+		chunkReadProperty = property;
+		chunkReadStart = start;
+		chunkReadEnd = end;
+		value = chunkValue;
+		return true;
+	}
+	bool setChunkProperty(const ObjectRef &field, int start, int end,
+			const std::string &property, const std::string &value, std::string &) override {
+		if (field.kind != ObjectRef::Kind::Field) return false;
+		chunkSetProperty = property;
+		chunkSetStart = start;
+		chunkSetEnd = end;
+		chunkSetValue = value;
+		return true;
+	}
+	std::string currentToolName() const override { return currentTool; }
+	void chooseTool(const std::string &name) override {
+		chooseToolCalls++;
+		chosenTool = currentTool = name;
 	}
 	std::string text(const ObjectRef &o) override {
 		if (o.kind == ObjectRef::Kind::Field) return fieldText;
@@ -2231,6 +2260,77 @@ static void testConvertCommand() {
 	CHECK_EQ(e.evaluate("the result").value, "Invalid date");
 }
 
+static void testPowerToolsLanguage() {
+	MockHost host;
+	Engine e(host);
+	host.engine = &e;
+
+	CHECK_EQ(eval(e, "the version of HyperCard"), "2.41");
+	CHECK_EQ(eval(e, "the version of HyperCard < 2.1"), "false");
+	host.windowsList = "Power Tools\rPelican\rMessage";
+	CHECK_EQ(eval(e, "the number of windows"), "3");
+	CHECK_EQ(eval(e, "the tool"), "Browse Tool");
+	Result r = e.runMessageBox("set the tool to \"Lasso Tool\"");
+	CHECK(r.ok);
+	CHECK(host.chooseToolCalls == 1);
+	CHECK_EQ(host.chosenTool, "Lasso Tool");
+	CHECK_EQ(eval(e, "the tool"), "Lasso Tool");
+
+	/* Style properties address chunks inside fields. */
+	host.fieldText = "one\rTwo\rthree";
+	host.chunkValue = "bold,underline";
+	CHECK_EQ(eval(e, "the textStyle of line 2 of bg field \"Notes\""), "bold,underline");
+	CHECK_EQ(host.chunkReadProperty, "textstyle");
+	CHECK(host.chunkReadStart == 4 && host.chunkReadEnd == 7);
+	r = e.runMessageBox("set the textStyle of line 2 of bg field \"Notes\" to plain");
+	CHECK(r.ok);
+	CHECK_EQ(host.chunkSetProperty, "textstyle");
+	CHECK_EQ(host.chunkSetValue, "plain");
+	CHECK(host.chunkSetStart == 4 && host.chunkSetEnd == 7);
+
+	/* Chunk expressions can name the object of a property. */
+	host.stackScript =
+		"on chunkObject\r"
+		"  put \"card field 1\" into fieldList\r"
+		"  put the scroll of item 1 of fieldList into msg\r"
+		"  set scroll of (item 1 of fieldList) to 42\r"
+		"end chunkObject\r"
+		"on countVar\r"
+		"  put \"cd btns\" into theObjs\r"
+		"  put number of theObjs into msg\r"
+		"end countVar\r"
+		"on buttonConcat\r"
+		"  put 1 into i\r"
+		"  put name of card btn i & \"!\" into msg\r"
+		"end buttonConcat\r";
+	r = e.send(host.stack(), "chunkObject");
+	CHECK(r.ok);
+	if (!r.ok) fprintf(stderr, "  %s (line %d)\n", r.error.c_str(), r.errorLine);
+	CHECK_EQ(host.msg, "26");
+	CHECK_EQ(host.fieldScrollSet, "42");
+	host.msg.clear();
+	r = e.send(host.stack(), "countVar");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "1");
+	host.msg.clear();
+	r = e.send(host.stack(), "buttonConcat");
+	CHECK(r.ok);
+	CHECK_EQ(host.msg, "card button \"Go\"!");
+	host.current = 0;
+	CHECK_EQ(eval(e, "number of card buttons"), "1");
+
+	/* One-argument functions can drop the "the"/parentheses before "of". */
+	host.fieldText = "alpha beta";
+	CHECK_EQ(eval(e, "charToNum of last char of field \"Notes\""), "97");
+
+	/* type accepts a comma-separated modifier list. */
+	host.typeCalls = 0;
+	r = e.runMessageBox("type \"V\" with shiftkey,cmdKey");
+	CHECK(r.ok);
+	CHECK_EQ(host.typedText, "V");
+	CHECK(host.typedCommandKey);
+}
+
 int main() {
 	testTokens();
 	testCompile();
@@ -2249,6 +2349,7 @@ int main() {
 	testExpandedBooksLanguage();
 	testConvertCommand();
 	testTextFileStreams();
+	testPowerToolsLanguage();
 	if (failures) {
 		fprintf(stderr, "%d failure(s)\n", failures);
 		return 1;

@@ -132,6 +132,18 @@ public:
 		const std::string &value, std::string &error) = 0;
 	virtual std::string text(const ObjectRef &part) = 0;
 	virtual void setText(const ObjectRef &part, const std::string &text) = 0;
+	/* Styled-text properties of a chunk inside a field, such as
+	 * "textStyle of line 2 of bg field "MenuList"".  Byte offsets [start, end). */
+	virtual bool chunkProperty(const ObjectRef &field, int start, int end,
+		const std::string &property, std::string &value) {
+		(void)field; (void)start; (void)end; (void)property; (void)value;
+		return false;
+	}
+	virtual bool setChunkProperty(const ObjectRef &field, int start, int end,
+		const std::string &property, const std::string &value, std::string &error) {
+		(void)field; (void)start; (void)end; (void)property; (void)value; (void)error;
+		return false;
+	}
 	/* Go to a card; the host sends closeCard, openCard and the rest. */
 	virtual bool goTo(const ObjectRef &card) = 0;
 	virtual bool goBack() = 0;
@@ -536,6 +548,7 @@ public:
 	virtual long long freeDiskSpace() { return 1024LL * 1024 * 1024; }
 	/* `choose browse tool` and its relatives. */
 	virtual void chooseTool(const std::string &name) { (void)name; }
+	virtual std::string currentToolName() const { return "Browse Tool"; }
 	/* Let the window handle pending input during repeat loops, so
 	 * "repeat until the mouse is up" can see the release. */
 	virtual void pumpEvents() {}

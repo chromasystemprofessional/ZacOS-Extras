@@ -2,6 +2,7 @@
  * headers, card order, card/background relationships, text, styles,
  * WOBA pictures, Macintosh containers, and damaged files. */
 
+#include "bytes.h"
 #include "macfile.h"
 #include "hfsvolume.h"
 #include "resources.h"
@@ -272,6 +273,99 @@ static uint16_t crc16(const uint8_t *data, size_t length) {
 		for (int bit = 0; bit < 8; bit++) crc = (crc & 0x8000) ? uint16_t((crc << 1) ^ 0x1021) : uint16_t(crc << 1);
 	}
 	return crc;
+}
+
+static void testInsertedMarkers() {
+	/* Classic Mac transfer markers can be injected into data forks too;
+	 * cleanInsertedMarkers restores the original stream. */
+	Bytes clean(0x10010);
+	for (size_t i = 0; i < clean.size(); i++) clean[i] = uint8_t(i * 13 + 7);
+	Bytes marked = clean;
+	const char marker[] = { '\x01', 's', 'r', 'c' };
+	marked.insert(marked.begin() + 0x10000, marker, marker + 4);
+	CHECK(cleanInsertedMarkers(marked));
+	CHECK(marked == clean);
+	CHECK(!cleanInsertedMarkers(clean));
+
+	/* A stack data fork with a marker inside its copied bytes opens as if
+	 * the marker had never been there. */
+	StackOptions options;
+	options.stackScript = std::string(70000, 'a');
+	const Bytes stack = buildStack(options);
+	CHECK(stack.size() > 0x10004);
+	Bytes damaged(stack.begin(), stack.begin() + 0x10000);
+	damaged.insert(damaged.end(), marker, marker + 4);
+	damaged.insert(damaged.end(), stack.begin() + 0x10000, stack.end());
+	char dir[] = "/tmp/zaccard-marker-XXXXXX";
+	if (!mkdtemp(dir)) return;
+	const std::string path = std::string(dir) + "/Big Stack";
+	FILE *f = fopen(path.c_str(), "wb");
+	CHECK(f != nullptr);
+	if (f) {
+		fwrite(damaged.data(), 1, damaged.size(), f);
+		fclose(f);
+	}
+	MacFile info;
+	std::string error;
+	auto opened = openStackFile(path, info, error);
+	CHECK(opened != nullptr);
+	if (opened) {
+		CHECK(opened->warnings.empty());
+		CHECK(opened->script.size() == 70000);
+	}
+	unlink(path.c_str());
+	rmdir(dir);
+}
+
+static void testStalePartSize() {
+	/* Power Tools' Menu Maker background has one part whose stored length
+	 * is four bytes short; recovery resyncs the next part and appends the
+	 * clipped script bytes so the part and its contents stay intact. */
+	StackOptions options;
+	PartSpec extra;
+	extra.button = false;
+	extra.id = 8;
+	extra.style = 0;
+	extra.name = "Extra";
+	options.extraBackgroundParts.push_back(extra);
+	Bytes bytes = buildStack(options);
+	size_t typeAt = bytes.size();
+	for (size_t i = 0; i + 4 <= bytes.size(); i++) {
+		if (memcmp(bytes.data() + i, "BKGD", 4) == 0) { typeAt = i; break; }
+	}
+	CHECK(typeAt != bytes.size());
+	if (typeAt == bytes.size()) return;
+	const size_t part1 = typeAt - 4 + 0x32;
+	const uint16_t size1 = uint16_t((bytes[part1] << 8) | bytes[part1 + 1]);
+	const size_t part2 = part1 + size1;
+	const uint16_t original = uint16_t((bytes[part2] << 8) | bytes[part2 + 1]);
+	CHECK(original > 4);
+	const uint16_t shortened = uint16_t(original - 4);
+	bytes[part2] = uint8_t(shortened >> 8);
+	bytes[part2 + 1] = uint8_t(shortened);
+	std::string error;
+	auto stack = parse(bytes, error);
+	CHECK(stack != nullptr);
+	if (!stack) {
+		fprintf(stderr, "  %s\n", error.c_str());
+		return;
+	}
+	for (const std::string &w : stack->warnings) fprintf(stderr, "  warning: %s\n", w.c_str());
+	CHECK(stack->warnings.empty());
+	const Background *bg = stack->background(500);
+	CHECK(bg && bg->parts.size() == 3);
+	if (bg && bg->parts.size() == 3) {
+		CHECK(bg->parts[1].id == 2);
+		CHECK(bg->parts[1].script == "on mouseUp\r  go next\rend mouseUp");
+		CHECK(bg->parts[2].id == 8 && bg->parts[2].name == "Extra");
+	}
+	CHECK(stack->cards.size() == 2);
+	if (bg && bg->parts.size() == 3 && stack->cards.size() == 2) {
+		const PartContent *one = partText(*stack, stack->cards[0], bg->parts[0], true);
+		const PartContent *two = partText(*stack, stack->cards[1], bg->parts[0], true);
+		CHECK(one && one->text == "First card");
+		CHECK(two && two->text == "Second");
+	}
 }
 
 static void testContainers() {
@@ -647,6 +741,8 @@ int main() {
 	testEditing();
 	testWoba();
 	testResources();
+	testInsertedMarkers();
+	testStalePartSize();
 	testContainers();
 	testRsrcFolder();
 	testDamage();

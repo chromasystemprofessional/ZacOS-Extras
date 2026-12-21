@@ -1,6 +1,26 @@
 #include "bytes.h"
 
+#include <cstring>
+
 namespace zaccard {
+
+bool cleanInsertedMarkers(Bytes &data) {
+	if (data.size() <= 0x10004 || std::memcmp(data.data() + 0x10000, "\x01src", 4) != 0) {
+		return false;
+	}
+	size_t write = 0, at = 0, original = 0;
+	while (at < data.size()) {
+		if (original > 0 && original % 0x10000 == 0 && at + 4 <= data.size()
+				&& std::memcmp(data.data() + at, "\x01src", 4) == 0) {
+			at += 4;
+		}
+		if (at >= data.size()) break;
+		data[write++] = data[at++];
+		original++;
+	}
+	data.resize(write);
+	return true;
+}
 
 std::string fourCCString(uint32_t code) {
 	std::string s;

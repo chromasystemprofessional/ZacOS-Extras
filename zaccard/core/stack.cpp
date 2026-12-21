@@ -326,9 +326,57 @@ struct Parser {
 		}
 		size_t o = partOffset;
 		const size_t partEnd = partOffset + partSize;
+		bool resynced = false;
 		for (int i = 0; i < partCount; i++) {
-			const uint16_t size = r.u16(o);
-			if (size < 0x1E || o + size > partEnd) {
+			uint16_t size = r.u16(o);
+			/* A few Apple stacks carry a stale part length or header total
+			 * (Power Tools' Menu Maker background is four bytes short at
+			 * part 17 and in its part-list total).  Resync to the remaining
+			 * part chain and keep the bytes that belong to the previous
+			 * part's clipped script. */
+			if (i > 0 && (size < 0x1E || o + size > std::min(r.size(), partEnd + 0x40u))) {
+				size_t found = 0;
+				const size_t searchEnd = std::min(r.size() > 1 ? r.size() - 1 : 0, o + 0x100);
+				for (size_t at = o + 1; at < searchEnd && !found; at++) {
+					const uint16_t candidate = r.u16(at);
+					if (candidate < 0x1E || at + candidate > std::min(r.size(), partEnd + 0x40u)) {
+						continue;
+					}
+					const uint16_t id = r.u16(at + 2);
+					if (id == 0 || (layer.nextPartId && id >= layer.nextPartId)) continue;
+					if (r.u8(at + 0xF) > 11) continue;
+					size_t p = at;
+					bool ok = true;
+					for (int j = i; j < partCount; j++) {
+						if (p + 2 > r.size()) { ok = false; break; }
+						const uint16_t nextSize = r.u16(p);
+						if (nextSize < 0x1E || p + nextSize > std::min(r.size(), partEnd + 0x40u)) {
+							ok = false;
+							break;
+						}
+						p += nextSize;
+					}
+					if (!ok || p < partEnd) continue;
+					if (contentSize && !r.has(p, contentSize)) continue;
+					found = at;
+				}
+				if (!found) {
+					warn(what + ": part " + std::to_string(i + 1) + " is damaged; the rest were skipped.");
+					break;
+				}
+				if (!layer.parts.empty()) {
+					/* Gap bytes before the next part continue a clipped
+					 * NUL-terminated script, up to its terminator. */
+					Part &previous = layer.parts.back();
+					for (size_t at = o; at < found && r.data()[at] != 0; at++) {
+						previous.script += char(r.data()[at]);
+					}
+				}
+				o = found;
+				size = r.u16(o);
+				resynced = true;
+			}
+			if (size < 0x1E || o + size > std::min(r.size(), partEnd + 0x40u)) {
 				warn(what + ": part " + std::to_string(i + 1) + " is damaged; the rest were skipped.");
 				break;
 			}
@@ -338,7 +386,10 @@ struct Parser {
 			}
 			o += size;
 		}
-		const size_t contentOffset = partEnd;
+		/* After a resync the physical end of the parts (not the stale
+		 * header total) is where the content entries begin.  When the
+		 * header total has padding, partEnd stays the authority. */
+		const size_t contentOffset = resynced || o > partEnd ? o : partEnd;
 		if (!r.has(contentOffset, contentSize)) {
 			warn(what + ": its text runs past the end of the block.");
 			return false;
@@ -1327,6 +1378,9 @@ std::unique_ptr<Stack> openStackFile(const std::string &path, MacFile &info, std
 	if (!loadMacFile(path, info, error)) {
 		return nullptr;
 	}
+	/* The same transfer markers can fall inside a stack's data fork;
+	 * remove them before reading block offsets, scripts and text. */
+	cleanInsertedMarkers(info.dataFork);
 	if (!looksLikeStack(info.dataFork)) {
 		error = info.type == fourCC("STAK") && info.dataFork.empty()
 			? "The stack's data fork is missing; only its resource fork was copied."
