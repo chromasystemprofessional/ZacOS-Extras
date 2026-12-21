@@ -547,6 +547,12 @@ int main(int argc, char **argv) {
 		CHECK(bookFile.open(QIODevice::WriteOnly));
 		bookFile.write(reinterpret_cast<const char *>(bookBytes.data()), qint64(bookBytes.size()));
 		bookFile.close();
+		/* A home-directory stack can have a mount root like /home/me while
+		 * its colon path starts at / ("...:me:Desktop:Book").  Make the
+		 * volume root disagree with the filesystem root, as on the desktop. */
+		const QByteArray oldVolumeRoot = qgetenv("ZACCARD_XCMD_VOLUME_ROOT");
+		const QByteArray fakeVolumeRoot = QFile::encodeName(dir.path() + "/fake-volume-root");
+		qputenv("ZACCARD_XCMD_VOLUME_ROOT", fakeVolumeRoot);
 		ZacCardWindow *book = ZacCardWindow::open(bookPath);
 		CHECK(book != nullptr);
 		if (book) {
@@ -606,6 +612,8 @@ int main(int argc, char **argv) {
 			book->close();
 			QApplication::processEvents();
 		}
+		if (oldVolumeRoot.isEmpty()) qunsetenv("ZACCARD_XCMD_VOLUME_ROOT");
+		else qputenv("ZACCARD_XCMD_VOLUME_ROOT", oldVolumeRoot);
 	}
 
 	const Bytes bytes = buildStack();
