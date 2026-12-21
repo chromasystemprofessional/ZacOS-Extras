@@ -12,23 +12,13 @@ constexpr size_t kMaxResources = 32768;
 
 bool ResourceFork::parse(const Bytes &fork, std::string &error) {
 	m_resources.clear();
-	/* Some copies of classic resource forks have a four-byte "\x01src"
-	 * marker inserted after every 64K of the original stream. Remove those
-	 * markers so resource data crossing a 64K boundary stays intact. */
+	/* Some copies of classic resource forks have the transfer markers;
+	 * remove them so resource data crossing a 64K boundary stays intact. */
 	Bytes cleaned;
 	const Bytes *source = &fork;
 	if (fork.size() > 0x10004 && std::memcmp(fork.data() + 0x10000, "\x01src", 4) == 0) {
-		cleaned.reserve(fork.size());
-		size_t at = 0, original = 0;
-		while (at < fork.size()) {
-			if (original > 0 && original % 0x10000 == 0 && at + 4 <= fork.size()
-					&& std::memcmp(fork.data() + at, "\x01src", 4) == 0) {
-				at += 4;
-			}
-			if (at >= fork.size()) break;
-			cleaned.push_back(fork[at++]);
-			original++;
-		}
+		cleaned = fork;
+		cleanInsertedMarkers(cleaned);
 		source = &cleaned;
 	}
 	const Reader r(*source);

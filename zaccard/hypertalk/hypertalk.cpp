@@ -1499,6 +1499,57 @@ struct Engine::Impl {
 		return chunkGet(text, spec.type, from, to, delimiter());
 	}
 
+	struct TextChunkTarget {
+		ObjectRef field;
+		int start = 0;
+		int end = 0;
+	};
+	static bool isChunkStyleProperty(const std::string &name) {
+		return name == "textstyle" || name == "textfont" || name == "textsize";
+	}
+	/* Parse the "line 2 of bg field ..." part after "property of". */
+	bool textChunkTarget(Cursor &c, Frame &f, TextChunkTarget &out) {
+		const size_t start = c.pos;
+		if (!c.isAny({ "line", "lines", "char", "chars", "character", "characters",
+				"word", "words", "item", "items" })) {
+			return false;
+		}
+		try {
+			ChunkSpec spec;
+			if (!chunkSpec(c, f, spec)) {
+				c.pos = start;
+				return false;
+			}
+			ObjectRef ref;
+			if (!objectReference(c, f, ref, true, false)) {
+				c.pos = start;
+				return false;
+			}
+			if (ref.kind != ObjectRef::Kind::Field && ref.kind != ObjectRef::Kind::Button) {
+				c.pos = start;
+				return false;
+			}
+			const std::string text = host.text(ref);
+			const auto ranges = chunkRanges(text, spec.type, delimiter());
+			int from = 1, to = 1;
+			resolveChunk(spec, text, from, to);
+			if (ranges.empty() || from > int(ranges.size())) {
+				out.field = ref;
+				out.start = out.end = int(text.size());
+				return true;
+			}
+			from = std::max(from, 1);
+			to = std::clamp(to, from, int(ranges.size()));
+			out.field = ref;
+			out.start = int(ranges[size_t(from - 1)].first);
+			out.end = int(ranges[size_t(to - 1)].second);
+			return true;
+		} catch (const ScriptError &) {
+			c.pos = start;
+			return false;
+		}
+	}
+
 	Container container(Cursor &c, Frame &frame) {
 		Container out;
 		ChunkSpec spec;
@@ -1603,7 +1654,7 @@ struct Engine::Impl {
 	 *     card field ID 203 of card "Jane"
 	 * and the Home stack uses longer chains such as
 	 *     bg fld "Paths" of cd "Stacks" of bg "Paths". */
-	bool parseObjectSpec(Cursor &c, Frame &frame, ObjectSpec &spec, bool required) {
+	bool parseObjectSpec(Cursor &c, Frame &frame, ObjectSpec &spec, bool required, bool concatNames = true) {
 		const size_t start = c.pos;
 		const auto ordinal = [&](const std::string &w, ObjectSpec::By &by) {
 			if (w == "this") { by = ObjectSpec::By::This; return true; }
@@ -1652,7 +1703,7 @@ struct Engine::Impl {
 		if (!hasOrdinal) {
 			if (c.accept("id")) {
 				spec.by = ObjectSpec::By::Id;
-				spec.value = concatenation(c, frame);
+				spec.value = concatNames ? concatenation(c, frame) : additive(c, frame);
 			} else if (spec.type == ObjectSpec::Type::Stack && (c.atEnd() || !startsFactor(c))) {
 				spec.by = ObjectSpec::By::This;
 			} else if (startsFactor(c)) {
@@ -1668,7 +1719,11 @@ struct Engine::Impl {
 					spec.value = factor(c, frame);
 				} else {
 					spec.value = factor(c, frame);
-					while (true) {
+					/* Inside a property value, "&" joins the property's
+					 * result: "script of card btn i & return".  Only a
+					 * destination such as go's lets "&" build an object
+					 * name ("stack VolumName&\"Wonder\""). */
+					while (concatNames) {
 						if (c.accept("&")) spec.value += factor(c, frame);
 						else if (c.accept("&&")) spec.value += " " + factor(c, frame);
 						else break;
@@ -1697,7 +1752,7 @@ struct Engine::Impl {
 			if (startsOwner) {
 				c.pos++;
 				auto owner = std::make_shared<ObjectSpec>();
-				if (!parseObjectSpec(c, frame, *owner, true)) {
+				if (!parseObjectSpec(c, frame, *owner, true, concatNames)) {
 					c.pos = start;
 					return false;
 				}
@@ -1707,7 +1762,7 @@ struct Engine::Impl {
 		return true;
 	}
 
-	bool objectReference(Cursor &c, Frame &frame, ObjectRef &out, bool required) {
+	bool objectReference(Cursor &c, Frame &frame, ObjectRef &out, bool required, bool concatNames = true) {
 		const size_t start = c.pos;
 		if (c.accept("me")) {
 			out = frame.me;
@@ -1738,7 +1793,7 @@ struct Engine::Impl {
 			}
 		}
 		ObjectSpec spec;
-		if (!parseObjectSpec(c, frame, spec, required)) {
+		if (!parseObjectSpec(c, frame, spec, required, concatNames)) {
 			c.pos = start;
 			return false;
 		}
@@ -1747,6 +1802,47 @@ struct Engine::Impl {
 			fail(std::string("No such ") + names[int(spec.type)] + ".");
 		}
 		return true;
+	}
+
+	/* HyperCard also names an object with an expression that evaluates to
+	 * its descriptor, as in "the textHeight of item 1 of fieldList" or
+	 * "set scroll of (item count of fieldList) to 5". */
+	bool objectTarget(Cursor &c, Frame &frame, ObjectRef &out, bool required) {
+		const size_t start = c.pos;
+		try {
+			if (objectReference(c, frame, out, false, false)) return true;
+		} catch (const ScriptError &err) {
+			if (err.message == "No such field.") {
+				c.pos = start;
+				ObjectSpec spec;
+				if (parseObjectSpec(c, frame, spec, false, false)
+						&& spec.type == ObjectSpec::Type::Field
+						&& spec.layer == ObjectSpec::Layer::Card) {
+					spec.layer = ObjectSpec::Layer::Background;
+					if (host.resolve(spec, out)) return true;
+				}
+			}
+			if (err.message.rfind("No such", 0) == 0) {
+				c.pos = start;
+				throw;
+			}
+		}
+		c.pos = start;
+		if (startsFactor(c)) {
+			try {
+				const std::string value = factor(c, frame);
+				Cursor inner{ tokenize(value) };
+				ObjectSpec spec;
+				if (parseObjectSpec(inner, frame, spec, false) && inner.atEnd()
+						&& host.resolve(spec, out)) {
+					return true;
+				}
+			} catch (const ScriptError &) {
+			}
+		}
+		c.pos = start;
+		if (required) fail("Expected an object here.");
+		return false;
 	}
 
 	bool startsFactor(Cursor &c) {
@@ -2024,6 +2120,26 @@ struct Engine::Impl {
 			const std::string menu = expression(c, f);
 			return host.menuItems(menu);
 		}
+		/* "textStyle of line 2 of bg field ...": style properties can
+		 * address a text chunk inside a field as well as the part itself. */
+		if (isChunkStyleProperty(w) && c.is("of", 1)) {
+			const size_t start = c.pos;
+			c.pos += 2;
+			TextChunkTarget target;
+			if (textChunkTarget(c, f, target)) {
+				std::string value;
+				if (host.chunkProperty(target.field, target.start, target.end, w, value)) {
+					return value;
+				}
+			}
+			c.pos = start;
+		}
+		/* HyperCard allows one-argument functions as "function of value"
+		 * as well as "the function of value": "charToNum of last char". */
+		if (kOneArgFunctions.count(w) && c.is("of", 1)) {
+			c.pos += 2;
+			return callFunction(w, { factor(c, f) }, f);
+		}
 		/* HyperCard lets a script drop "the": "short name of this cd",
 		 * "visible of bg fld ...". */
 		if ((w == "short" || w == "long" || w == "abbr" || w == "abbreviated")
@@ -2032,7 +2148,7 @@ struct Engine::Impl {
 			const std::string prop = modifier + " " + c.peek(1)->lower;
 			c.pos += 3;
 			ObjectRef ref;
-			objectReference(c, f, ref, true);
+			objectReference(c, f, ref, true, false);
 			std::string value;
 			if (!host.property(ref, prop, value)) {
 				fail("ZacCard can't get the " + prop + " of that object yet.");
@@ -2115,16 +2231,28 @@ struct Engine::Impl {
 		}
 		/* "number of cards" is a count, while "number of card 2" is a
 		 * property; the handbook lists both on pages 553-554. */
-		if (w == "number" && c.is("of", 1) && c.peek(2)
-				&& (c.peek(2)->lower == "cards" || c.peek(2)->lower == "cds"
-					|| c.peek(2)->lower == "buttons" || c.peek(2)->lower == "btns"
-					|| c.peek(2)->lower == "fields" || c.peek(2)->lower == "flds"
-					|| c.peek(2)->lower == "backgrounds" || c.peek(2)->lower == "bkgnds"
-					|| c.peek(2)->lower == "bgs" || c.peek(2)->lower == "this"
-					|| c.peek(2)->lower == "menus" || c.peek(2)->lower == "menuitems"
-					|| c.peek(2)->lower == "chars" || c.peek(2)->lower == "characters"
-					|| c.peek(2)->lower == "words" || c.peek(2)->lower == "items"
-					|| c.peek(2)->lower == "lines")) {
+		const auto countTarget = [&](int at) {
+			if (!c.peek(at)) return false;
+			const std::string &word = c.peek(at)->lower;
+			if (word == "cards" || word == "cds" || word == "buttons" || word == "btns"
+					|| word == "fields" || word == "flds" || word == "backgrounds"
+					|| word == "bkgnds" || word == "bgs" || word == "this"
+					|| word == "menus" || word == "menuitems" || word == "chars"
+					|| word == "characters" || word == "words" || word == "items"
+					|| word == "lines") {
+				return true;
+			}
+			if ((word == "card" || word == "cd" || word == "background"
+					|| word == "bkgnd" || word == "bg") && c.peek(at + 1)) {
+				const std::string &next = c.peek(at + 1)->lower;
+				if (next == "buttons" || next == "btns" || next == "fields"
+						|| next == "flds" || next == "cards" || next == "cds") {
+					return true;
+				}
+			}
+			return c.peek(at)->kind == Token::Word && variable(f, word, false);
+		};
+		if (w == "number" && c.is("of", 1) && countTarget(2)) {
 			c.pos += 2;
 			return numberOf(c, f);
 		}
@@ -2141,7 +2269,7 @@ struct Engine::Impl {
 		if (kBareProperties.count(w) && c.is("of", 1)) {
 			c.pos += 2;
 			ObjectRef ref;
-			objectReference(c, f, ref, true);
+			objectTarget(c, f, ref, true);
 			std::string value;
 			if (!host.property(ref, w, value)) {
 				fail("ZacCard can't get the " + w + " of that object yet.");
@@ -2151,7 +2279,7 @@ struct Engine::Impl {
 		{
 			const size_t start = c.pos;
 			ObjectRef ref;
-			if (objectReference(c, f, ref, false)) {
+			if (objectReference(c, f, ref, false, false)) {
 				if (ref.kind == ObjectRef::Kind::Button || ref.kind == ObjectRef::Kind::Field) {
 					return host.text(ref);
 				}
@@ -2235,10 +2363,24 @@ struct Engine::Impl {
 		if (name.kind != Token::Word) fail("Expected a property after \"the\".");
 		const std::string prop = name.lower;
 		if (c.accept("of")) {
+			if (isChunkStyleProperty(prop)) {
+				const size_t start = c.pos;
+				TextChunkTarget target;
+				if (textChunkTarget(c, f, target)) {
+					std::string value;
+					if (host.chunkProperty(target.field, target.start, target.end, prop, value)) {
+						return value;
+					}
+				}
+				c.pos = start;
+			}
 			if (kOneArgFunctions.count(prop)) {
 				return callFunction(prop, { factor(c, f) }, f);
 			}
 			/* QuickTime Tools asks this before offering its features. */
+			if (prop == "version" && c.accept("hypercard")) {
+				return "2.41";
+			}
 			if (prop == "version" && c.isAny({ "quicktime", "quicktimeplayer" })) {
 				c.pos++;
 				return "0.0";
@@ -2277,7 +2419,7 @@ struct Engine::Impl {
 				c.pos = start;
 			}
 			ObjectRef ref;
-			objectReference(c, f, ref, true);
+			objectTarget(c, f, ref, true);
 			std::string value;
 			const std::string full = modifier.empty() ? prop : modifier + " " + prop;
 			if (!host.property(ref, full, value)) {
@@ -2288,12 +2430,29 @@ struct Engine::Impl {
 		return globalProperty(prop, modifier, f);
 	}
 
-	std::string numberOf(Cursor &c, Frame &f) {
+	std::string numberOf(Cursor &c, Frame &f, int depth = 0) {
 		ChunkType type;
 		if (c.peek() && chunkTypeWord(c.peek()->lower, type, true)) {
 			c.pos++;
 			if (!c.accept("in")) c.expect("of", "Expected \"in\" or \"of\" here.");
 			return std::to_string(chunkCount(factor(c, f), type, delimiter()));
+		}
+		/* Power Tools keeps \"cd btns\"/\"bg flds\" in a variable and
+		 * asks for \"number of theObjs\". */
+		if (depth < 2 && c.peek() && c.peek()->kind == Token::Word) {
+			const std::string *held = variable(f, c.peek()->lower, false);
+			if (held && !held->empty()) {
+				Cursor inner{ tokenize(*held) };
+				const size_t save = c.pos;
+				try {
+					c.pos++;
+					std::string value = numberOf(inner, f, depth + 1);
+					if (inner.atEnd()) return value;
+					c.pos = save;
+				} catch (const ScriptError &) {
+					c.pos = save;
+				}
+			}
 		}
 		/* "number of this card" is the card's position, not a count of
 		 * one: the handbook uses it on pages 553-554, and Practice's
@@ -2356,6 +2515,15 @@ struct Engine::Impl {
 				c.accept("stack");
 			}
 			return std::to_string(host.count(ObjectSpec::Type::Background, ObjectSpec::Layer::Unspecified));
+		}
+		if (w == "windows") {
+			const std::string windows = host.openWindows();
+			if (windows.empty()) return "0";
+			int lines = 1;
+			for (size_t i = 0; i < windows.size(); i++) {
+				if (windows[i] == '\r' && i + 1 < windows.size()) lines++;
+			}
+			return std::to_string(lines);
 		}
 		if (w == "menus") {
 			const std::string menus = host.menuNames();
@@ -2431,6 +2599,7 @@ struct Engine::Impl {
 		}
 		if (prop == "version") return "2.41";
 		if (prop == "userlevel") return std::to_string(e.m_userLevel);
+		if (prop == "tool") return host.currentToolName();
 		if (prop == "blindtyping") return boolean(e.m_blindTyping);
 		if (prop == "powerkeys") return boolean(e.m_powerKeys);
 		if (prop == "textarrows") return boolean(e.m_textArrows);
@@ -2515,7 +2684,6 @@ struct Engine::Impl {
 		if (name == "selectedbutton") return host.selectedButton(int(num(0)), false);
 		if (name == "destination") return host.destination();
 		if (name == "fontexists") return boolean(host.fontExists(arg(0), arg(1)));
-		if (name == "resources") return {}; /* names come from the XCMD list */
 		if (name == "length") return std::to_string(arg(0).size());
 		if (name == "abs") return formatNumber(std::fabs(num(0)));
 		if (name == "sqrt") return formatNumber(std::sqrt(num(0)));
@@ -2993,8 +3161,19 @@ struct Engine::Impl {
 			const std::string text = expression(c, f);
 			bool commandKey = false;
 			if (c.accept("with")) {
-				if (c.accept("commandkey") || c.accept("cmdkey")) commandKey = true;
-				else fail("Expected commandKey after \"with\" in type.");
+				bool any = false;
+				do {
+					if (c.accept("commandkey") || c.accept("cmdkey")) {
+						commandKey = true;
+						any = true;
+					} else if (c.accept("shiftkey") || c.accept("optionkey")
+							|| c.accept("controlkey")) {
+						any = true;
+					} else {
+						fail("Expected a modifier key after \"with\" in type.");
+					}
+				} while (c.accept(","));
+				if (!any) fail("Expected commandKey after \"with\" in type.");
 			}
 			endOfCommand(c, name);
 			host.typeText(text, commandKey);
@@ -4415,6 +4594,25 @@ struct Engine::Impl {
 			prop += (prop.empty() ? "" : " ") + c.take().lower;
 		}
 		if (prop.empty()) fail("Can't understand arguments of command set.");
+		if (isChunkStyleProperty(prop) && c.is("of")) {
+			const size_t before = c.pos;
+			c.pos++;
+			TextChunkTarget target;
+			if (textChunkTarget(c, f, target)) {
+				c.expect("to", "Can't understand arguments of command set.");
+				const std::string value = expression(c, f);
+				std::string full = value;
+				while (c.accept(",")) full += "," + expression(c, f);
+				endOfCommand(c, "set");
+				std::string error;
+				if (!host.setChunkProperty(target.field, target.start, target.end,
+						prop, full, error)) {
+					fail(error.empty() ? "ZacCard can't set the " + prop + " of that chunk yet." : error);
+				}
+				return;
+			}
+			c.pos = before;
+		}
 		/* "set the checkMark of menuItem "Preferences" of menu "Home" to
 		 * true": the Home stack marks and greys its own menu items. */
 		{
@@ -4480,7 +4678,7 @@ struct Engine::Impl {
 		}
 		ObjectRef ref;
 		const bool ofObject = c.accept("of");
-		if (ofObject) objectReference(c, f, ref, true);
+		if (ofObject) objectTarget(c, f, ref, true);
 		c.expect("to", "Can't understand arguments of command set.");
 		const std::string value = expression(c, f);
 		/* "set the loc of btn 1 to 10,20": a point is two items */
@@ -4495,6 +4693,7 @@ struct Engine::Impl {
 				if (toNumber(full, n)) e.m_userLevel = std::clamp(int(n), 1, 5);
 				return;
 			}
+			if (prop == "tool") { host.chooseTool(full); return; }
 			if (prop == "blindtyping") { e.m_blindTyping = truth(full); return; }
 			if (prop == "powerkeys") { e.m_powerKeys = truth(full); return; }
 			if (prop == "textarrows") { e.m_textArrows = truth(full); return; }

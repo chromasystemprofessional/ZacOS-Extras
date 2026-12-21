@@ -162,6 +162,10 @@ public:
 		const std::string &value, std::string &error) override;
 	std::string text(const zaccard::hypertalk::ObjectRef &part) override;
 	void setText(const zaccard::hypertalk::ObjectRef &part, const std::string &text) override;
+	bool chunkProperty(const zaccard::hypertalk::ObjectRef &field, int start, int end,
+		const std::string &property, std::string &value) override;
+	bool setChunkProperty(const zaccard::hypertalk::ObjectRef &field, int start, int end,
+		const std::string &property, const std::string &value, std::string &error) override;
 	bool goTo(const zaccard::hypertalk::ObjectRef &card) override;
 	bool goBack() override;
 	bool goForth() override;
@@ -193,6 +197,7 @@ public:
 	int menuItemCount(const std::string &name) override;
 	bool hasMenuItem(const std::string &menu, const std::string &item) override;
 	std::string menuItems(const std::string &name) override;
+	std::string resolveWindowName(const std::string &name);
 	bool hasWindow(const std::string &name) override;
 	std::string stackScript(const std::string &name) override;
 	std::string clickField() override;
@@ -316,6 +321,7 @@ public:
 		const std::string &style, bool visible, int depth, bool floating) override;
 	long long freeDiskSpace() override;
 	void chooseTool(const std::string &name) override;
+	std::string currentToolName() const override;
 	void pumpEvents() override;
 	void showHome() override;
 	void showHelp() override;

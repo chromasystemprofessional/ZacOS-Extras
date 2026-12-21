@@ -15,6 +15,11 @@ namespace zaccard {
 
 using Bytes = std::vector<uint8_t>;
 
+/* Some copies of classic Mac files have a four-byte "\x01src" marker
+ * inserted after every 64K of the original stream.  Remove the markers
+ * in place; returns whether any were found. */
+bool cleanInsertedMarkers(Bytes &data);
+
 constexpr uint32_t fourCC(const char (&s)[5]) {
 	return (uint32_t(uint8_t(s[0])) << 24) | (uint32_t(uint8_t(s[1])) << 16)
 		| (uint32_t(uint8_t(s[2])) << 8) | uint32_t(uint8_t(s[3]));

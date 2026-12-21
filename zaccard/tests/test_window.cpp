@@ -1320,6 +1320,21 @@ int main(int argc, char **argv) {
 			CHECK(ZacCardWindow::tool() == Tool::Pencil);
 		}
 		ZacCardWindow::setTool(Tool::Browse);
+		/* `the tool` names match the ones Power Tools' scripts compare. */
+		CHECK(blank->runMessageBox("the tool").value == "Browse Tool");
+		CHECK(blank->runMessageBox("choose select tool").ok);
+		CHECK(blank->runMessageBox("the tool").value == "Select Tool");
+		CHECK(blank->runMessageBox("doMenu \"Select\"").ok);
+		CHECK(ZacCardWindow::tool() == Tool::Select); /* white picture is no artwork */
+		CHECK(blank->runMessageBox("choose browse tool").ok);
+		/* window N indexes the same list as `the windows`. */
+		const std::string windowNames = blank->openWindows();
+		const size_t firstBreak = windowNames.find('\r');
+		const std::string firstWindow = windowNames.substr(0, firstBreak);
+		const std::string windowCount = std::to_string(
+			1 + std::count(windowNames.begin(), windowNames.end(), '\r'));
+		CHECK(blank->runMessageBox("the number of windows").value == windowCount);
+		CHECK(blank->runMessageBox("the name of window 1").value == firstWindow);
 		CHECK(blank->stack().cards.size() == 1 && blank->stack().backgrounds.size() == 1);
 		CHECK(blank->stack().width == 320 && blank->stack().height == 200);
 		const QImage card = blank->renderer().render(0, blank->renderState());
