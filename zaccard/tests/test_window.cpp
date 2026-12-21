@@ -535,7 +535,12 @@ int main(int argc, char **argv) {
 			"on testWindowVar\r"
 			"  put \"window \" & quote & \"Message Watcher\" & quote into what\r"
 			"  set visible of what to true\r"
-			"end testWindowVar";
+			"end testWindowVar\r"
+			"on testPushPop\r"
+			"  push cd\r"
+			"  go stack \"The Library\"\r"
+			"  pop cd\r"
+			"end testPushPop";
 		const Bytes bookBytes = buildStack(bookOptions);
 		const QString bookPath = dir.path() + "/Expanded Book";
 		QFile bookFile(bookPath);
@@ -550,6 +555,7 @@ int main(int argc, char **argv) {
 			CHECK(book->runMessageBox("the short id of this card").value == "1000");
 			CHECK(book->runMessageBox("the checkmark of menuitem \"Tool Palette\" of menu \"Missing\"").value
 				== "false");
+			CHECK(ZacCardWindow::active() == book);
 			const Part *goPageButton = nullptr;
 			for (const Part &part : book->card().parts) {
 				if (part.name == "Go Page") goPageButton = &part;
@@ -570,6 +576,17 @@ int main(int argc, char **argv) {
 			r = book->sendMessage(stackRef, "testWindowVar", {}, true);
 			CHECK(r.ok && r.handled);
 			CHECK(book->runMessageBox("the visible of window \"Message Watcher\"").value == "true");
+			/* The library's registration script pushes the book card, visits
+			 * The Library, then pops back to the book window. */
+			r = book->sendMessage(stackRef, "testPushPop", {}, true);
+			CHECK(r.ok && r.handled);
+			CHECK(ZacCardWindow::active() == book);
+			CHECK(book->currentCard() == 0);
+			bool libraryVisible = false;
+			for (QWidget *top : QApplication::topLevelWidgets()) {
+				if (top->windowTitle() == "The Library" && top->isVisible()) libraryVisible = true;
+			}
+			CHECK(!libraryVisible);
 			CHECK(book->runMessageBox("create menu \"Books\"").ok);
 			CHECK(book->runMessageBox(
 				"put \"Tool Palette\" & return & \"-\" & return & \"Large Print\" into menu \"Books\"").ok);

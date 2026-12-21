@@ -8638,6 +8638,15 @@ void ZacCardWindow::showHelp() {
 }
 
 bool ZacCardWindow::goTo(const ObjectRef &target) {
+	const auto comeForward = [this] {
+		/* A script that visited a start-using library comes back through
+		 * "pop card"; the auto-opened library belongs hidden behind it. */
+		if (s_active && s_active != this && s_active->m_autoLibrary) s_active->hide();
+		if (!isVisible()) show();
+		raise();
+		activateWindow();
+		s_active = this;
+	};
 	if (target.stackWindow && target.stackWindow != m_windowId) {
 		ZacCardWindow *other = nullptr;
 		for (ZacCardWindow *w : s_windows) {
@@ -8705,12 +8714,16 @@ bool ZacCardWindow::goTo(const ObjectRef &target) {
 		}
 		return other->goTo(local);
 	}
+	/* Same-window "go card" / "pop card" still brings this stack back to
+	 * the front after a script visited another stack (Expanded Books pushes
+	 * the book card, goes stack "the library", then pops back). */
 	if (target.kind == ObjectRef::Kind::Background) {
 		/* the first card of that background, after this one */
 		const int n = int(m_stack->cards.size());
 		for (int k = 1; k <= n; k++) {
 			const int i = (m_current + k) % n;
 			if (m_stack->cards[size_t(i)].backgroundId == target.layerId) {
+				comeForward();
 				goToCard(i);
 				return true;
 			}
@@ -8719,6 +8732,7 @@ bool ZacCardWindow::goTo(const ObjectRef &target) {
 	}
 	const int i = m_stack->cardIndexById(target.layerId);
 	if (i < 0) return false;
+	comeForward();
 	goToCard(i);
 	return true;
 }
