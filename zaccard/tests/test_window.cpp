@@ -470,6 +470,127 @@ int main(int argc, char **argv) {
 		}
 	}
 
+	/* Expanded Books library: the book finds The Library from its long name,
+	 * starts using it, gets MacRoman CSTR scripts with getStr, navigates with
+	 * goPage and builds its Books menu from return-separated items. */
+	{
+		StackOptions libOptions;
+		libOptions.stackScript =
+			"on goPage which\r  do getStr(\"goPageCSTR\")\rend goPage";
+		const Bytes libBytes = buildStack(libOptions);
+		const QString libPath = dir.path() + "/The Library";
+		QFile libFile(libPath);
+		CHECK(libFile.open(QIODevice::WriteOnly));
+		libFile.write(reinterpret_cast<const char *>(libBytes.data()), qint64(libBytes.size()));
+		libFile.close();
+		ResourceFork fork;
+		/* MacRoman not-equal (0xAD) must survive getStr as raw script text. */
+		const std::string cstr = "if which \xAD \"\" then go card (round(which))";
+		fork.set(fourCC("CSTR"), 10842, "goPageCSTR", Bytes(cstr.begin(), cstr.end()));
+		fork.set(fourCC("XFCN"), 830, "GetStr", Bytes{ 0 });
+		std::string forkError;
+		const Bytes libFork = fork.serialize(forkError);
+		CHECK(forkError.empty());
+		QFile rsrcFile(dir.path() + "/.rsrc/The Library");
+		CHECK(rsrcFile.open(QIODevice::WriteOnly));
+		rsrcFile.write(reinterpret_cast<const char *>(libFork.data()), qint64(libFork.size()));
+		rsrcFile.close();
+
+		StackOptions bookOptions;
+		bookOptions.extraFirstCardParts.push_back(
+			{ true, 5, 3, { 10, 10, 30, 60 }, 0, 0, 0, "Go Page",
+				"on mouseUp\r  goPage 2\rend mouseUp" });
+		bookOptions.stackScript =
+			"on openStack\r"
+			"  if not StackInUse(\"The Library\") then start using stack GetStackPath()&\"The Library\"\r"
+			"  put the number of cards in bg \"Main\" into field 1\r"
+			"end openStack\r"
+			"function GetStackPath\r"
+			"  get long name of this stack\r"
+			"  delete word 1 of it\r"
+			"  delete char 1 of it\r"
+			"  delete last char of it\r"
+			"  set itemdelimiter to \":\"\r"
+			"  delete last item of it\r"
+			"  set itemdelimiter to \",\"\r"
+			"  return it&\":\"\r"
+			"end GetStackPath\r"
+			"function StackInUse sn\r"
+			"  put the itemdelimiter into id\r"
+			"  put the stacksinuse into siu\r"
+			"  put false into b\r"
+			"  set itemdelimiter to \":\"\r"
+			"  repeat with x = 1 to the number of lines in siu\r"
+			"    put (sn = last item of line x of siu) into b\r"
+			"    if b then exit repeat\r"
+			"  end repeat\r"
+			"  set itemdelimiter to id\r"
+			"  return b\r"
+			"end StackInUse\r"
+			"on testSort\r"
+			"  put \"3,1,2\" into x\r"
+			"  sort items of x numeric\r"
+			"  put x into bg fld 1\r"
+			"end testSort\r"
+			"on testWindowVar\r"
+			"  put \"window \" & quote & \"Message Watcher\" & quote into what\r"
+			"  set visible of what to true\r"
+			"end testWindowVar";
+		const Bytes bookBytes = buildStack(bookOptions);
+		const QString bookPath = dir.path() + "/Expanded Book";
+		QFile bookFile(bookPath);
+		CHECK(bookFile.open(QIODevice::WriteOnly));
+		bookFile.write(reinterpret_cast<const char *>(bookBytes.data()), qint64(bookBytes.size()));
+		bookFile.close();
+		ZacCardWindow *book = ZacCardWindow::open(bookPath);
+		CHECK(book != nullptr);
+		if (book) {
+			const Part &field = book->background().parts[0];
+			CHECK(book->text(book->partRef(field, true)) == "2");
+			CHECK(book->runMessageBox("the short id of this card").value == "1000");
+			CHECK(book->runMessageBox("the checkmark of menuitem \"Tool Palette\" of menu \"Missing\"").value
+				== "false");
+			const Part *goPageButton = nullptr;
+			for (const Part &part : book->card().parts) {
+				if (part.name == "Go Page") goPageButton = &part;
+			}
+			CHECK(goPageButton != nullptr);
+			if (!goPageButton) return 1;
+			/* Click the button itself, as a reader using the book would. */
+			CHECK(book->clickAt((goPageButton->rect.left + goPageButton->rect.right) / 2,
+				(goPageButton->rect.top + goPageButton->rect.bottom) / 2));
+			CHECK(book->currentCard() == 1);
+			hypertalk::Result r = book->runMessageBox("goPage 1");
+			CHECK(r.ok && r.error.empty());
+			CHECK(book->currentCard() == 0);
+			const hypertalk::ObjectRef stackRef{ hypertalk::ObjectRef::Kind::Stack, false, 0, 0 };
+			r = book->sendMessage(stackRef, "testSort", {}, true);
+			CHECK(r.ok && r.handled);
+			CHECK(book->text(book->partRef(field, true)) == "1,2,3");
+			r = book->sendMessage(stackRef, "testWindowVar", {}, true);
+			CHECK(r.ok && r.handled);
+			CHECK(book->runMessageBox("the visible of window \"Message Watcher\"").value == "true");
+			CHECK(book->runMessageBox("create menu \"Books\"").ok);
+			CHECK(book->runMessageBox(
+				"put \"Tool Palette\" & return & \"-\" & return & \"Large Print\" into menu \"Books\"").ok);
+			CHECK(book->runMessageBox("the number of menuitems in menu \"Books\"").value == "2");
+			CHECK(book->runMessageBox(
+				"put menu \"Books\" into bg fld 1").ok);
+			CHECK(book->text(book->partRef(field, true)) == "Tool Palette\r-\rLarge Print");
+			CHECK(book->runMessageBox(
+				"set the checkmark of menuitem \"Tool Palette\" of menu \"Books\" to true").ok);
+			CHECK(book->runMessageBox(
+				"the checkmark of menuitem \"Tool Palette\" of menu \"Books\"").value == "true");
+			CHECK(book->runMessageBox(
+				"delete menuitem \"Large Print\" of menu \"Books\"").ok);
+			CHECK(book->runMessageBox(
+				"there is a menuitem \"Large Print\" of menu \"Books\"").value == "false");
+			CHECK(book->runMessageBox("stop using stack \"The Library\"").ok);
+			book->close();
+			QApplication::processEvents();
+		}
+	}
+
 	const Bytes bytes = buildStack();
 	/* A stack on a read-only volume can be changed in memory by its scripts,
 	 * but closing it must not try to save and trap the user on an alert. */

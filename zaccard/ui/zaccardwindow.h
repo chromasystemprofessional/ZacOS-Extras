@@ -166,6 +166,7 @@ public:
 	bool goBack() override;
 	bool goForth() override;
 	int count(zaccard::hypertalk::ObjectSpec::Type type, zaccard::hypertalk::ObjectSpec::Layer layer) override;
+	int countCardsInBackground(const zaccard::hypertalk::ObjectRef &background) override;
 	std::string selectedButton(int family, bool isBackground) override;
 	std::string destination() override;
 	std::string answer(const std::string &prompt, const std::vector<std::string> &buttons) override;
@@ -189,6 +190,9 @@ public:
 	std::vector<zaccard::hypertalk::ObjectRef> usedStacks() override;
 	std::string menuNames() override;
 	bool hasMenu(const std::string &name) override;
+	int menuItemCount(const std::string &name) override;
+	bool hasMenuItem(const std::string &menu, const std::string &item) override;
+	std::string menuItems(const std::string &name) override;
 	bool hasWindow(const std::string &name) override;
 	std::string stackScript(const std::string &name) override;
 	std::string clickField() override;
@@ -235,6 +239,9 @@ public:
 	bool fontExists(const std::string &name, const std::string &size) override;
 	void setMenuItem(const std::string &menu, const std::string &item,
 		const std::string &property, const std::string &value) override;
+	void deleteMenuItem(const std::string &menu, const std::string &item) override;
+	bool menuItemProperty(const std::string &menu, const std::string &item,
+		const std::string &property, std::string &value) override;
 	bool answerFile(const std::string &prompt, const std::string &filter,
 		std::string &path) override;
 	bool answerFolder(const std::string &prompt, std::string &path) override;
