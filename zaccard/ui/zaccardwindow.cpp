@@ -8442,35 +8442,49 @@ void ZacCardWindow::closeStack() {
 	close();
 }
 
+/* A colon path from "long name of this stack" can be rooted at the filesystem
+ * root ("/home/me/Desktop/Book" is ":home:me:Desktop:Book"), while the XCMD
+ * sandbox's volume root can be a mount like /home/me.  Try both: otherwise a
+ * book under the home mount cannot find sibling stacks such as The Library. */
+static QStringList colonPathRoots(const QString &stackPath) {
+	QStringList roots;
+	const QString volume = toQString(xcmdVolumeRoot(stackPath));
+	if (!volume.isEmpty()) roots << volume;
+	const QString root = QDir::rootPath();
+	if (!roots.contains(root)) roots << root;
+	return roots;
+}
+
 QString ZacCardWindow::resolveMacFile(const QString &name) const {
 	const QString wanted = name.trimmed();
 	if (wanted.isEmpty()) return {};
 	if (QFileInfo(wanted).isFile()) return wanted;
-	const QString rootPath = toQString(xcmdVolumeRoot(m_path));
-	if (wanted.contains(':') && !rootPath.isEmpty()) {
+	if (wanted.contains(':')) {
 		const QStringList parts = wanted.split(':', Qt::SkipEmptyParts);
-		for (int start = 0; start < std::min(2, int(parts.size())); start++) {
-			QString current = rootPath;
-			bool ok = true;
-			for (int i = start; i < parts.size() && ok; i++) {
-				QDir dir(current);
-				if (!dir.exists()) { ok = false; break; }
-				const bool last = i + 1 == parts.size();
-				QString found;
-				for (const QFileInfo &entry : dir.entryInfoList(
-						QDir::AllEntries | QDir::NoDotAndDotDot, QDir::Name)) {
-					const QString fileName = entry.fileName();
-					if (fileName.startsWith('.')) continue;
-					const bool match = last
-						? (fileName.compare(parts[i], Qt::CaseInsensitive) == 0
-							|| entry.completeBaseName().compare(parts[i], Qt::CaseInsensitive) == 0)
-						: fileName.compare(parts[i], Qt::CaseInsensitive) == 0;
-					if (match) { found = entry.absoluteFilePath(); break; }
+		for (const QString &rootPath : colonPathRoots(m_path)) {
+			for (int start = 0; start < std::min(2, int(parts.size())); start++) {
+				QString current = rootPath;
+				bool ok = true;
+				for (int i = start; i < parts.size() && ok; i++) {
+					QDir dir(current);
+					if (!dir.exists()) { ok = false; break; }
+					const bool last = i + 1 == parts.size();
+					QString found;
+					for (const QFileInfo &entry : dir.entryInfoList(
+							QDir::AllEntries | QDir::NoDotAndDotDot, QDir::Name)) {
+						const QString fileName = entry.fileName();
+						if (fileName.startsWith('.')) continue;
+						const bool match = last
+							? (fileName.compare(parts[i], Qt::CaseInsensitive) == 0
+								|| entry.completeBaseName().compare(parts[i], Qt::CaseInsensitive) == 0)
+							: fileName.compare(parts[i], Qt::CaseInsensitive) == 0;
+						if (match) { found = entry.absoluteFilePath(); break; }
+					}
+					if (found.isEmpty()) ok = false;
+					else current = found;
 				}
-				if (found.isEmpty()) ok = false;
-				else current = found;
+				if (ok && QFileInfo(current).isFile()) return current;
 			}
-			if (ok && QFileInfo(current).isFile()) return current;
 		}
 	}
 	QString best;
@@ -8509,30 +8523,31 @@ QString ZacCardWindow::findStackFile(const QString &name) const {
 	 * name ("Pyramids:Egypt data:Egypt:Wonder").  Map them
 	 * case-insensitively into the mounted volume before name search. */
 	if (wanted.contains(':')) {
-		const QString rootPath = toQString(xcmdVolumeRoot(m_path));
 		const QStringList parts = wanted.split(':', Qt::SkipEmptyParts);
-		for (int start = 0; start < std::min(2, int(parts.size())); start++) {
-			QString current = rootPath;
-			bool ok = !rootPath.isEmpty();
-			for (int i = start; i < parts.size() && ok; i++) {
-				QDir dir(current);
-				if (!dir.exists()) { ok = false; break; }
-				const bool last = i + 1 == parts.size();
-				QString found;
-				for (const QFileInfo &entry : dir.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot,
-						QDir::Name)) {
-					const QString fileName = entry.fileName();
-					if (fileName.startsWith('.')) continue;
-					const bool match = last
-						? (fileName.compare(parts[i], Qt::CaseInsensitive) == 0
-							|| entry.completeBaseName().compare(parts[i], Qt::CaseInsensitive) == 0)
-						: fileName.compare(parts[i], Qt::CaseInsensitive) == 0;
-					if (match) { found = entry.absoluteFilePath(); break; }
+		for (const QString &rootPath : colonPathRoots(m_path)) {
+			for (int start = 0; start < std::min(2, int(parts.size())); start++) {
+				QString current = rootPath;
+				bool ok = true;
+				for (int i = start; i < parts.size() && ok; i++) {
+					QDir dir(current);
+					if (!dir.exists()) { ok = false; break; }
+					const bool last = i + 1 == parts.size();
+					QString found;
+					for (const QFileInfo &entry : dir.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot,
+							QDir::Name)) {
+						const QString fileName = entry.fileName();
+						if (fileName.startsWith('.')) continue;
+						const bool match = last
+							? (fileName.compare(parts[i], Qt::CaseInsensitive) == 0
+								|| entry.completeBaseName().compare(parts[i], Qt::CaseInsensitive) == 0)
+							: fileName.compare(parts[i], Qt::CaseInsensitive) == 0;
+						if (match) { found = entry.absoluteFilePath(); break; }
+					}
+					if (found.isEmpty()) ok = false;
+					else current = found;
 				}
-				if (found.isEmpty()) ok = false;
-				else current = found;
+				if (ok && QFileInfo(current).isFile()) return current;
 			}
-			if (ok && QFileInfo(current).isFile()) return current;
 		}
 	}
 	/* Home's stacks live in folders such as "HyperCard Stacks" and
